@@ -2,6 +2,7 @@
 
 Dryheave is a Python CLI for interactive coding-agent benchmarks. Read README.md
 for the shipped CLI and docs/tech/storage.md for persistence contracts.
+docs/overview.md indexes every doc and decision record.
 
 ## Commands
 
