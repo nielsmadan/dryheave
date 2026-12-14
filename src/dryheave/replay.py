@@ -13,10 +13,11 @@ from pydantic import Field
 from dryheave.attempt_layout import SIMULATED_USER
 from dryheave.case_file import CaseFile
 from dryheave.cases import phase_criteria
+from dryheave.done_checks import DONE_CHECKS_DIR
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import CancelledError, InputError, NotFoundError
-from dryheave.experiment_models import ScoringConfig, inspection_recipe
+from dryheave.experiment_models import ScoringConfig, done_check_judge_recipe
 from dryheave.experiments import load_experiment, load_role
 from dryheave.filesystem import atomic_write, read_bytes
 from dryheave.journals import RunStore
@@ -54,7 +55,7 @@ from dryheave.voices import Voice, agent_safe_voice
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 CALL_FILE = re.compile(r"(\d{6})-(request|response|error)\.json")
 
-type ReplayRole = Literal["simulated_user", "inspector"]
+type ReplayRole = Literal["simulated_user", "done_check_judge"]
 
 
 class ReplayOutput(StrictModel):
@@ -104,15 +105,15 @@ class StoredCall:
 @dataclass(frozen=True)
 class ReplayRoles:
     simulated_user: RoleRecipe
-    inspector: RoleRecipe | None
+    done_check_judge: RoleRecipe | None
 
 
 def _role(call: RoleCall) -> ReplayRole:
-    return "simulated_user" if call.role == "simulated_user" else "inspector"
+    return "simulated_user" if call.role == "simulated_user" else "done_check_judge"
 
 
 def _call_prefix(role: ReplayRole, call_id: str) -> re.Pattern[str]:
-    middle = SIMULATED_USER if role == "simulated_user" else r"inspection/[^/]+/judge"
+    middle = SIMULATED_USER if role == "simulated_user" else rf"{DONE_CHECKS_DIR}/[^/]+/judge"
     return re.compile(rf"evidence/{middle}/{re.escape(call_id)}/(?P<file>[^/]+)")
 
 
@@ -137,7 +138,7 @@ def _capture_files(
 def _run_directories(run: Path, state: AttemptState, role: ReplayRole, call_id: str) -> list[Path]:
     if role == "simulated_user":
         return [run / "attempts" / state.attempt_id / SIMULATED_USER / call_id]
-    root = run / "inspections" / state.attempt_id
+    root = run / DONE_CHECKS_DIR / state.attempt_id
     return sorted(root.glob(f"*/judge/{call_id}")) if root.is_dir() else []
 
 
@@ -228,7 +229,7 @@ def simulated_user_request(
     return fit_nudges_to_budget(request, max_input_bytes) if request.nudges else request
 
 
-def inspector_request(
+def done_check_judge_request(
     stored: FactJudgeInput, overrides: ReplayOverrides, max_input_bytes: int
 ) -> FactJudgeInput:
     request = stored
@@ -309,12 +310,12 @@ def _prepare(stored: StoredCall, roles: ReplayRoles, overrides: ReplayOverrides)
                 parse_model(content, SimulatedUserInput), overrides, recipe.budget.max_input_bytes
             ),
         )
-    if roles.inspector is None:
-        raise InputError("The experiment has no inspector to replay this call with.")
+    if roles.done_check_judge is None:
+        raise InputError("The experiment has no done-check judge to replay this call with.")
     judged = parse_model(content, FactJudgeInput)
-    recipe = fact_judge_recipe(roles.inspector, len(judged.criteria))
+    recipe = fact_judge_recipe(roles.done_check_judge, len(judged.criteria))
     return PreparedCall(
-        stored, recipe, inspector_request(judged, overrides, recipe.budget.max_input_bytes)
+        stored, recipe, done_check_judge_request(judged, overrides, recipe.budget.max_input_bytes)
     )
 
 
@@ -348,10 +349,12 @@ def _selected(
     call = next((item for item in state.calls if item.call_id == call_id), None)
     if call is None:
         raise NotFoundError(
-            f"Attempt {state.attempt_id} has no simulated user or inspector call {call_id}."
+            f"Attempt {state.attempt_id} has no simulated user or done-check judge call {call_id}."
         )
     if call.role == "judge" and overrides.voice is not None:
-        raise InputError("--voice applies to simulated user calls; this is an inspector call.")
+        raise InputError(
+            "--voice applies to simulated user calls; this is a done-check judge call."
+        )
     return (call,)
 
 
@@ -372,7 +375,7 @@ def _roles(store: ObjectStore, execution: ExecutionJournal) -> ReplayRoles:
         simulated_user=load_role(
             store, experiment.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
         ),
-        inspector=inspection_recipe(
+        done_check_judge=done_check_judge_recipe(
             load_role(store, experiment.scoring_id, ScoringConfig, ObjectKind.SCORING)
         ),
     )
@@ -464,7 +467,7 @@ def render_replay(report: ReplayReport) -> str:
     lines.append(f"Output: {report.out}")
     for item in report.calls:
         render = _decision_lines if item.role == "simulated_user" else _judgment_lines
-        label = "simulated user" if item.role == "simulated_user" else "inspector"
+        label = "simulated user" if item.role == "simulated_user" else "done-check judge"
         lines.extend(
             [
                 "",

@@ -383,8 +383,8 @@ def test_decision_serialization_drops_default_stop_kind_and_choices(benchmark):
     assert "stop_kind" not in benchmark.simulated_user.model_dump_json()
 
 
-def test_nudges_switch_the_projection_to_a_fix_request(store, benchmark):
-    from dryheave.role_models import FIX_IT_INSTRUCTION, NudgedCriterion
+def test_nudges_switch_the_projection_to_a_nudge_request(store, benchmark):
+    from dryheave.role_models import NUDGE_INSTRUCTION, NudgedCriterion
 
     frozen = load_frozen_case(store, "task")
     voice = load_frozen_voice(store, frozen.voice_id)
@@ -393,7 +393,7 @@ def test_nudges_switch_the_projection_to_a_fix_request(store, benchmark):
     nudge = NudgedCriterion(criterion_id="greeting", user_knows="Use a comma.", outcome="not met")
     fix = simulated_user_projection(frozen.case, voice, dialogue, 17, nudges=(nudge,))
     assert "Stop instead of replying" in plain.instruction
-    assert fix.instruction == FIX_IT_INSTRUCTION
+    assert fix.instruction == NUDGE_INSTRUCTION
     assert "tell the assistant, in this user's words" in fix.instruction
     assert "never mention criteria, rubrics, checks, judges or tests" in fix.instruction
     assert fix.model_dump()["nudges"] == (

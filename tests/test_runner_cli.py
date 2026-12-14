@@ -27,12 +27,14 @@ def test_grade_convenience_completes_existing_pipeline(store, graded_benchmark, 
 
 
 @pytest.mark.integration
-def test_run_workflow_flag_reaches_run_options(store, benchmark, capsys):
+def test_run_follow_up_and_done_check_flags_reach_run_options(store, benchmark, capsys):
     identifier = create_experiment(store, benchmark)
     common = ["--store", str(store.root), "--json"]
-    assert main([*common, "run", identifier, "--mode", "offline-fixture", "--workflow"]) == 0
+    run = [*common, "run", identifier, "--mode", "offline-fixture"]
+    assert main([*run, "--follow-ups", "--max-done-checks", "0"]) == 0
     data = json.loads(capsys.readouterr().out)["data"]
-    assert data["options"]["workflow"] is True
+    assert data["options"]["follow_ups"] is True
+    assert data["options"]["budget"]["max_done_checks"] == 0
 
 
 @pytest.mark.integration

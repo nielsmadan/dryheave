@@ -10,11 +10,11 @@ from pydantic import (
 )
 
 from dryheave.models import Name, ObjectId, RunId, StrictModel, TokenUsage
-from dryheave.runner_models import WorkflowEvent
+from dryheave.runner_models import FeedbackEvent
 
 Outcome = Literal["pass", "fail", "error", "not_run"]
-InspectionVerdict = Literal["passed", "failed", "unavailable", "none"]
-FinalInspection = Literal["passed", "failed", "unavailable", "unknown", "none"]
+DoneCheckVerdict = Literal["passed", "failed", "unavailable", "none"]
+FinalDoneCheck = Literal["passed", "failed", "unavailable", "unknown", "none"]
 AttemptOutcome = Literal["pass", "fail", "indeterminate"]
 OutcomeReason = Literal[
     "all_met",
@@ -111,40 +111,40 @@ class FactProgress(StrictModel):
     must: bool
     phase: Name
     credit: FactCredit
-    raised: int = Field(ge=0)
+    nudges: int = Field(ge=0)
     mentioned: bool
     right_first_time: Literal["met", "unmet", "unclear"] | None = None
     regressions: int = Field(default=0, ge=0)
 
 
-class PhaseCorrections(StrictModel):
+class PhaseNudgeRounds(StrictModel):
     phase: Name
     rounds: int = Field(ge=0)
-    raised: tuple[Name, ...] = ()
+    criterion_ids: tuple[Name, ...] = ()
 
 
 class FactAccount(StrictModel):
     unaided_score: float | None = Field(ge=0, le=1)
     user_replies: int = Field(ge=0)
-    fix_rounds: int = Field(ge=0)
+    nudge_rounds: int = Field(ge=0)
     reached_phases: tuple[Name, ...]
     unreached_phases: tuple[Name, ...] = ()
-    corrections: tuple[PhaseCorrections, ...] = ()
+    nudge_rounds_by_phase: tuple[PhaseNudgeRounds, ...] = ()
     facts: tuple[FactProgress, ...] = ()
 
 
-class WorkflowOutcome(StrictModel):
-    steps: int = Field(ge=0)
-    completed_steps: int = Field(ge=0)
-    inspections: int = Field(ge=0)
-    fix_requests: int = Field(ge=0)
+class FeedbackOutcome(StrictModel):
+    follow_ups: int = Field(ge=0)
+    delivered_follow_ups: int = Field(ge=0)
+    done_checks: int = Field(ge=0)
+    nudges: int = Field(ge=0)
     fallbacks: int = Field(default=0, ge=0)
     dialogs_answered: int = Field(ge=0)
-    right_first_time: InspectionVerdict
-    final_inspection: FinalInspection
+    right_first_time: DoneCheckVerdict
+    final_done_check: FinalDoneCheck
     completed: bool = False
-    inspection_seconds: float = Field(ge=0)
-    events: tuple[WorkflowEvent, ...] = ()
+    done_check_seconds: float = Field(ge=0)
+    events: tuple[FeedbackEvent, ...] = ()
 
 
 MAX_METRIC_VALUES = 64
@@ -247,7 +247,7 @@ class Grading(StrictModel):
     previous_id: ObjectId | None = None
     metrics: tuple[MetricsResult, ...] = ()
     fact_account: FactAccount | None = None
-    workflow: WorkflowOutcome | None = None
+    feedback: FeedbackOutcome | None = None
     rubric_set: str | None = None
     graded_case_id: ObjectId | None = None
     regrade_id: Name | None = None
@@ -300,7 +300,7 @@ class Grading(StrictModel):
         for name in (
             "rubric_set",
             "fact_account",
-            "workflow",
+            "feedback",
             "graded_case_id",
             "regrade_id",
             "outcome_reason",

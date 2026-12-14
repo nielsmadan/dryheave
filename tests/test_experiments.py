@@ -108,7 +108,7 @@ def test_role_literal_credentials_are_rejected_without_echo(store, benchmark):
     assert "synthetic-credential" not in str(error.value)
 
 
-def test_inspector_recipe_gets_the_same_validation_as_the_judge(store, benchmark):
+def test_done_check_judge_recipe_gets_the_same_validation_as_the_judge(store, benchmark):
     secret_bearing = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
@@ -116,34 +116,41 @@ def test_inspector_recipe_gets_the_same_validation_as_the_judge(store, benchmark
     )
     with pytest.raises(InputError, match="runtime reference") as error:
         validate_experiment(
-            store, benchmark.model_copy(update={"scoring": ScoringConfig(inspector=secret_bearing)})
+            store,
+            benchmark.model_copy(
+                update={"scoring": ScoringConfig(done_check_judge=secret_bearing)}
+            ),
         )
     assert "synthetic-credential" not in str(error.value)
-    scripted = benchmark.model_copy(update={"scoring": ScoringConfig(inspector=RoleRecipe())})
+    scripted = benchmark.model_copy(
+        update={"scoring": ScoringConfig(done_check_judge=RoleRecipe())}
+    )
     for operation in (validate_experiment, create_experiment):
-        with pytest.raises(InputError, match="inspector"):
+        with pytest.raises(InputError, match="done-check judge"):
             operation(store, scripted)
 
 
-def test_frozen_inspector_revalidated_on_load(store, benchmark):
+def test_frozen_done_check_judge_revalidated_on_load(store, benchmark):
     usable = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         command=CommandSpec(argv=(sys.executable, "judge.py")),
     )
-    draft = benchmark.model_copy(update={"scoring": ScoringConfig(judge=usable, inspector=usable)})
+    draft = benchmark.model_copy(
+        update={"scoring": ScoringConfig(judge=usable, done_check_judge=usable)}
+    )
     identifier = create_experiment(store, draft)
     frozen = load_experiment(store, identifier)
     frozen = frozen.model_copy(
         update={
             "scoring_id": store.put(
                 ObjectKind.SCORING,
-                ScoringConfig(judge=usable, inspector=RoleRecipe()),
+                ScoringConfig(judge=usable, done_check_judge=RoleRecipe()),
             )
         }
     )
     invalid = store.put(ObjectKind.EXPERIMENT, frozen, references=references(frozen))
-    with pytest.raises(InputError, match="inspector"):
+    with pytest.raises(InputError, match="done-check judge"):
         load_experiment(store, invalid)
 
 

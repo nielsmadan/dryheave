@@ -303,7 +303,7 @@ domain validators for runtime inputs.
 `role_calls.user_context(case)` returns only the opening prompt, each phase
 criterion's id, `user_knows` and `user_volunteers`, and the `[user] background`;
 `pass_if`, verifiers, `[graders]`, rubric files and metrics never leave curator,
-inspector and judge code. `voices.agent_safe_voice(voice)` returns only
+done-check judge and judge code. `voices.agent_safe_voice(voice)` returns only
 communication policies and reviewed example strings. The full case, snapshot
 provenance, grader files, solution patch and store paths belong to curator/judge
 code. These projections are intentional visibility boundaries; they do not prove
@@ -362,15 +362,15 @@ successful exit and the `pass_marker` on stdout. Positive nonzero exits require
 configured. Missing markers and signal termination are execution
 errors. The red/green check is stricter than grading: only a marker-confirmed failure
 counts on the red side, so a verifier that crashes during the red/green check is broken
-and its red/green status is `unavailable`. On an agent's tree, inspection and final grading
+and its red/green status is `unavailable`. On an agent's tree, done checks and final grading
 share one classifier (`result_models.verifier_verdict`): a verifier that started and
 exited without its success marker (a crash, an import or syntax error, a signal, a
-kill at its output bound, or a timeout short of the inspection deadline) is `unmet`,
+kill at its output bound, or a timeout short of the done-check deadline) is `unmet`,
 because the red/green check already showed it runs on red and green. Only a
-harness-side failure gives no result (`unclear` during inspection, `grading_error` at
+harness-side failure gives no result (`unclear` during a done check, `grading_error` at
 the end): the verifier could not be launched, its workspace copy could not be
 restored, its cleanup could not be confirmed, its hidden inputs changed, or the
-inspection deadline cut it short. An attempt where a must
+done-check deadline cut it short. An attempt where a must
 verifier crashed while its grading's own red/green status for it is not `passed` is excluded as
 `verifier_unchecked`, so a broken verifier cannot produce false fails. Emit success only after all checks pass, and catch only
 expected assertion failures around the bounded checks:
@@ -398,8 +398,8 @@ files, blank markers and obvious placeholders; it cannot prove that a curator's 
 `[start] setup` contains ordinary `CommandSpec` values with argv, relative cwd,
 timeout/output bounds and inherited environment-name references. It does not run
 commands during authoring. `[limits]` separates agent seconds and setup seconds;
-turn, simulated user reply and inspection budgets are run options (`bench --max-turns`,
-`--max-user-replies`, `--max-inspections`, or `--budget-from`), not case fields.
+turn, simulated user reply and done-check budgets are run options (`bench --max-turns`,
+`--max-user-replies`, `--max-done-checks`, or `--budget-from`), not case fields.
 `[saved_files]` names an exclude file and ignored-file inclusions for the runner.
 
 An `[[after_the_run.metric]]` measures things a script can count instead of judging
@@ -498,7 +498,7 @@ their observed descendants. Red/green, native run and grading reconcile this
 ownership before execution. Failed cleanup blocks snapshot/publication. Retrying a
 check starts fresh copies; it does not infer results from interrupted work.
 
-## Workflows
+## Follow-ups and done checks
 
 A case belongs to one person: it captures their real workflow, including the
 reviews, QA and documentation habits they actually followed, not an idealized task
@@ -514,18 +514,19 @@ no model turn (`/clear`, `/compact`, `/exit`, `/quit`, `/resume`, `/rewind`,
 `/login`, `/logout`), and cannot start with `$` or `!`: a skill follow-up is written
 `/name` for every agent, and Codex receives it as `$name`.
 
-The runner runs the done-check at each done point (the simulated user says the work is
+The runner runs a done check at each done point (the simulated user says the work is
 done, or a follow-up comes due). One judge call judges every criterion of the
 case's phases on the current snapshot, with `pass_if` and `[graders] context`;
 verifier criteria run their verifier instead. Criteria that come back `unclear` are
 re-judged once, and unclear criteria that are the only blockers do not stop the run
-advancing. An earlier inspection is reused only when the digest of snapshot,
-transcript and criterion set matches. Every inspection is journaled with its intent
-first and its result after, and only feeds feedback and workflow metrics: it never
+advancing. An earlier done check is reused only when the digest of snapshot,
+transcript and criterion set matches. Every done check is journaled with its intent
+first and its result after, and only feeds feedback and nudge metrics: it never
 decides pass or fail, and its snapshot is never graded.
 
-`workflow.next_workflow_action(case, position, verdicts)` is the pure transition
-function. The blocking phase is the earliest phase with an unmet must criterion
+`feedback_loop.next_feedback_action(case, steps, position, verdicts)` is the pure
+transition function; `steps` is `follow_up_steps(case, options)`, empty when
+follow-ups are off. The blocking phase is the earliest phase with an unmet must criterion
 (`blocking_phase`, which also catches regressions in earlier phases). A pending
 follow-up is delivered once its phase precedes the blocking phase, that is, once
 every must criterion of phases up to and including its own is met; otherwise a
@@ -534,26 +535,32 @@ nudge, the simulated user is handed that phase's unmet criteria (must and nice-t
 `criterion_id`, `user_knows` and a fixed category (`not met` or `check crashed`),
 never `pass_if` or the judge's observation, and asked to describe the problem in
 the user's own words. The run journals a `nudge` event with the handed set and
-whether the agent's terminal accepted the fix-request turn (`accepted: false`
+whether the agent's terminal accepted the nudge turn (`accepted: false`
 still credits the criteria as nudged); a fallback reply is journaled the same way
-with cause `fallback`. After the last follow-up a closing inspection always runs.
+with cause `fallback`. After the last follow-up a closing done check always runs.
 Every must criterion met with no pending follow-ups ends the attempt with
-`stop_reason="workflow_complete"`.
+`stop_reason="done_check_passed"`.
 
 Budgets come from `RunOptions.budget` (`RunBudget`): `max_turns` (default 60) caps
 accepted agent turns, `max_user_replies` (40) caps simulated user calls and
-`max_inspections` (20) caps inspections, which no longer count against turns or
+`max_done_checks` (20, and 0 allowed) caps done checks, which do not count against turns or
 agent time. Exhaustion ends the attempt with its own stop reason and grades as
 `fail` with reason `budget_exhausted`. `bench --budget-from PILOT_RUN` derives
 ceil(used x 1.5) + 5 for each figure from a passed single-attempt pilot and records
 the pilot in `RunOptions.pilot_run`; the pilot must share the benchmark's case,
-simulated user, scoring and workflow identities.
+simulated user, scoring and follow-up setting.
 
-`dryheave run --workflow` turns the workflow on for a plain `run`. `bench` turns it
-on by default; `--no-workflow` sends only the opening prompt and disables the
-done-check, nudges and follow-ups, and also skips the launch check's slash-step probe. `bench --inspector
-MODEL[@EFFORT]` sets `ScoringConfig.inspector` for the inspections, defaulting to the
-judge's model when omitted.
+`RunOptions.follow_ups` turns the case's follow-ups on. `bench` and `baseline`
+turn them on by default and `bench --no-follow-ups` turns them off; a plain
+`dryheave run` leaves them off unless `--follow-ups` is passed. Without follow-ups
+done checks and nudges still run, the reached phases still come from the done
+checks, and the launch check skips its slash-follow-up probe. `max_done_checks: 0`
+(`--max-done-checks 0` on `bench` or `run`) runs no done check, nudge or follow-up:
+the simulated user's done stops the attempt with `simulated_user_stop`, an agent
+stop, and every phase counts as reached, so an unmet must in a later phase is
+`missed`. A done-check judge is needed only when `max_done_checks` is above 0.
+`bench --done-check-judge MODEL[@EFFORT]` sets `ScoringConfig.done_check_judge`,
+defaulting to the judge's model when omitted.
 
 ## Historical repository snapshots
 

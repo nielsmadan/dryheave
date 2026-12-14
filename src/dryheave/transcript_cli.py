@@ -90,13 +90,15 @@ def register_transcript(registry: CommandRegistry) -> None:
     registry.handler(transcript, _transcript)
     replay = registry.add(
         "replay",
-        help_text="Re-send stored simulated user or inspector requests of an attempt, optionally with "
+        help_text="Re-send stored simulated user or done-check judge requests of an attempt, optionally with "
         "another voice or case, and show old output next to new. Writes only to --out.",
     )
     replay.add_argument("run_id", help="Run ID.")
     replay.add_argument("--attempt", required=True, help="Attempt whose calls are re-sent.")
     selection = replay.add_mutually_exclusive_group()
-    selection.add_argument("--call", help="One simulated user (c-…) or inspector (j-…) call ID.")
+    selection.add_argument(
+        "--call", help="One simulated user (c-…) or done-check judge (j-…) call ID."
+    )
     selection.add_argument(
         "--all-simulated-user",
         action="store_true",
@@ -108,7 +110,7 @@ def register_transcript(registry: CommandRegistry) -> None:
     )
     replay.add_argument(
         "--case",
-        help="Case ID or alias whose facts replace the stored ones (inspector: fact checks).",
+        help="Case ID or alias whose facts replace the stored ones (done-check judge: criterion checks).",
     )
     replay.add_argument(
         "--out",

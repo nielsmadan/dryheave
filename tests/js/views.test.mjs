@@ -212,7 +212,7 @@ function lanes(overrides = {}) {
       case_id: CASE,
       outcome: "fail",
       outcome_reason: "unmet",
-      stop_reason: "workflow_complete",
+      stop_reason: "done_check_passed",
       conversation: [
         { turn: 1, role: "user", text: "Fix the greeting.", author: "initial", origin: null },
         { turn: 1, role: "assistant", text: "Done.", author: null, origin: null },
@@ -220,7 +220,7 @@ function lanes(overrides = {}) {
       ],
       behind_the_scenes: [
         {
-          kind: "inspection",
+          kind: "done_check",
           turn: 1,
           call_id: null,
           purpose: null,
@@ -232,7 +232,7 @@ function lanes(overrides = {}) {
           phase: null,
           handed: ["punctuation"],
           rejection: null,
-          inspection_id: "i-1",
+          done_check_id: "i-1",
           call_ids: ["j-one", "j-two"],
           facts: [{ criterion_id: "punctuation", verdict: "unmet", observation: "No comma.", evidence: "greet.py:2" }],
           detail: null,
@@ -241,7 +241,7 @@ function lanes(overrides = {}) {
           kind: "simulated_user",
           turn: 1,
           call_id: "c-fix",
-          purpose: "fix_request",
+          purpose: "nudge",
           status: "completed",
           action: "reply",
           text: "No comma yet.",
@@ -250,7 +250,7 @@ function lanes(overrides = {}) {
           phase: null,
           handed: ["punctuation"],
           rejection: null,
-          inspection_id: null,
+          done_check_id: null,
           facts: [],
           detail: null,
         },
@@ -288,9 +288,9 @@ test("attemptDetail renders the three review lanes in order", () => {
   assert.ok(text.indexOf("Conversation") < text.indexOf("Behind the scenes"));
   assert.ok(text.indexOf("Behind the scenes") < text.indexOf("Gaps"));
   assert.match(text, /turn 2 · user \(simulated user c-fix\)/);
-  assert.match(text, /turn 1 · simulated user · fix request/);
+  assert.match(text, /turn 1 · simulated user · nudge/);
   assert.match(text, /HandedpunctuationCitedpunctuation/);
-  assert.match(text, /Inspectioni-1Judge callsj-one, j-twoStatuscompletedUnmetpunctuation/);
+  assert.match(text, /Done checki-1Judge callsj-one, j-twoStatuscompletedUnmetpunctuation/);
   assert.match(text, /Judge callsj-one, j-two/);
   assert.match(text, /punctuationunmetNo comma\.greet\.py:2/);
   assert.match(text, /punctuation · unmet/);
@@ -317,44 +317,44 @@ test("the review card says when lanes are empty or not graded", () => {
   );
 });
 
-test("attemptDetail lists workflow events in order and falls back without a workflow", () => {
-  const withoutWorkflow = { ...attempt, result: resultWithGrading() };
+test("attemptDetail lists feedback events in order and falls back without done checks", () => {
+  const withoutFeedback = { ...attempt, result: resultWithGrading() };
   const emptyText = renderedText(
-    attemptDetail(withoutWorkflow, { reasoning: null, dialogue: null, patch: null, evidence: null, evidenceFile: null }, {}),
+    attemptDetail(withoutFeedback, { reasoning: null, dialogue: null, patch: null, evidence: null, evidenceFile: null }, {}),
   );
-  assert.match(emptyText, /No workflow is retained for this attempt\./);
+  assert.match(emptyText, /No done checks are retained for this attempt\./);
 
-  const workflow = {
-    steps: 2,
-    completed_steps: 2,
-    inspections: 1,
-    fix_requests: 1,
+  const feedback = {
+    follow_ups: 2,
+    delivered_follow_ups: 2,
+    done_checks: 1,
+    nudges: 1,
     dialogs_answered: 0,
     right_first_time: "passed",
-    final_inspection: "passed",
-    inspection_seconds: 5,
+    final_done_check: "passed",
+    done_check_seconds: 5,
     events: [
-      { follow_up_id: "review", kind: "prompt", outcome: "sent", turn: 1, failed_criteria: [], call_ids: [], seconds: null },
+      { follow_up_id: "review", kind: "follow_up", outcome: "sent", turn: 1, failed_criteria: [], call_ids: [], seconds: null },
       {
         follow_up_id: "check",
-        kind: "inspect",
+        kind: "done_check",
         outcome: "failed",
         turn: 1,
         failed_criteria: ["greeting"],
         call_ids: [],
         seconds: 2,
       },
-      { follow_up_id: "check", kind: "inspect", outcome: "fix_requested", turn: 1, failed_criteria: ["greeting"], call_ids: [], seconds: null },
-      { follow_up_id: "check", kind: "inspect", outcome: "passed", turn: 2, failed_criteria: [], call_ids: [], seconds: 3 },
+      { follow_up_id: "check", kind: "done_check", outcome: "nudged", turn: 1, failed_criteria: ["greeting"], call_ids: [], seconds: null },
+      { follow_up_id: "check", kind: "done_check", outcome: "passed", turn: 2, failed_criteria: [], call_ids: [], seconds: 3 },
     ],
   };
-  const withWorkflow = { ...attempt, result: resultWithGrading({ workflow }) };
+  const withFeedback = { ...attempt, result: resultWithGrading({ feedback }) };
   const text = renderedText(
-    attemptDetail(withWorkflow, { reasoning: null, dialogue: null, patch: null, evidence: null, evidenceFile: null }, {}),
+    attemptDetail(withFeedback, { reasoning: null, dialogue: null, patch: null, evidence: null, evidenceFile: null }, {}),
   );
-  assert.match(text, /Workflow events in order\./);
+  assert.match(text, /Follow-up, done-check, nudge and dialog events in order\./);
   assert.match(text, /greeting/);
-  assert.match(text, /fix_requested/);
+  assert.match(text, /nudged/);
   assert.match(text, /passed/);
 });
 
@@ -373,12 +373,12 @@ test("attemptDetail keeps hostile judge rationale, fact text and metric values i
     fact_account: {
       unaided_score: 1,
       user_replies: 1,
-      fix_rounds: 0,
+      nudge_rounds: 0,
       reached_phases: [hostile],
       unreached_phases: [],
-      corrections: [{ phase: hostile, rounds: 2, raised: [hostile] }],
+      nudge_rounds_by_phase: [{ phase: hostile, rounds: 2, criterion_ids: [hostile] }],
       facts: [
-        { criterion_id: hostile, must: true, phase: hostile, credit: "unprompted", raised: 0, mentioned: false, right_first_time: null, regressions: 0 },
+        { criterion_id: hostile, must: true, phase: hostile, credit: "unprompted", nudges: 0, mentioned: false, right_first_time: null, regressions: 0 },
       ],
     },
   });
@@ -728,7 +728,7 @@ function fixtures(next) {
               phase: next(),
               handed: [next()],
               rejection: next(),
-              inspection_id: next(),
+              done_check_id: next(),
               facts: [
                 { criterion_id: next(), verdict: next(), observation: next(), evidence: next() },
               ],
@@ -994,7 +994,7 @@ test("resultsView renders the backend's group price basis and fact summary", () 
       outcome_reasons: { all_met: 1, unmet: 1 },
       pass_rate: 0.5,
       unaided_score: distribution,
-      corrections: distribution,
+      nudge_rounds: distribution,
       unreached_attempts: 0,
       other_problems: 3,
       facts: [
@@ -1013,10 +1013,10 @@ test("resultsView renders the backend's group price basis and fact summary", () 
           nudged: 0,
           missed: 1,
           unreached: 0,
-          raised: 1,
-          raised_rate: 0.5,
+          nudged_attempts: 1,
+          nudged_rate: 0.5,
           right_first_time_met: 0,
-          first_inspected: 2,
+          first_checked: 2,
           right_first_time_met_rate: 0,
           regressions: 0,
         },
@@ -1027,7 +1027,7 @@ test("resultsView renders the backend's group price basis and fact summary", () 
   assert.match(text, /cost kinds estimated×2 · model basis observed×2 · currencies USD · price tables v1/);
   assert.match(text, /sd 1\.0000 USD/);
   assert.match(text, /fail 1, pass 1 \(all_met 1, unmet 1\)/);
-  assert.match(text, /met 1\/2 · unprompted 0, mentioned 1, nudged 0, missed 1, unreached 0 · raised 50\.0%/);
+  assert.match(text, /met 1\/2 · unprompted 0, mentioned 1, nudged 0, missed 1, unreached 0 · nudged in 50\.0%/);
   const rows = matching(resultsView(report({ groups: [haiku] }), {}), (node) => node.nodeName === "TR")
     .map((row) => renderedText([row]));
   assert.ok(rows.includes("Other problems3"));
@@ -1066,7 +1066,7 @@ test("resultsView keeps hostile criterion, fact and metric ids as text", () => {
       outcome_reasons: {},
       pass_rate: 1,
       unaided_score: distribution,
-      corrections: distribution,
+      nudge_rounds: distribution,
       unreached_attempts: 0,
       other_problems: 0,
       facts: [
@@ -1085,10 +1085,10 @@ test("resultsView keeps hostile criterion, fact and metric ids as text", () => {
           nudged: 0,
           missed: 0,
           unreached: 0,
-          raised: 0,
-          raised_rate: 0,
+          nudged_attempts: 0,
+          nudged_rate: 0,
           right_first_time_met: 0,
-          first_inspected: 0,
+          first_checked: 0,
           right_first_time_met_rate: null,
           regressions: 0,
         },
@@ -1190,7 +1190,7 @@ test("caseDetail reports an empty state without a case and keeps hostile text in
 test("resultsView opens with an agent summary of each variant and its latest attempts", () => {
   const measures = { turns: 2, seconds: 269.5, tokens: 1548589, cost: 0.906648, currency: "USD" };
   const sonnet = group("sonnet-high", {
-    topline: { attempts: 1, ...measures, passes: 0, graded: 1, unaided_score: 0.75, corrections: 2 },
+    topline: { attempts: 1, ...measures, passes: 0, graded: 1, unaided_score: 0.75, nudge_rounds: 2 },
   });
   const latest = {
     ...attempt,
@@ -1202,14 +1202,14 @@ test("resultsView opens with an agent summary of each variant and its latest att
       outcome: "fail",
       outcome_reason: "budget_exhausted",
       unaided_score: 0.75,
-      corrections: 2,
+      nudge_rounds: 2,
     },
   };
   const retried = { ...latest, attempt_id: "a-103f02dc00", topline: { ...latest.topline, latest: false } };
   const nodes = resultsView(report({ groups: [sonnet], attempts: [retried, latest] }), {});
   const rows = matching(nodes[0], (node) => node.nodeName === "TR").map((row) => renderedText(row));
   assert.deepEqual(rows, [
-    "Variant / attemptOutcomeUnaided scoreTurnsRight first timeCorrectionsWorkflowTimeTokensCost",
+    "Variant / attemptOutcomeUnaided scoreTurnsRight first timeNudge roundsFollow-upsTimeTokensCost",
     "sonnet-high · mean of 10/10.752–2.00–4m 30s1.55M$0.91",
     "a-4ff97565…✗ budget_exhausted0.752–2–4m 30s1.55M$0.91",
   ]);
@@ -1222,24 +1222,24 @@ test("resultsView opens with an agent summary of each variant and its latest att
 
 test("resultsView ends the summary with the pilot floor row and its budget", () => {
   const measures = { turns: 4, seconds: 60, tokens: 1000, cost: 1.5, currency: "USD" };
-  const topline = (passes) => ({ attempts: 1, ...measures, passes, graded: 1, unaided_score: 1, corrections: 0 });
+  const topline = (passes) => ({ attempts: 1, ...measures, passes, graded: 1, unaided_score: 1, nudge_rounds: 0 });
   const sonnet = group("sonnet-high", { topline: topline(0) });
   const floor = {
     run_id: RUN,
     label: "pilot (n=1)",
-    budget: { max_turns: 60, max_user_replies: 40, max_inspections: 20 },
+    budget: { max_turns: 60, max_user_replies: 40, max_done_checks: 20 },
     group: group("pilot", { topline: topline(1) }),
   };
   const nodes = resultsView(report({ groups: [sonnet], attempts: [], floor }), {});
   const rows = matching(nodes[0], (node) => node.nodeName === "TR").map((row) => renderedText(row));
   assert.equal(rows.length, 3);
   assert.ok(
-    rows[2].startsWith("pilot (n=1) · floor · budget 60 turns, 40 simulated user replies, 20 inspections"),
+    rows[2].startsWith("pilot (n=1) · floor · budget 60 turns, 40 simulated user replies, 20 done checks"),
     rows[2],
   );
 });
 
-test("resultsView renders workflow topline cells matching the Python renderer's cells", () => {
+test("resultsView renders feedback topline cells matching the Python renderer's cells", () => {
   const measures = { turns: 2, seconds: 15, tokens: 1000, cost: 1.5, currency: "USD" };
   const sonnet = group("sonnet-high", {
     topline: {
@@ -1249,9 +1249,9 @@ test("resultsView renders workflow topline cells matching the Python renderer's 
       graded: 1,
       right_first_time_passes: 1,
       right_first_time_attempts: 1,
-      corrections: 1,
-      workflows_completed: 1,
-      workflow_attempts: 1,
+      nudge_rounds: 1,
+      follow_ups_delivered: 1,
+      follow_ups_declared: 1,
     },
   });
   const latest = {
@@ -1264,14 +1264,14 @@ test("resultsView renders workflow topline cells matching the Python renderer's 
       outcome: "pass",
       outcome_reason: "all_met",
       right_first_time: "passed",
-      corrections: 1,
-      workflow: "2/2",
+      nudge_rounds: 1,
+      follow_ups: "2/2",
     },
   };
   const nodes = resultsView(report({ groups: [sonnet], attempts: [latest] }), {});
   const rows = matching(nodes[0], (node) => node.nodeName === "TR").map((row) => renderedText(row));
   assert.deepEqual(rows, [
-    "Variant / attemptOutcomeUnaided scoreTurnsRight first timeCorrectionsWorkflowTimeTokensCost",
+    "Variant / attemptOutcomeUnaided scoreTurnsRight first timeNudge roundsFollow-upsTimeTokensCost",
     "sonnet-high · mean of 11/1–21/11.001/115s1.0k$1.50",
     "a-4ff97565…✓–2✓12/215s1.0k$1.50",
   ]);

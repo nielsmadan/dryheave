@@ -111,7 +111,7 @@ def _setup(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
         "name": args.name,
         "experiment": load_experiment(store, identifier).model_dump(mode="json"),
         "simulated_user": draft.simulated_user.model_dump(mode="json"),
-        "next": f"Run dryheave run {args.name} --workflow --grade (without --workflow the run skips the inspection loop). Retain the returned run ID for dryheave grade RUN_ID or dryheave run --resume RUN_ID.",
+        "next": f"Run dryheave run {args.name} --follow-ups --grade (without --follow-ups the run skips the case's follow-up prompts; done checks still run). Retain the returned run ID for dryheave grade RUN_ID or dryheave run --resume RUN_ID.",
     }
 
 

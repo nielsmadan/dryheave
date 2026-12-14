@@ -7,7 +7,7 @@ from typing import Literal
 
 import pytest
 
-from conftest import HOST
+from conftest import FIRST_SHOT, HOST
 from dryheave.errors import DryheaveError
 from dryheave.experiment_models import PriceRate, PriceTable, ScoringConfig
 from dryheave.experiments import create_experiment, load_experiment
@@ -125,7 +125,7 @@ def test_currencyless_proven_zero_is_neutral_and_pending_spend_is_visible(
             store,
             graded_benchmark.model_copy(update={"simulated_user": recipe, "scoring": scoring}),
         ),
-        options=RunOptions(mode="offline-fixture"),
+        options=FIRST_SHOT,
         host=HOST,
     )
     pending = report_run(store, summary.run_id)
@@ -527,14 +527,14 @@ def _fact_result(key: str, verdict: str = "met", phase: str = "fix") -> Criterio
 
 
 def _progress(
-    key: str, credit: str = "unprompted", *, raised: int = 0, first: str | None = None
+    key: str, credit: str = "unprompted", *, nudges: int = 0, first: str | None = None
 ) -> FactProgress:
     return FactProgress(
         criterion_id=key,
         must=True,
         phase="fix",
         credit=credit,
-        raised=raised,
+        nudges=nudges,
         mentioned=credit == "mentioned",
         right_first_time=first,
     )
@@ -544,13 +544,13 @@ def _account(
     *progress: FactProgress,
     unaided_score: float | None = 1.0,
     replies: int = 0,
-    fix_rounds: int = 0,
+    nudge_rounds: int = 0,
     unreached: tuple[str, ...] = (),
 ) -> FactAccount:
     return FactAccount(
         unaided_score=unaided_score,
         user_replies=replies,
-        fix_rounds=fix_rounds,
+        nudge_rounds=nudge_rounds,
         reached_phases=("fix",),
         unreached_phases=unreached,
         facts=progress,
@@ -1176,7 +1176,7 @@ def _topline_attempt(  # noqa: PLR0913
     seconds: float,
     outcome: str = "pass",
     unaided_score: float | None = None,
-    fix_rounds: int = 0,
+    nudge_rounds: int = 0,
 ) -> AttemptReport:
     tokens = TokenUsage(
         uncached_input=100, cache_read=1000, cache_write=200, output=50, provenance="fixture"
@@ -1198,7 +1198,7 @@ def _topline_attempt(  # noqa: PLR0913
             "outcome_reason": {"pass": "all_met", "fail": "unmet"}.get(outcome, "unclear"),
             "counted": outcome != "indeterminate",
             "not_counted_reasons": () if outcome != "indeterminate" else ("not_scored",),
-            "fact_account": _account(unaided_score=unaided_score, fix_rounds=fix_rounds),
+            "fact_account": _account(unaided_score=unaided_score, nudge_rounds=nudge_rounds),
         }
     )
     return _fixture_attempt(attempt_id, result).model_copy(update={"trial_id": trial_id})
@@ -1211,7 +1211,7 @@ def test_report_derives_agent_topline_per_attempt_and_variant_from_latest_attemp
     attempts = (
         _topline_attempt("attempt-1", "trial-1", cost=9.0, seconds=999.0, outcome="indeterminate"),
         _topline_attempt(
-            "attempt-2", "trial-1", cost=1.0, seconds=100.0, unaided_score=0.75, fix_rounds=1
+            "attempt-2", "trial-1", cost=1.0, seconds=100.0, unaided_score=0.75, nudge_rounds=1
         ),
         _topline_attempt(
             "attempt-3",
@@ -1220,7 +1220,7 @@ def test_report_derives_agent_topline_per_attempt_and_variant_from_latest_attemp
             seconds=300.0,
             outcome="fail",
             unaided_score=0.25,
-            fix_rounds=3,
+            nudge_rounds=3,
         ),
     )
     report = with_derived(
@@ -1250,7 +1250,7 @@ def test_report_derives_agent_topline_per_attempt_and_variant_from_latest_attemp
         outcome="pass",
         outcome_reason="all_met",
         unaided_score=0.75,
-        corrections=1,
+        nudge_rounds=1,
         counted=True,
     )
     assert report.groups[0].topline == GroupTopline(
@@ -1263,7 +1263,7 @@ def test_report_derives_agent_topline_per_attempt_and_variant_from_latest_attemp
         passes=1,
         graded=2,
         unaided_score=0.5,
-        corrections=2.0,
+        nudge_rounds=2.0,
     )
 
 
@@ -1275,13 +1275,13 @@ def test_group_topline_counts_passes_and_unaided_score_over_counted_attempts_onl
         "attempt-b", "trial-b", cost=1.0, seconds=1.0, outcome="fail", unaided_score=0.0
     )
     excluded = _topline_attempt(
-        "attempt-c", "trial-c", cost=1.0, seconds=1.0, unaided_score=0.5, fix_rounds=4
+        "attempt-c", "trial-c", cost=1.0, seconds=1.0, unaided_score=0.5, nudge_rounds=4
     ).model_copy(update={"current_exclusions": ("contamination_suspected",)})
     toplines = [attempt_topline(item, latest=True) for item in (counted, failed, excluded)]
     assert [item.counted for item in toplines] == [True, True, False]
     group = group_topline(toplines)
     assert (group.attempts, group.passes, group.graded) == (3, 1, 2)
-    assert (group.unaided_score, group.corrections) == (0.5, 0.0)
+    assert (group.unaided_score, group.nudge_rounds) == (0.5, 0.0)
 
 
 def test_attempt_topline_leaves_tokens_unknown_when_a_category_is_unobserved() -> None:
@@ -1307,77 +1307,77 @@ def test_attempt_topline_leaves_tokens_unknown_when_a_category_is_unobserved() -
     assert (topline.tokens, topline.cost, topline.currency) == (None, None, None)
 
 
-def _workflow_outcome(**overrides: object):
-    from dryheave.result_models import WorkflowOutcome
+def _feedback_outcome(**overrides: object):
+    from dryheave.result_models import FeedbackOutcome
 
     base = {
-        "steps": 0,
-        "completed_steps": 0,
-        "inspections": 0,
-        "fix_requests": 0,
+        "follow_ups": 0,
+        "delivered_follow_ups": 0,
+        "done_checks": 0,
+        "nudges": 0,
         "dialogs_answered": 0,
         "right_first_time": "none",
-        "final_inspection": "none",
-        "inspection_seconds": 0.0,
+        "final_done_check": "none",
+        "done_check_seconds": 0.0,
     }
     base.update(overrides)
-    return WorkflowOutcome(**base)
+    return FeedbackOutcome(**base)
 
 
-def test_attempt_topline_keeps_agent_seconds_and_carries_workflow_fields() -> None:
+def test_attempt_topline_keeps_agent_seconds_and_carries_feedback_fields() -> None:
     from dryheave.reports import attempt_topline
 
     item = _topline_attempt("attempt-1", "trial-1", cost=1.0, seconds=100.0)
     assert item.result is not None
-    outcome = _workflow_outcome(
-        steps=2,
-        completed_steps=2,
-        inspections=1,
-        fix_requests=1,
+    outcome = _feedback_outcome(
+        follow_ups=2,
+        delivered_follow_ups=2,
+        done_checks=1,
+        nudges=1,
         right_first_time="passed",
-        final_inspection="passed",
-        inspection_seconds=15.0,
+        final_done_check="passed",
+        done_check_seconds=15.0,
     )
     with_workflow = item.model_copy(
-        update={"result": item.result.model_copy(update={"workflow": outcome})}
+        update={"result": item.result.model_copy(update={"feedback": outcome})}
     )
     topline = attempt_topline(with_workflow, latest=True)
     assert topline.seconds == 100.0
-    assert (topline.right_first_time, topline.workflow, topline.workflow_completed) == (
+    assert (topline.right_first_time, topline.follow_ups, topline.follow_ups_delivered) == (
         "passed",
         "2/2",
-        False,
+        2,
     )
 
 
-def test_group_topline_aggregates_right_first_time_and_workflow_completion() -> None:
+def test_group_topline_aggregates_right_first_time_and_feedback_completion() -> None:
     from dryheave.reports import attempt_topline, group_topline
 
-    passed = _workflow_outcome(
-        steps=2,
-        completed_steps=2,
-        inspections=1,
+    passed = _feedback_outcome(
+        follow_ups=2,
+        delivered_follow_ups=2,
+        done_checks=1,
         right_first_time="passed",
-        final_inspection="passed",
+        final_done_check="passed",
         completed=True,
     )
-    failed = _workflow_outcome(
-        steps=2,
-        completed_steps=0,
-        inspections=1,
-        fix_requests=2,
+    failed = _feedback_outcome(
+        follow_ups=2,
+        delivered_follow_ups=0,
+        done_checks=1,
+        nudges=2,
         right_first_time="failed",
-        final_inspection="failed",
+        final_done_check="failed",
     )
     attempt_a = _topline_attempt("attempt-a", "trial-a", cost=1.0, seconds=10.0)
     attempt_b = _topline_attempt("attempt-b", "trial-b", cost=1.0, seconds=10.0)
     attempt_c = _topline_attempt("attempt-c", "trial-c", cost=1.0, seconds=10.0)
     assert attempt_a.result and attempt_b.result and attempt_c.result
     with_a = attempt_a.model_copy(
-        update={"result": attempt_a.result.model_copy(update={"workflow": passed})}
+        update={"result": attempt_a.result.model_copy(update={"feedback": passed})}
     )
     with_b = attempt_b.model_copy(
-        update={"result": attempt_b.result.model_copy(update={"workflow": failed})}
+        update={"result": attempt_b.result.model_copy(update={"feedback": failed})}
     )
     toplines = [
         attempt_topline(with_a, latest=True),
@@ -1387,41 +1387,41 @@ def test_group_topline_aggregates_right_first_time_and_workflow_completion() -> 
     group = group_topline(toplines)
     assert group.right_first_time_passes == 1
     assert group.right_first_time_attempts == 2
-    assert group.workflows_completed == 1
-    assert group.workflow_attempts == 2
+    assert group.follow_ups_delivered == 2
+    assert group.follow_ups_declared == 4
 
 
-def test_attempt_topline_hides_workflow_fields_when_workflows_were_off() -> None:
+def test_attempt_topline_hides_feedback_fields_without_done_checks() -> None:
     from dryheave.reports import attempt_topline, group_topline
 
     attempt_a = _topline_attempt("attempt-a", "trial-a", cost=1.0, seconds=10.0)
     topline = attempt_topline(attempt_a, latest=True)
-    assert (topline.right_first_time, topline.workflow, topline.workflow_completed) == (
+    assert (topline.right_first_time, topline.follow_ups, topline.follow_ups_declared) == (
         None,
         None,
-        None,
+        0,
     )
     group = group_topline([topline])
     assert (
         group.right_first_time_attempts,
-        group.workflow_attempts,
-        group.workflows_completed,
+        group.follow_ups_declared,
+        group.follow_ups_delivered,
     ) == (0, 0, 0)
 
 
-def test_attempt_topline_counts_a_workflow_with_inspections_but_no_prompt_steps() -> None:
+def test_attempt_topline_counts_done_checks_without_follow_ups() -> None:
     from dryheave.reports import attempt_topline
 
-    raised_only = _workflow_outcome(
-        inspections=2, fix_requests=1, right_first_time="failed", final_inspection="passed"
+    nudged_only = _feedback_outcome(
+        done_checks=2, nudges=1, right_first_time="failed", final_done_check="passed"
     )
     attempt_a = _topline_attempt("attempt-a", "trial-a", cost=1.0, seconds=10.0)
     assert attempt_a.result is not None
     with_workflow = attempt_a.model_copy(
-        update={"result": attempt_a.result.model_copy(update={"workflow": raised_only})}
+        update={"result": attempt_a.result.model_copy(update={"feedback": nudged_only})}
     )
     topline = attempt_topline(with_workflow, latest=True)
-    assert (topline.right_first_time, topline.workflow) == ("failed", "0/0")
+    assert (topline.right_first_time, topline.follow_ups) == ("failed", "off")
 
 
 JUDGE = RoleRecipe(
@@ -1461,19 +1461,19 @@ def test_run_setups_read_the_frozen_case_roles_and_variant_profiles(store, bench
         effort="high",
         identity=digest(canonical_json(JUDGE)),
     )
-    assert (setup.judge, setup.inspector) == (judge, judge)
+    assert (setup.judge, setup.done_check_judge) == (judge, judge)
     assert setup.price_versions == ("v1",)
     assert setup.issues == ()
 
 
-def test_run_setups_show_no_inspector_when_its_budget_disables_inspection(store, benchmark):
+def test_run_setups_show_no_done_check_judge_when_its_budget_disables_done_checks(store, benchmark):
     disabled = JUDGE.model_copy(update={"budget": RoleBudget(max_calls=0)})
     identifier = create_experiment(
         store, benchmark.model_copy(update={"scoring": ScoringConfig(judge=disabled)})
     )
     (setup,) = run_setups(store, [_bare_report(identifier)])
     assert setup.judge.status == "configured"
-    assert setup.inspector == ModelSetup(status="none")
+    assert setup.done_check_judge == ModelSetup(status="none")
 
 
 def test_run_setups_mark_a_missing_experiment_unavailable_with_its_reason(store):
@@ -1524,7 +1524,7 @@ def test_report_joins_a_matching_pilot_as_a_floor_variant_with_its_budget(store,
         store, experiment_id, options=RunOptions(mode="offline-fixture"), host=HOST
     )
     grade_run(store, pilot.run_id)
-    budget = RunBudget(max_turns=8, max_user_replies=8, max_inspections=5)
+    budget = RunBudget(max_turns=8, max_user_replies=8, max_done_checks=5)
     bench = run_experiment(
         store,
         experiment_id,

@@ -12,25 +12,34 @@ from dryheave.cases import (
     verifier_criteria,
 )
 from dryheave.errors import MissingSkillError
-from dryheave.judges import FactInspection, FactVerdict, NudgeEvent
+from dryheave.judges import DoneCheck, FactVerdict, NudgeEvent
 from dryheave.models import JournalEvent
+from dryheave.runner_models import RunOptions
 from dryheave.serialization import canonical_json, parse_model
 
-type WorkflowAction = Literal["deliver_prompt", "nudge", "complete"]
-INSPECTION_INTENT_EVENT = "inspection-intent"
-FACT_INSPECTION_EVENT = "fact-inspection"
+type FeedbackAction = Literal["deliver_prompt", "nudge", "complete"]
+DONE_CHECK_INTENT_EVENT = "done-check-intent"
+DONE_CHECK_EVENT = "done-check"
 NUDGE_EVENT = "nudge"
 
 
 @dataclass(frozen=True)
-class InspectionRecord:
-    inspection_id: str
+class DoneCheckRecord:
+    done_check_id: str
     turn: int
-    result: FactInspection | None
+    result: DoneCheck | None
 
 
-def workflow_steps(case: CaseFile, *, enabled: bool) -> tuple[FollowUpStep, ...]:
-    return follow_ups(case) if enabled else ()
+def done_checks_enabled(options: RunOptions) -> bool:
+    return options.budget.max_done_checks > 0
+
+
+def follow_ups_enabled(options: RunOptions) -> bool:
+    return options.follow_ups and done_checks_enabled(options)
+
+
+def follow_up_steps(case: CaseFile, options: RunOptions) -> tuple[FollowUpStep, ...]:
+    return follow_ups(case) if follow_ups_enabled(options) else ()
 
 
 def blocking_phase(case: CaseFile, verdicts: Mapping[str, FactVerdict]) -> str | None:
@@ -54,12 +63,14 @@ def nudged_criteria(
     )
 
 
-def next_workflow_action(
-    case: CaseFile, position: int, verdicts: Mapping[str, FactVerdict]
-) -> WorkflowAction:
+def next_feedback_action(
+    case: CaseFile,
+    steps: tuple[FollowUpStep, ...],
+    position: int,
+    verdicts: Mapping[str, FactVerdict],
+) -> FeedbackAction:
     if position < 0:
-        raise ValueError(f"workflow position must not be negative: {position}")
-    steps = follow_ups(case)
+        raise ValueError(f"follow-up position must not be negative: {position}")
     phases = phase_names(case)
     blocker = blocking_phase(case, verdicts)
     pending = steps[position] if position < len(steps) else None
@@ -70,13 +81,13 @@ def next_workflow_action(
     return "complete" if blocker is None else "nudge"
 
 
-def inspection_verdict(
-    case: CaseFile, position: int, inspection: FactInspection
+def done_check_verdict(
+    case: CaseFile, steps: tuple[FollowUpStep, ...], position: int, check: DoneCheck
 ) -> Literal["passed", "failed", "unavailable"]:
-    if inspection.status == "unavailable":
+    if check.status == "unavailable":
         return "unavailable"
-    verdicts = {item.criterion_id: item.verdict for item in inspection.judgments}
-    if next_workflow_action(case, position, verdicts) == "nudge":
+    verdicts = {item.criterion_id: item.verdict for item in check.judgments}
+    if next_feedback_action(case, steps, position, verdicts) == "nudge":
         return "failed"
     unchecked = any(
         item.criterion.must and verdicts.get(item.criterion.id) == "unclear"
@@ -93,21 +104,21 @@ def slash_steps(steps: Iterable[FollowUpStep]) -> tuple[FollowUpStep, ...]:
     return tuple(step for step in steps if step.slash)
 
 
-def inspection_records(
+def done_check_records(
     events: Iterable[JournalEvent], attempt_id: str
-) -> tuple[InspectionRecord, ...]:
-    intents: dict[str, InspectionRecord] = {}
+) -> tuple[DoneCheckRecord, ...]:
+    intents: dict[str, DoneCheckRecord] = {}
     for event in events:
         if event.attempt_id != attempt_id:
             continue
-        if event.event == INSPECTION_INTENT_EVENT:
-            identifier, turn = event.data.get("inspection_id"), event.data.get("turn")
+        if event.event == DONE_CHECK_INTENT_EVENT:
+            identifier, turn = event.data.get("done_check_id"), event.data.get("turn")
             if isinstance(identifier, str) and type(turn) is int:
-                intents[identifier] = InspectionRecord(identifier, turn, None)
-        elif event.event == FACT_INSPECTION_EVENT:
-            result = parse_model(canonical_json(event.data), FactInspection)
-            intents[result.inspection_id] = InspectionRecord(
-                result.inspection_id, result.turn, result
+                intents[identifier] = DoneCheckRecord(identifier, turn, None)
+        elif event.event == DONE_CHECK_EVENT:
+            result = parse_model(canonical_json(event.data), DoneCheck)
+            intents[result.done_check_id] = DoneCheckRecord(
+                result.done_check_id, result.turn, result
             )
     return tuple(intents.values())
 
@@ -132,13 +143,13 @@ def skill_refusal(agent: str, variants: tuple[str, ...], skills: tuple[str, ...]
     label = "Variant" if len(variants) == 1 else "Variants"
     noun = "skill" if len(skills) == 1 else "skills"
     return (
-        f"{label} {', '.join(variants)} cannot run workflow {noun} "
+        f"{label} {', '.join(variants)} cannot run follow-up {noun} "
         f"{', '.join(map(repr, skills))}: the {agent} config has no "
         f"{', '.join(f'skills/{skill}/SKILL.md' for skill in skills)}."
     )
 
 
-def require_workflow_skills(
+def require_follow_up_skills(
     agent: str, skill_names: Mapping[str, tuple[str, ...]], available: Collection[str]
 ) -> None:
     gaps = {variant: missing_skills(names, available) for variant, names in skill_names.items()}

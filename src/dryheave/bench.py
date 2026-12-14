@@ -30,6 +30,7 @@ from dryheave.experiment_models import (
 )
 from dryheave.experiments import load_experiment
 from dryheave.fact_metrics import derived_budget
+from dryheave.feedback_loop import done_check_records, follow_ups_enabled, slash_steps
 from dryheave.journals import RunStore
 from dryheave.live_config import (
     journaled_manifests,
@@ -58,17 +59,16 @@ from dryheave.reports import attempt_counting, identities, report_run
 from dryheave.result_models import Grading
 from dryheave.role_models import ClaudeRoleRuntime, RoleBudget, RoleRecipe
 from dryheave.runner import (
-    WorkflowPlan,
+    FollowUpPlan,
     load_capture,
     require_snapshot_skills,
     run_status,
-    selected_workflow_plan,
+    selected_follow_up_plan,
 )
-from dryheave.runner_models import RunBudget
+from dryheave.runner_models import RunBudget, RunOptions
 from dryheave.runner_state import ExecutionJournal
 from dryheave.skills import SKILL_NAMES
 from dryheave.storage import ObjectStore
-from dryheave.workflow import inspection_records, slash_steps
 
 CLAUDE_AUTH_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
 VARIANT_AGENTS = {"claude": AgentKind.CLAUDE, "codex": AgentKind.CODEX}
@@ -158,12 +158,12 @@ def variant_recipe(choice: VariantChoice, executable: str) -> NativeRecipe:
     )
 
 
-def run_budget(*, max_turns: int, max_user_replies: int, max_inspections: int) -> RunBudget:
+def run_budget(*, max_turns: int, max_user_replies: int, max_done_checks: int) -> RunBudget:
     try:
         return RunBudget(
             max_turns=max_turns,
             max_user_replies=max_user_replies,
-            max_inspections=max_inspections,
+            max_done_checks=max_done_checks,
         )
     except ValidationError as error:
         raise InputError(f"Invalid run budget: {_recipe_refusal(error)}.") from error
@@ -200,7 +200,7 @@ def bench_draft(  # noqa: PLR0913
     *,
     simulated_user: RoleRecipe,
     judge: RoleRecipe | None,
-    inspector: RoleRecipe | None = None,
+    done_check_judge: RoleRecipe | None = None,
     repetitions: int,
     seed: int,
 ) -> ExperimentDraft:
@@ -213,7 +213,9 @@ def bench_draft(  # noqa: PLR0913
         repetitions=repetitions,
         seed=seed,
         simulated_user=simulated_user,
-        scoring=ScoringConfig(judge=judge, inspector=inspector, prices=builtin_price_table()),
+        scoring=ScoringConfig(
+            judge=judge, done_check_judge=done_check_judge, prices=builtin_price_table()
+        ),
     )
 
 
@@ -242,12 +244,12 @@ def check_case(store: ObjectStore, reference: str, *, judged: bool) -> str:
     return case_id
 
 
-def bench_workflow(store: ObjectStore, experiment_id: str, *, workflow: bool) -> WorkflowPlan:
-    return selected_workflow_plan(store, load_experiment(store, experiment_id), enabled=workflow)
+def bench_follow_ups(store: ObjectStore, experiment_id: str, options: RunOptions) -> FollowUpPlan:
+    return selected_follow_up_plan(store, load_experiment(store, experiment_id), options)
 
 
-def slash_commands(plan: WorkflowPlan) -> tuple[str, ...]:
-    return tuple(step.prompt for steps in plan.workflows.values() for step in slash_steps(steps))
+def slash_commands(plan: FollowUpPlan) -> tuple[str, ...]:
+    return tuple(step.prompt for steps in plan.follow_ups.values() for step in slash_steps(steps))
 
 
 def snapshot_for_check(
@@ -261,7 +263,7 @@ def snapshot_for_check(
 def check_snapshots(
     root: Path,
     variants: tuple[VariantChoice, ...],
-    plan: WorkflowPlan,
+    plan: FollowUpPlan,
     *,
     environment: Mapping[str, str],
     home: Path,
@@ -299,7 +301,7 @@ def launch_check(  # noqa: PLR0913
     paths: tuple[Path, Path],
     environment: Mapping[str, str],
     manifests: Mapping[AgentKind, LiveConfigManifest],
-    workflow: bool,
+    follow_ups: bool,
     commands: tuple[str, ...] = (),
 ) -> Observation:
     runtime_root, transport = paths
@@ -334,7 +336,7 @@ def launch_check(  # noqa: PLR0913
             return observation
         delivered = tuple(delivered_prompt(plan.agent, command) for command in commands)
         try:
-            return _probe(terminal, plan.agent, observation, delivered if workflow else ())
+            return _probe(terminal, plan.agent, observation, delivered if follow_ups else ())
         except TransportError as error:
             return Observation(
                 state="unsupported",
@@ -359,7 +361,7 @@ def _probe(
                 terminal,
                 "Typed text did not appear in the input box as typed."
                 if text == PROBE
-                else f"Workflow command {text!r} was not ready to submit as typed; {hint}",
+                else f"Follow-up command {text!r} was not ready to submit as typed; {hint}",
             )
         if not _clears(terminal, agent):
             return _unsupported(terminal, "The input box could not be cleared after typing.")
@@ -407,7 +409,7 @@ def resumable_run(
     store: ObjectStore,
     experiment_id: str,
     *,
-    workflow: bool,
+    follow_ups: bool,
     budget: RunBudget,
     pilot_run: str | None = None,
 ) -> PreviousRun | None:
@@ -425,8 +427,8 @@ def resumable_run(
             (metadata, options)
             for metadata in reversed(matching)
             if (options := ExecutionJournal(runs.inspect(metadata.run_id)).options) is None
-            or (options.workflow, options.budget, options.pilot_run)
-            == (workflow, budget, pilot_run)
+            or (options.follow_ups, options.budget, options.pilot_run)
+            == (follow_ups, budget, pilot_run)
         ),
         None,
     )
@@ -480,10 +482,10 @@ def _attempt_summary(
         "outcome": result.outcome if result else None,
         "outcome_reason": result.outcome_reason if result else None,
         "unaided_score": topline.unaided_score if topline else None,
-        "corrections": topline.corrections if topline else None,
+        "nudge_rounds": topline.nudge_rounds if topline else None,
         "exclusions": list(result.not_counted_reasons) if result else [],
         "right_first_time": topline.right_first_time if topline else None,
-        "workflow": topline.workflow if topline else None,
+        "follow_ups": topline.follow_ups if topline else None,
     }
 
 
@@ -535,16 +537,16 @@ class PilotBudget:
     run_id: str
     turns: int
     user_replies: int
-    inspections: int
+    done_checks: int
     budget: RunBudget
 
     def describe(self) -> str:
         budget = self.budget
         return (
             f"budget from pilot {self.run_id}: it used {self.turns} turns, "
-            f"{self.user_replies} simulated user replies and {self.inspections} inspections; "
+            f"{self.user_replies} simulated user replies and {self.done_checks} done checks; "
             f"this run allows {budget.max_turns} turns, {budget.max_user_replies} simulated user "
-            f"replies and {budget.max_inspections} inspections"
+            f"replies and {budget.max_done_checks} done checks"
         )
 
 
@@ -557,7 +559,7 @@ def _used(store: ObjectStore, run_id: str, attempt: AttemptReport) -> tuple[int,
     return (
         capture.accepted_turns,
         sum(call.role == "simulated_user" for call in capture.role_calls),
-        len(inspection_records(events, attempt.attempt_id)),
+        len(done_check_records(events, attempt.attempt_id)),
     )
 
 
@@ -590,28 +592,29 @@ def pilot_budget(store: ObjectStore, run_id: str) -> PilotBudget:
             f"budget. Read it with `dryheave report {run_id}`, resolve a finding with "
             "`dryheave review`, or re-pilot."
         )
-    turns, replies, inspections = _used(store, run_id, attempt)
+    turns, replies, checks = _used(store, run_id, attempt)
     return PilotBudget(
         run_id=run_id,
         turns=turns,
         user_replies=replies,
-        inspections=inspections,
-        budget=derived_budget(turns=turns, user_replies=replies, inspections=inspections),
+        done_checks=checks,
+        budget=derived_budget(turns=turns, user_replies=replies, done_checks=checks),
     )
 
 
 def check_pilot_matches(
-    store: ObjectStore, run_id: str, experiment_id: str, *, workflow: bool
+    store: ObjectStore, run_id: str, experiment_id: str, *, follow_ups: bool
 ) -> None:
     pilot = ExecutionJournal(RunStore(store.root).inspect(run_id))
     pilot_experiment = load_experiment(store, pilot.journal.metadata.experiment_id)
-    if pilot.options is None or identities(pilot_experiment, pilot.options.workflow) != identities(
-        load_experiment(store, experiment_id), workflow
-    ):
+    if pilot.options is None or identities(
+        pilot_experiment, follow_ups_enabled(pilot.options)
+    ) != identities(load_experiment(store, experiment_id), follow_ups):
         raise InputError(
-            f"Pilot run {run_id} used a different case, simulated user, scoring or workflow setting "
-            "than this benchmark, so it cannot size or floor it. Pilot with the same case, "
-            "--simulated-user, --judge and --inspector settings, and --no-workflow on both or neither."
+            f"Pilot run {run_id} used a different case, simulated user, scoring or follow-up "
+            "setting than this benchmark, so it cannot size or floor it. Pilot with the same "
+            "case, --simulated-user, --judge and --done-check-judge settings, and "
+            "--no-follow-ups on both or neither."
         )
 
 
@@ -626,9 +629,9 @@ def attempt_progress_lines(
                 f"outcome {topline.outcome}"
                 + (f" ({topline.outcome_reason})" if topline.outcome != "pass" else "")
             )
-        if topline is not None and topline.workflow is not None:
-            parts.append(f"workflow {topline.workflow}")
-            parts.append(f"corrections {topline.corrections}")
+        if topline is not None and topline.follow_ups is not None:
+            parts.append(f"follow-ups {topline.follow_ups}")
+            parts.append(f"nudge rounds {topline.nudge_rounds}")
             parts.append(f"right first time {topline.right_first_time}")
         return "; ".join(parts)
 

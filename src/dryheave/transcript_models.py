@@ -5,11 +5,9 @@ from pydantic import Field
 from dryheave.models import Name, ObjectId, RunId, StrictModel
 from dryheave.result_models import AttemptOutcome, OutcomeReason
 
-type Author = Literal["initial", "simulated_user", "fallback", "workflow", "unknown"]
-type SceneKind = Literal[
-    "simulated_user", "fallback", "inspection", "correction", "prompt_step", "stop"
-]
-type SimulatedUserPurpose = Literal["reply", "fix_request", "dialog", "screen"]
+type Author = Literal["initial", "simulated_user", "fallback", "follow_up", "unknown"]
+type SceneKind = Literal["simulated_user", "fallback", "done_check", "nudge", "follow_up", "stop"]
+type SimulatedUserPurpose = Literal["reply", "nudge", "dialog", "screen"]
 
 
 class ConversationLine(StrictModel):
@@ -20,7 +18,7 @@ class ConversationLine(StrictModel):
     origin: str | None = None
 
 
-class InspectedFact(StrictModel):
+class CheckedCriterion(StrictModel):
     criterion_id: Name
     verdict: Literal["met", "unmet", "unclear"]
     observation: str
@@ -40,9 +38,9 @@ class SceneEntry(StrictModel):
     phase: Name | None = None
     handed: tuple[Name, ...] = ()
     rejection: str | None = None
-    inspection_id: Name | None = None
+    done_check_id: Name | None = None
     call_ids: tuple[Name, ...] = ()
-    facts: tuple[InspectedFact, ...] = ()
+    facts: tuple[CheckedCriterion, ...] = ()
     detail: str | None = None
 
 

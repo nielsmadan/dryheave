@@ -808,7 +808,7 @@ def inspection_values(**changes):
     from dryheave.judges import FactJudgment
 
     return {
-        "inspection_id": "i-1",
+        "done_check_id": "i-1",
         "turn": 1,
         "snapshot_digest": "s",
         "input_digest": "d",
@@ -827,19 +827,19 @@ def inspection_values(**changes):
         {"status": "unavailable", "error": "judge_unavailable"},
     ],
 )
-def test_a_fact_inspection_rejects_an_inconsistent_status(changes):
+def test_a_done_check_rejects_an_inconsistent_status(changes):
     from pydantic import ValidationError
 
-    from dryheave.judges import FactInspection
+    from dryheave.judges import DoneCheck
 
     with pytest.raises(ValidationError):
-        FactInspection(**inspection_values(**changes))
+        DoneCheck(**inspection_values(**changes))
 
 
-def test_an_unavailable_fact_inspection_names_its_error_without_judgments():
-    from dryheave.judges import FactInspection
+def test_an_unavailable_done_check_names_its_error_without_judgments():
+    from dryheave.judges import DoneCheck
 
-    inspection = FactInspection(
+    inspection = DoneCheck(
         **inspection_values(
             status="unavailable", error="judge_unavailable", judgments=(), input_digest=None
         )

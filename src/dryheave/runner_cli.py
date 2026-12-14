@@ -18,7 +18,7 @@ from dryheave.grading import grade_run
 from dryheave.host import HostContext
 from dryheave.native_recovery import cleanup_resolved
 from dryheave.runner import cancellation_signals, load_capture, run_experiment, run_status
-from dryheave.runner_models import RunOptions, RunSummary
+from dryheave.runner_models import RunBudget, RunOptions, RunSummary
 from dryheave.storage import ObjectStore
 from dryheave.workspaces import Workspace, resolve_transport, validate_runtime_root
 
@@ -60,7 +60,8 @@ def _run(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
             or args.tui_test
             or args.strict
             or args.grade
-            or args.workflow
+            or args.follow_ups
+            or args.max_done_checks is not None
         ):
             raise InputError("Run status cannot be combined with execution options.")
         return run_status(store, args.status).model_dump(mode="json")
@@ -80,7 +81,8 @@ def _run(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
         or args.runtime_root
         or args.tui_test
         or args.strict
-        or args.workflow
+        or args.follow_ups
+        or args.max_done_checks is not None
     ):
         options = RunOptions.model_validate(
             {
@@ -88,7 +90,10 @@ def _run(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
                 "strict": args.strict,
                 "runtime_root": str(runtime_root) if runtime_root else None,
                 "transport": str(transport) if transport else None,
-                "workflow": args.workflow,
+                "follow_ups": args.follow_ups,
+                "budget": {}
+                if args.max_done_checks is None
+                else {"max_done_checks": args.max_done_checks},
             }
         )
     cancelled = Event()
@@ -169,10 +174,16 @@ def register_runner(registry: CommandRegistry) -> None:
     run.add_argument("--mode", choices=["native", "offline-fixture"])
     run.add_argument("--strict", action="store_true")
     run.add_argument(
-        "--workflow",
+        "--follow-ups",
         action="store_true",
-        help="Inspect the facts at each done point, raise unmet requirements and send the "
-        "case's prompt steps; without it the run stops at the simulated user's first stop.",
+        help="Send the case's follow-up prompts once each phase passes its done check; "
+        "without it done checks and nudges still run.",
+    )
+    run.add_argument(
+        "--max-done-checks",
+        type=int,
+        help="Most done checks of the agent's work; 0 ends the attempt the first time the "
+        f"simulated user is done (default {RunBudget().max_done_checks}).",
     )
     run.add_argument("--runtime-root", type=Path)
     run.add_argument("--tui-test", type=Path)

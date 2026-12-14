@@ -19,7 +19,7 @@ from dryheave.saved_files_models import SavedFiles
 class RunBudget(StrictModel):
     max_turns: int = Field(default=60, ge=1, le=1000)
     max_user_replies: int = Field(default=40, ge=1, le=100)
-    max_inspections: int = Field(default=20, ge=1, le=1000)
+    max_done_checks: int = Field(default=20, ge=0, le=1000)
 
 
 class RunOptions(StrictModel):
@@ -27,15 +27,15 @@ class RunOptions(StrictModel):
     strict: bool = False
     runtime_root: str | None = None
     transport: str | None = None
-    workflow: bool = False
+    follow_ups: bool = False
     budget: RunBudget = Field(default_factory=RunBudget)
     pilot_run: RunId | None = None
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
-        if not self.workflow:
-            value.pop("workflow", None)
+        if not self.follow_ups:
+            value.pop("follow_ups", None)
         if self.pilot_run is None:
             value.pop("pilot_run", None)
         return value
@@ -52,10 +52,10 @@ class AttemptCheckpoint(StrictModel):
     attempts: dict[Name, TrialStage]
 
 
-class WorkflowEvent(StrictModel):
+class FeedbackEvent(StrictModel):
     follow_up_id: Name
-    kind: Literal["prompt", "inspect", "dialog"]
-    outcome: Literal["sent", "passed", "failed", "fix_requested", "answered", "unavailable"]
+    kind: Literal["follow_up", "done_check", "dialog"]
+    outcome: Literal["sent", "passed", "failed", "nudged", "answered", "unavailable"]
     turn: int = Field(ge=0)
     failed_criteria: tuple[Name, ...] = ()
     call_ids: tuple[Name, ...] = ()
@@ -70,14 +70,14 @@ class WorkflowEvent(StrictModel):
         return value
 
 
-class WorkflowProgress(StrictModel):
-    steps: tuple[Name, ...]
+class FeedbackProgress(StrictModel):
+    follow_ups: tuple[Name, ...]
     position: int = Field(ge=0)
-    events: tuple[WorkflowEvent, ...] = ()
+    events: tuple[FeedbackEvent, ...] = ()
 
 
-class WorkflowStepRecord(StrictModel):
-    event: WorkflowEvent
+class FeedbackRecord(StrictModel):
+    event: FeedbackEvent
     position: int = Field(ge=0)
 
 
@@ -100,13 +100,13 @@ class AttemptState(StrictModel):
     quarantine_id: ObjectId | None = None
     capture_error: str | None = None
     stop_reason: str | None = None
-    workflow_position: int | None = Field(default=None, ge=0)
+    follow_up_position: int | None = Field(default=None, ge=0)
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
-        if self.workflow_position is None:
-            value.pop("workflow_position", None)
+        if self.follow_up_position is None:
+            value.pop("follow_up_position", None)
         return value
 
 
@@ -149,13 +149,13 @@ class CapturedAttempt(StrictModel):
         "Native telemetry and detached-process visibility are partial.",
         "Cheat check, counting, deterministic grading and price calculation are pending.",
     )
-    workflow: WorkflowProgress | None = None
+    feedback: FeedbackProgress | None = None
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
-        if self.workflow is None:
-            value.pop("workflow", None)
+        if self.feedback is None:
+            value.pop("feedback", None)
         return value
 
 

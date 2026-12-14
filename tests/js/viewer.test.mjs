@@ -200,7 +200,7 @@ function review(text) {
       conversation: [{ turn: 1, role: "user", text, author: "initial", origin: null }],
       behind_the_scenes: [
         {
-          kind: "correction",
+          kind: "nudge",
           turn: 2,
           call_id: "c-fix",
           purpose: null,
@@ -212,9 +212,9 @@ function review(text) {
           phase: "fix",
           handed: ["punctuation"],
           rejection: null,
-          inspection_id: null,
+          done_check_id: null,
           facts: [],
-          detail: "fix_request",
+          detail: "simulated_user",
         },
       ],
       gaps: { graded: true, facts: [], other_problems: ["The greeting drops a newline."], unreached_phases: [] },
@@ -641,7 +641,7 @@ test("choosing an attempt loads its review lanes beside the other detail", async
   const fresh = page.paths().slice(before);
   assert.ok(fresh.includes(`/api/runs/${RUN}/attempts/attempt-2/review`));
   const text = renderedText(node(page.doc, "panel-detail"));
-  assert.match(text, /turn 2 · correction/);
+  assert.match(text, /turn 2 · nudge/);
   assert.match(text, /The greeting drops a newline\./);
 });
 

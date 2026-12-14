@@ -63,7 +63,7 @@ def test_real_second_cli_status_reads_progress_while_writer_is_active(
     )
     command = [sys.executable, "-m", "dryheave", "--store", str(store.root), "--json"]
     process = subprocess.Popen(
-        [*command, "run", identifier, "--mode", "offline-fixture"],
+        [*command, "run", identifier, "--mode", "offline-fixture", "--max-done-checks", "0"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )

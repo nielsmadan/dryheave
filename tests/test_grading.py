@@ -6,6 +6,7 @@ import pytest
 from conftest import (
     HOST,
     add_criteria,
+    broken_then_fixed,
     citing_nothing,
     phased_case,
     put_case,
@@ -24,19 +25,19 @@ from dryheave.journals import RunStore
 from dryheave.models import ObjectKind, TrialStage
 from dryheave.reports import report_run
 from dryheave.runner import load_capture, run_experiment, run_status
-from dryheave.runner_models import RunOptions, WorkflowEvent, WorkflowProgress
+from dryheave.runner_models import FeedbackEvent, FeedbackProgress, RunBudget, RunOptions
 
 
 def with_verifier(criterion, **changes):
     return criterion.model_copy(update={"verifier": criterion.verifier.model_copy(update=changes)})
 
 
-def inspected(identifier, turn, digest="d1", **verdicts):
-    from dryheave.judges import FactInspection, FactJudgment
-    from dryheave.workflow import InspectionRecord
+def checked(identifier, turn, digest="d1", **verdicts):
+    from dryheave.feedback_loop import DoneCheckRecord
+    from dryheave.judges import DoneCheck, FactJudgment
 
-    result = FactInspection(
-        inspection_id=identifier,
+    result = DoneCheck(
+        done_check_id=identifier,
         turn=turn,
         snapshot_digest=digest,
         input_digest=digest + identifier,
@@ -46,96 +47,96 @@ def inspected(identifier, turn, digest="d1", **verdicts):
             for key, verdict in verdicts.items()
         ),
     )
-    return InspectionRecord(identifier, turn, result)
+    return DoneCheckRecord(identifier, turn, result)
 
 
 def journal_of(*records, nudges=()):
     from dryheave.grading import JournalFacts
 
     return JournalFacts(
-        inspections=tuple(item.result for item in records if item.result is not None),
+        done_checks=tuple(item.result for item in records if item.result is not None),
         records=records,
         nudges=nudges,
     )
 
 
-def test_workflow_outcome_is_none_without_a_workflow() -> None:
-    from dryheave.grading import workflow_outcome
+def test_feedback_outcome_is_none_without_done_checks() -> None:
+    from dryheave.grading import feedback_outcome
 
-    progress = WorkflowProgress(
-        steps=(),
+    progress = FeedbackProgress(
+        follow_ups=(),
         position=0,
-        events=(WorkflowEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=1),),
+        events=(FeedbackEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=1),),
     )
     assert (
-        workflow_outcome(phased_case(), None, "simulated_user_stop", journal_of(), enabled=True)
+        feedback_outcome(phased_case(), None, "simulated_user_stop", journal_of(), enabled=True)
         is None
     )
     assert (
-        workflow_outcome(
+        feedback_outcome(
             phased_case(), progress, "simulated_user_stop", journal_of(), enabled=False
         )
         is None
     )
 
 
-def test_workflow_outcome_passes_an_inspection_whose_only_unmet_facts_are_in_a_later_phase():
-    from dryheave.grading import workflow_outcome
+def test_feedback_outcome_passes_a_done_check_whose_only_unmet_facts_are_in_a_later_phase():
+    from dryheave.grading import feedback_outcome
 
-    progress = WorkflowProgress(
-        steps=("fix-follow-up-1",),
+    progress = FeedbackProgress(
+        follow_ups=("fix-follow-up-1",),
         position=1,
         events=(
-            WorkflowEvent(
-                follow_up_id="i-1", kind="inspect", outcome="passed", turn=1, seconds=1.5
+            FeedbackEvent(
+                follow_up_id="i-1", kind="done_check", outcome="passed", turn=1, seconds=1.5
             ),
-            WorkflowEvent(follow_up_id="fix-follow-up-1", kind="prompt", outcome="sent", turn=1),
+            FeedbackEvent(follow_up_id="fix-follow-up-1", kind="follow_up", outcome="sent", turn=1),
         ),
     )
-    outcome = workflow_outcome(
+    outcome = feedback_outcome(
         phased_case(),
         progress,
-        "workflow_complete",
+        "done_check_passed",
         journal_of(
-            inspected("i-1", 1, comma="met", tests="unmet"),
-            inspected("i-2", 3, digest="d2", comma="met", tests="met"),
+            checked("i-1", 1, comma="met", tests="unmet"),
+            checked("i-2", 3, digest="d2", comma="met", tests="met"),
         ),
         enabled=True,
     )
     assert outcome is not None
-    assert (outcome.steps, outcome.completed_steps, outcome.inspections) == (1, 1, 2)
-    assert (outcome.right_first_time, outcome.final_inspection) == ("passed", "passed")
-    assert (outcome.completed, outcome.inspection_seconds) == (True, 1.5)
+    assert (outcome.follow_ups, outcome.delivered_follow_ups, outcome.done_checks) == (1, 1, 2)
+    assert (outcome.right_first_time, outcome.final_done_check) == ("passed", "passed")
+    assert (outcome.completed, outcome.done_check_seconds) == (True, 1.5)
 
 
-def test_workflow_outcome_fails_an_inspection_with_a_blocking_phase_and_counts_nudges():
-    from dryheave.grading import workflow_outcome
+def test_feedback_outcome_fails_a_done_check_with_a_blocking_phase_and_counts_nudges():
+    from dryheave.grading import feedback_outcome
     from dryheave.judges import NudgeEvent
 
     nudges = (
         NudgeEvent(
-            call_id="s-1", phase="fix", criterion_ids=("comma",), cause="fix_request", turn=2
+            call_id="s-1", phase="fix", criterion_ids=("comma",), cause="simulated_user", turn=2
         ),
         NudgeEvent(call_id="s-2", phase="fix", criterion_ids=("comma",), cause="fallback", turn=3),
     )
-    outcome = workflow_outcome(
+    outcome = feedback_outcome(
         phased_case(),
-        WorkflowProgress(steps=("fix-follow-up-1",), position=0),
+        FeedbackProgress(follow_ups=("fix-follow-up-1",), position=0),
         "turn_budget",
         journal_of(
-            inspected("i-1", 1, comma="unmet", tests="unmet"),
-            inspected("i-2", 2, comma="unmet", tests="unmet"),
+            checked("i-1", 1, comma="unmet", tests="unmet"),
+            checked("i-2", 2, comma="unmet", tests="unmet"),
             nudges=nudges,
         ),
         enabled=True,
     )
     assert outcome is not None
-    assert (outcome.fix_requests, outcome.fallbacks, outcome.completed) == (1, 1, False)
-    assert (outcome.right_first_time, outcome.final_inspection) == ("failed", "failed")
+    assert (outcome.nudges, outcome.fallbacks, outcome.completed) == (1, 1, False)
+    assert (outcome.right_first_time, outcome.final_done_check) == ("failed", "failed")
 
 
-def test_an_inspection_with_an_unchecked_verifier_requirement_is_not_a_first_pass():
-    from dryheave.grading import workflow_outcome
+def test_a_done_check_with_an_unchecked_verifier_requirement_is_not_a_first_pass():
+    from dryheave.grading import feedback_outcome
 
     fix, polish = phased_case().phase
     verifier = Verifier.model_validate(
@@ -143,59 +144,59 @@ def test_an_inspection_with_an_unchecked_verifier_requirement_is_not_a_first_pas
     )
     comma = fix.criterion[0].model_copy(update={"pass_if": None, "verifier": verifier})
     case = with_phases(phased_case(), fix.model_copy(update={"criterion": (comma,)}), polish)
-    outcome = workflow_outcome(
+    outcome = feedback_outcome(
         case,
-        WorkflowProgress(steps=("fix-follow-up-1",), position=1),
-        "workflow_complete",
+        FeedbackProgress(follow_ups=("fix-follow-up-1",), position=1),
+        "done_check_passed",
         journal_of(
-            inspected("i-1", 1, comma="unclear", tests="unmet"),
-            inspected("i-2", 3, digest="d2", comma="met", tests="met"),
+            checked("i-1", 1, comma="unclear", tests="unmet"),
+            checked("i-2", 3, digest="d2", comma="met", tests="met"),
         ),
         enabled=True,
     )
     assert outcome is not None
-    assert (outcome.inspections, outcome.right_first_time, outcome.final_inspection) == (
+    assert (outcome.done_checks, outcome.right_first_time, outcome.final_done_check) == (
         2,
         "unavailable",
         "passed",
     )
 
 
-def test_workflow_outcome_reports_an_inspection_intent_without_a_result_as_unknown():
-    from dryheave.grading import workflow_outcome
-    from dryheave.workflow import InspectionRecord
+def test_feedback_outcome_reports_a_done_check_intent_without_a_result_as_unknown():
+    from dryheave.feedback_loop import DoneCheckRecord
+    from dryheave.grading import feedback_outcome
 
-    outcome = workflow_outcome(
+    outcome = feedback_outcome(
         phased_case(),
-        WorkflowProgress(steps=("fix-follow-up-1",), position=0),
+        FeedbackProgress(follow_ups=("fix-follow-up-1",), position=0),
         "interrupted",
         journal_of(
-            inspected("i-1", 1, comma="unmet", tests="unmet"), InspectionRecord("i-2", 2, None)
+            checked("i-1", 1, comma="unmet", tests="unmet"), DoneCheckRecord("i-2", 2, None)
         ),
         enabled=True,
     )
     assert outcome is not None
-    assert (outcome.inspections, outcome.right_first_time, outcome.final_inspection) == (
+    assert (outcome.done_checks, outcome.right_first_time, outcome.final_done_check) == (
         1,
         "failed",
         "unknown",
     )
 
 
-def test_workflow_outcome_without_inspections_has_no_verdicts() -> None:
-    from dryheave.grading import workflow_outcome
+def test_feedback_outcome_without_done_checks_has_no_verdicts() -> None:
+    from dryheave.grading import feedback_outcome
 
-    progress = WorkflowProgress(
-        steps=(),
+    progress = FeedbackProgress(
+        follow_ups=(),
         position=0,
-        events=(WorkflowEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=1),),
+        events=(FeedbackEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=1),),
     )
-    outcome = workflow_outcome(
+    outcome = feedback_outcome(
         phased_case(), progress, "simulated_user_stop", journal_of(), enabled=True
     )
     assert outcome is not None
-    assert (outcome.inspections, outcome.dialogs_answered) == (0, 1)
-    assert (outcome.right_first_time, outcome.final_inspection) == ("none", "none")
+    assert (outcome.done_checks, outcome.dialogs_answered) == (0, 1)
+    assert (outcome.right_first_time, outcome.final_done_check) == ("none", "none")
 
 
 @pytest.mark.integration
@@ -320,7 +321,7 @@ def test_a_verifier_exiting_without_a_marker_is_unmet_but_unchecked(
     summary = run_experiment(
         store,
         create_experiment(store, graded_benchmark.model_copy(update={"cases": (changed,)})),
-        options=RunOptions(mode="offline-fixture"),
+        options=RunOptions(mode="offline-fixture", budget=RunBudget(max_done_checks=0)),
         host=HOST,
     )
     result = load_grading(store, grade_run(store, summary.run_id)[0])
@@ -835,7 +836,7 @@ def test_fact_account_credits_a_cited_must_criterion_as_mentioned(store, graded_
     result = load_grading(store, grade_run(store, summary.run_id)[0])
     account = result.fact_account
     assert account is not None
-    assert (account.user_replies, account.fix_rounds, account.unaided_score) == (1, 0, 0.75)
+    assert (account.user_replies, account.nudge_rounds, account.unaided_score) == (1, 0, 0.75)
     assert [(item.criterion_id, item.credit, item.mentioned) for item in account.facts] == [
         ("punctuation", "mentioned", True)
     ]
@@ -843,25 +844,25 @@ def test_fact_account_credits_a_cited_must_criterion_as_mentioned(store, graded_
 
 
 @pytest.mark.integration
-def test_a_run_without_a_workflow_that_answered_a_dialog_has_no_workflow_outcome(
+def test_a_run_without_done_checks_that_answered_a_dialog_has_no_feedback_outcome(
     store, graded_benchmark, monkeypatch
 ):
-    dialog = WorkflowProgress(
-        steps=(),
+    dialog = FeedbackProgress(
+        follow_ups=(),
         position=0,
-        events=(WorkflowEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=1),),
+        events=(FeedbackEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=1),),
     )
-    monkeypatch.setattr("dryheave.runner_attempt.workflow_progress", lambda *_a, **_k: dialog)
+    monkeypatch.setattr("dryheave.runner_attempt.feedback_progress", lambda *_a, **_k: dialog)
     summary = run_experiment(
         store,
         create_experiment(store, graded_benchmark),
-        options=RunOptions(mode="offline-fixture"),
+        options=RunOptions(mode="offline-fixture", budget=RunBudget(max_done_checks=0)),
         host=HOST,
     )
-    assert load_capture(store, summary.pending_grading[0]).workflow == dialog
+    assert load_capture(store, summary.pending_grading[0]).feedback == dialog
     result = load_grading(store, grade_run(store, summary.run_id)[0])
     case = load_frozen_case(store, store.resolve(graded_benchmark.cases[0])).case
-    assert result.workflow is None
+    assert result.feedback is None
     assert result.fact_account is not None
     assert result.fact_account.reached_phases == tuple(phase.name for phase in case.phase)
 
@@ -911,7 +912,7 @@ def test_simulated_user_exchanges_mark_fix_its_nudged_and_count_dialog_answers(
     from dryheave.grading import simulated_user_exchanges
     from dryheave.judges import NudgeEvent
     from dryheave.role_models import RoleCall, SimulatedUserDecision
-    from dryheave.runner_models import WorkflowEvent, WorkflowProgress
+    from dryheave.runner_models import FeedbackEvent, FeedbackProgress
 
     summary = run_experiment(
         store,
@@ -953,18 +954,18 @@ def test_simulated_user_exchanges_mark_fix_its_nudged_and_count_dialog_answers(
             action="reply", choices=("Option A",), criterion_ids=("punctuation",), reason="answered"
         ),
     )
-    workflow = WorkflowProgress(
-        steps=("check",),
+    feedback = FeedbackProgress(
+        follow_ups=("check",),
         position=0,
         events=(
-            WorkflowEvent(
+            FeedbackEvent(
                 follow_up_id="check",
-                kind="inspect",
-                outcome="fix_requested",
+                kind="done_check",
+                outcome="nudged",
                 turn=1,
                 call_ids=("fix-it-reply",),
             ),
-            WorkflowEvent(
+            FeedbackEvent(
                 follow_up_id="dialog",
                 kind="dialog",
                 outcome="answered",
@@ -982,14 +983,14 @@ def test_simulated_user_exchanges_mark_fix_its_nudged_and_count_dialog_answers(
                 rejected,
                 dialog_answer,
             ),
-            "workflow": workflow,
+            "feedback": feedback,
         }
     )
     nudge = NudgeEvent(
         call_id="fix-it-reply",
         phase="fix",
         criterion_ids=("punctuation",),
-        cause="fix_request",
+        cause="simulated_user",
         turn=1,
     )
     assert simulated_user_exchanges(modified, (nudge,)) == (
@@ -1164,7 +1165,7 @@ def test_grading_serializer_drops_empty_optional_grading_fields() -> None:
         other_problems=(),
         rubric_set=None,
         fact_account=None,
-        workflow=None,
+        feedback=None,
         graded_case_id=None,
         regrade_id=None,
     )
@@ -1175,7 +1176,7 @@ def test_grading_serializer_drops_empty_optional_grading_fields() -> None:
         "outcome_reason",
         "rubric_set",
         "fact_account",
-        "workflow",
+        "feedback",
         "graded_case_id",
         "regrade_id",
     } & set(parsed)
@@ -1621,15 +1622,35 @@ def test_regrade_keeps_reviews_of_findings_its_cheat_check_still_reports(
     assert (regraded.not_counted_reasons, regraded.counted) == ((), True)
 
 
-def final_judge_run(
-    store, graded_benchmark, tmp_path, answers, *, workflow, max_calls=None, **case_changes
+def final_judge_run(  # noqa: PLR0913
+    store,
+    graded_benchmark,
+    tmp_path,
+    answers,
+    *,
+    follow_ups=False,
+    max_done_checks=0,
+    max_calls=None,
+    outcomes=("pass",),
+    declared_follow_ups=(),
+    reshape=None,
+    **case_changes,
 ):
     import json
 
-    from conftest import workflow_benchmark
+    from conftest import done_check_benchmark
     from dryheave.role_models import RoleBudget
 
-    draft, _ = workflow_benchmark(store, graded_benchmark, tmp_path, **case_changes)
+    draft, _ = done_check_benchmark(
+        store,
+        graded_benchmark,
+        tmp_path,
+        outcomes=outcomes,
+        follow_ups=declared_follow_ups,
+        **case_changes,
+    )
+    if reshape is not None:
+        draft = reshape(draft)
     if max_calls is not None:
         judge = draft.scoring.judge
         draft = draft.model_copy(
@@ -1647,7 +1668,11 @@ def final_judge_run(
     summary = run_experiment(
         store,
         create_experiment(store, draft),
-        options=RunOptions(mode="offline-fixture", workflow=workflow),
+        options=RunOptions(
+            mode="offline-fixture",
+            follow_ups=follow_ups,
+            budget=RunBudget(max_done_checks=max_done_checks),
+        ),
         host=HOST,
     )
     result = load_grading(store, grade_run(store, summary.run_id)[0])
@@ -1667,9 +1692,9 @@ def verdicts(result):
 def interrupted_final_judge(store, graded_benchmark, tmp_path, monkeypatch, target):
     import json
 
-    from conftest import workflow_benchmark
+    from conftest import done_check_benchmark
 
-    draft, _ = workflow_benchmark(store, graded_benchmark, tmp_path)
+    draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
     (tmp_path / "fact-verdicts.json").write_text(json.dumps([{"interface": "met"}]))
     summary = run_experiment(
         store,
@@ -1732,7 +1757,12 @@ def test_final_judge_reasks_only_missing_facts_and_keeps_other_problems(
     store, graded_benchmark, tmp_path
 ):
     answers = [{"interface": "missing", "other_problems": ["An empty name greets nobody."]}, {}]
-    result, requests = final_judge_run(store, graded_benchmark, tmp_path, answers, workflow=False)
+    result, requests = final_judge_run(
+        store,
+        graded_benchmark,
+        tmp_path,
+        answers,
+    )
     assert requests == [["interface"], ["interface"]]
     assert verdicts(result) == {"punctuation": ("met", "verifier"), "interface": ("met", "judge")}
     assert result.other_problems == ("An empty name greets nobody.",)
@@ -1745,7 +1775,10 @@ def test_an_over_long_other_problems_list_is_clipped_not_rejected(
 ):
     notes = ["x" * 700, *(f"problem {index}" for index in range(24))]
     result, requests = final_judge_run(
-        store, graded_benchmark, tmp_path, [{"other_problems": notes}], workflow=False
+        store,
+        graded_benchmark,
+        tmp_path,
+        [{"other_problems": notes}],
     )
     assert requests == [["interface"]]
     assert verdicts(result)["interface"] == ("met", "judge")
@@ -1758,7 +1791,10 @@ def test_a_fact_the_final_judge_never_returns_leaves_the_attempt_indeterminate(
     store, graded_benchmark, tmp_path
 ):
     result, requests = final_judge_run(
-        store, graded_benchmark, tmp_path, [{"interface": "missing"}], workflow=False
+        store,
+        graded_benchmark,
+        tmp_path,
+        [{"interface": "missing"}],
     )
     assert requests == [["interface"], ["interface"]]
     assert verdicts(result) == {"punctuation": ("met", "verifier")}
@@ -1769,7 +1805,10 @@ def test_a_fact_the_final_judge_never_returns_leaves_the_attempt_indeterminate(
 @pytest.mark.integration
 def test_an_unmet_judged_requirement_fails_the_attempt(store, graded_benchmark, tmp_path):
     result, _ = final_judge_run(
-        store, graded_benchmark, tmp_path, [{"interface": "unmet"}], workflow=False
+        store,
+        graded_benchmark,
+        tmp_path,
+        [{"interface": "unmet"}],
     )
     assert (result.outcome, result.outcome_reason, result.counted) == ("fail", "unmet", True)
     assert result.fact_account is not None
@@ -1787,7 +1826,12 @@ def test_a_verifier_crashing_on_the_agent_tree_fails_the_attempt(store, graded_b
     crashing = graded_benchmark.model_copy(
         update={"fixture": (graded_benchmark.fixture[0], broken)}
     )
-    result, _ = final_judge_run(store, crashing, tmp_path, [{"interface": "met"}], workflow=False)
+    result, _ = final_judge_run(
+        store,
+        crashing,
+        tmp_path,
+        [{"interface": "met"}],
+    )
     assert verdicts(result) == {"punctuation": ("unmet", "verifier"), "interface": ("met", "judge")}
     (punctuation,) = (item for item in result.criteria if item.criterion_id == "punctuation")
     assert (punctuation.observation, punctuation.evidence) == (
@@ -1797,33 +1841,68 @@ def test_a_verifier_crashing_on_the_agent_tree_fails_the_attempt(store, graded_b
     assert (result.outcome, result.outcome_reason, result.counted) == ("fail", "unmet", True)
 
 
+LATER_MUST = {
+    "id": "docs-note",
+    "must": True,
+    "user_knows": "Document the greeting.",
+    "pass_if": "README mentions the greeting.",
+}
+
+
+def credit_of(result, criterion_id):
+    return next(
+        item.credit for item in result.fact_account.facts if item.criterion_id == criterion_id
+    )
+
+
 @pytest.mark.integration
-def test_an_unmet_later_phase_requirement_without_a_workflow_fails_the_attempt(
+def test_without_done_checks_an_unmet_later_phase_must_fails_the_run_as_missed(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
-    dialog = WorkflowProgress(
-        steps=(),
+    dialog = FeedbackProgress(
+        follow_ups=(),
         position=0,
-        events=(WorkflowEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=1),),
+        events=(FeedbackEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=1),),
     )
-    monkeypatch.setattr("dryheave.runner_attempt.workflow_progress", lambda *_a, **_k: dialog)
-    later = {
-        "id": "docs-note",
-        "must": True,
-        "user_knows": "Document the greeting.",
-        "pass_if": "README mentions the greeting.",
-    }
+    monkeypatch.setattr("dryheave.runner_attempt.feedback_progress", lambda *_a, **_k: dialog)
     result, _ = final_judge_run(
         store,
         graded_benchmark,
         tmp_path,
         [{"docs-note": "unmet"}],
-        workflow=False,
-        criteria=(("docs", later),),
+        criteria=(("docs", LATER_MUST),),
         phases=({"name": "docs"},),
     )
-    assert result.workflow is None
+    assert result.feedback is None
+    assert result.stop_reason == "simulated_user_stop"
+    assert result.fact_account.reached_phases == ("fix", "docs")
+    assert credit_of(result, "docs-note") == "missed"
     assert (result.outcome, result.outcome_reason) == ("fail", "unmet")
+
+
+@pytest.mark.integration
+def test_without_follow_ups_done_checks_still_nudge_and_an_unmet_later_phase_must_fails(
+    store, graded_benchmark, tmp_path
+):
+    result, _ = final_judge_run(
+        store,
+        graded_benchmark,
+        tmp_path,
+        [{"docs-note": "unmet"}],
+        max_done_checks=1,
+        outcomes=({"docs-note": "fail"},),
+        criteria=(("docs", LATER_MUST),),
+        phases=({"name": "docs"},),
+        declared_follow_ups=(("fix", ({"prompt": "Update the docs."},)),),
+        reshape=broken_then_fixed,
+    )
+    assert result.stop_reason == "done_check_budget"
+    assert result.feedback is not None
+    assert result.feedback.follow_ups == 0
+    assert result.feedback.nudges > 0
+    assert result.fact_account.reached_phases == ("fix",)
+    assert credit_of(result, "docs-note") == "unreached"
+    assert (result.outcome, result.outcome_reason) == ("fail", "budget_exhausted")
 
 
 @pytest.mark.integration
@@ -1831,7 +1910,13 @@ def test_a_spent_judge_budget_skips_the_rejudge_and_the_rubrics_with_their_own_r
     store, graded_benchmark, tmp_path
 ):
     result, requests = final_judge_run(
-        store, graded_benchmark, tmp_path, [{"interface": "unmet"}], workflow=True, max_calls=1
+        store,
+        graded_benchmark,
+        tmp_path,
+        [{"interface": "unmet"}],
+        follow_ups=True,
+        max_done_checks=20,
+        max_calls=1,
     )
     assert requests == [["interface"]]
     interface = next(item for item in result.criteria if item.criterion_id == "interface")
@@ -1851,16 +1936,18 @@ def test_a_spent_judge_budget_skips_the_rejudge_and_the_rubrics_with_their_own_r
         ("met", ("met", "judge"), ("pass", "all_met")),
     ],
 )
-def test_a_final_verdict_contradicting_the_last_inspection_is_rejudged_then_disputed(
+def test_a_final_verdict_contradicting_the_last_done_check_is_rejudged_then_disputed(
     store, graded_benchmark, tmp_path, rejudged, expected, outcome
 ):
     answers = [{"interface": "unmet"}, {"interface": rejudged}]
-    result, requests = final_judge_run(store, graded_benchmark, tmp_path, answers, workflow=True)
+    result, requests = final_judge_run(
+        store, graded_benchmark, tmp_path, answers, follow_ups=True, max_done_checks=20
+    )
     assert requests == [["interface"], ["interface"]]
     assert verdicts(result)["interface"] == expected
     assert (result.outcome, result.outcome_reason) == outcome
-    assert result.workflow is not None
-    assert (result.workflow.final_inspection, result.workflow.completed) == ("passed", True)
+    assert result.feedback is not None
+    assert (result.feedback.final_done_check, result.feedback.completed) == ("passed", True)
 
 
 @pytest.mark.integration
@@ -1872,7 +1959,12 @@ def test_a_regrade_with_a_corrected_check_reports_the_new_verdict_instead_of_a_d
     from dryheave.grading import regrade_run
 
     result, _ = final_judge_run(
-        store, graded_benchmark, tmp_path, [{"interface": "met"}], workflow=True
+        store,
+        graded_benchmark,
+        tmp_path,
+        [{"interface": "met"}],
+        follow_ups=True,
+        max_done_checks=20,
     )
     replacement = put_changed(
         store,
@@ -1917,7 +2009,6 @@ def test_only_an_unmet_must_criterion_fails_the_run(
         graded_benchmark,
         tmp_path,
         [{unmet: "unmet"}],
-        workflow=False,
         criteria=(("fix", short),),
     )
     assert verdicts(result)[unmet] == ("unmet", "judge")

@@ -11,14 +11,14 @@ from dryheave.result_models import (
     CriterionResult,
     FactAccount,
     FactProgress,
+    FeedbackOutcome,
     Grading,
     MetricsResult,
     MetricValue,
-    PhaseCorrections,
+    PhaseNudgeRounds,
     RoleMetrics,
-    WorkflowOutcome,
 )
-from dryheave.runner_models import WorkflowEvent
+from dryheave.runner_models import FeedbackEvent
 from dryheave.viewer_models import (
     CaseCriterionView,
     CaseFollowUpView,
@@ -159,21 +159,23 @@ def _fact(key: str = "right-view", verdict: str = "met") -> CriterionResult:
 
 
 def _account(
-    key: str = "right-view", unaided_score: float = 0.75, fix_rounds: int = 0
+    key: str = "right-view", unaided_score: float = 0.75, nudge_rounds: int = 0
 ) -> FactAccount:
     return FactAccount(
         unaided_score=unaided_score,
         user_replies=1,
-        fix_rounds=fix_rounds,
+        nudge_rounds=nudge_rounds,
         reached_phases=("fix",),
-        corrections=(PhaseCorrections(phase="fix", rounds=fix_rounds, raised=(key,)),),
+        nudge_rounds_by_phase=(
+            PhaseNudgeRounds(phase="fix", rounds=nudge_rounds, criterion_ids=(key,)),
+        ),
         facts=(
             FactProgress(
                 criterion_id=key,
                 must=True,
                 phase="fix",
                 credit="mentioned",
-                raised=0,
+                nudges=0,
                 mentioned=True,
                 right_first_time="unmet",
             ),
@@ -241,7 +243,7 @@ def test_render_report_html_shows_backend_derived_facts_and_counting() -> None:
     assert "right first time met 0.0%" in facts
     assert "<td>Unaided score</td><td>n=1 · min 0.75" in facts
     assert "<td>Other problems</td><td>1</td>" in facts
-    assert "<dt>Corrections by phase</dt><dd>fix: 0 rounds (right-view)</dd>" in html
+    assert "<dt>Nudge rounds by phase</dt><dd>fix: 0 rounds (right-view)</dd>" in html
     assert "<li>The empty state shows no message.</li>" in html
     assert "<td>right-view</td><td>met</td><td>mentioned</td><td>0</td><td>unmet</td>" in html
     assert "<td>finished</td><td>unknown</td><td>pass</td><td>counted</td>" in html
@@ -460,7 +462,7 @@ def test_render_report_html_opens_with_an_agent_summary_of_outcome_and_unaided_s
             _role("judge", TokenUsage(provenance="x")),
         ),
         criteria=(_fact(),),
-        fact_account=_account(fix_rounds=2),
+        fact_account=_account(nudge_rounds=2),
     )
     attempts = (_attempt("a-4ff975651a324a13893fb9edf14b4bef", result),)
     report = with_derived(
@@ -480,7 +482,7 @@ def test_render_report_html_opens_with_an_agent_summary_of_outcome_and_unaided_s
     assert '<div class="scroller"><table class="topline">' in html
     assert (
         "<th>Variant / attempt</th><th>Outcome</th><th>Unaided score</th><th>Turns</th>"
-        "<th>Right first time</th><th>Corrections</th><th>Workflow</th><th>Time</th><th>Tokens</th>"
+        "<th>Right first time</th><th>Nudge rounds</th><th>Follow-ups</th><th>Time</th><th>Tokens</th>"
         "<th>Cost</th>"
     ) in html
     turns = '<td class="number">2</td>'
@@ -505,41 +507,41 @@ def test_render_report_html_opens_with_an_agent_summary_of_outcome_and_unaided_s
     ) in html
 
 
-def test_render_report_html_renders_workflow_topline_cells_and_the_per_attempt_card() -> None:
-    workflow = WorkflowOutcome(
-        steps=2,
-        completed_steps=2,
-        inspections=1,
-        fix_requests=1,
+def test_render_report_html_renders_feedback_topline_cells_and_the_per_attempt_card() -> None:
+    feedback = FeedbackOutcome(
+        follow_ups=2,
+        delivered_follow_ups=2,
+        done_checks=1,
+        nudges=1,
         dialogs_answered=0,
         right_first_time="passed",
-        final_inspection="passed",
+        final_done_check="passed",
         completed=True,
-        inspection_seconds=5.0,
+        done_check_seconds=5.0,
         events=(
-            WorkflowEvent(follow_up_id="fix-follow-up-1", kind="prompt", outcome="sent", turn=1),
-            WorkflowEvent(
+            FeedbackEvent(follow_up_id="fix-follow-up-1", kind="follow_up", outcome="sent", turn=1),
+            FeedbackEvent(
                 follow_up_id="check",
-                kind="inspect",
+                kind="done_check",
                 outcome="failed",
                 turn=1,
                 failed_criteria=("greeting",),
                 seconds=2.0,
             ),
-            WorkflowEvent(follow_up_id="check", kind="inspect", outcome="fix_requested", turn=1),
-            WorkflowEvent(
-                follow_up_id="check", kind="inspect", outcome="passed", turn=2, seconds=3.0
+            FeedbackEvent(follow_up_id="check", kind="done_check", outcome="nudged", turn=1),
+            FeedbackEvent(
+                follow_up_id="check", kind="done_check", outcome="passed", turn=2, seconds=3.0
             ),
         ),
     )
     result = _grading(
-        attempt_id="attempt-workflow",
+        attempt_id="attempt-feedback",
         accepted_turns=2,
         agent_seconds=20.0,
-        workflow=workflow,
-        fact_account=_account(fix_rounds=1),
+        feedback=feedback,
+        fact_account=_account(nudge_rounds=1),
     )
-    attempts = (_attempt("attempt-workflow", result),)
+    attempts = (_attempt("attempt-feedback", result),)
     report = with_derived(
         RunReport(
             run_id="a" * 32,
@@ -556,11 +558,12 @@ def test_render_report_html_renders_workflow_topline_cells_and_the_per_attempt_c
     assert '<td class="check pass">✓</td><td class="number">1</td><td>2/2</td>' in html
     assert '<td class="number">20s</td>' in html
     assert (
-        '<td class="check pass">1/1</td><td class="number">1.00</td><td class="check pass">1/1</td>'
+        '<td class="check pass">1/1</td><td class="number">1.00</td><td class="check pass">2/2</td>'
     ) in html
-    assert "Workflow events in order." in html
+    assert "Follow-up, done-check, nudge and dialog events in order." in html
+    assert "<dt>Done checks</dt><dd>1</dd>" in html
     assert "<td>greeting</td>" in html
-    assert "<td>fix_requested</td>" in html
+    assert "<td>nudged</td>" in html
 
 
 def _variant_report(run_id: str, attempt_id: str, variant: str = "sonnet-low") -> RunReport:
@@ -595,7 +598,7 @@ def _setup(
             "variants": {"sonnet-low": _configured(variant_model, "low", "p" + run_id)},
             "simulated_user": simulated_user,
             "judge": _configured("claude-opus-5-5", "high", "judge"),
-            "inspector": ModelSetup(status="none"),
+            "done_check_judge": ModelSetup(status="none"),
             **fields,
         }
     )
@@ -659,7 +662,7 @@ def test_render_report_html_says_runs_match_only_when_every_compared_setting_is_
         ],
         {},
     )
-    assert "Every run used the same case, simulated user, judge and inspector." in same
+    assert "Every run used the same case, simulated user, judge and done-check judge." in same
     assert f"<td>{DASH}</td>" in same
 
     unavailable = render_report_html(
@@ -676,7 +679,7 @@ def test_render_report_html_says_runs_match_only_when_every_compared_setting_is_
         {},
     )
     assert (
-        "Could not compare the case, simulated user, judge and inspector: some runs&#x27; "
+        "Could not compare the case, simulated user, judge and done-check judge: some runs&#x27; "
         "frozen settings are unavailable."
     ) in unavailable
     assert "Every run used the same" not in unavailable
@@ -757,7 +760,7 @@ def test_render_report_html_shows_the_pilot_floor_row_with_its_budget() -> None:
     pilot = _variant_report(OLD_RUN, "a-pilot", variant="pilot")
     report = _variant_report(NEW_RUN, "a-new").model_copy(
         update={
-            "budget": RunBudget(max_turns=11, max_user_replies=8, max_inspections=8),
+            "budget": RunBudget(max_turns=11, max_user_replies=8, max_done_checks=8),
             "floor": FloorVariant(
                 run_id=OLD_RUN,
                 label="pilot (n=1)",
@@ -770,6 +773,6 @@ def test_render_report_html_shows_the_pilot_floor_row_with_its_budget() -> None:
     summary = html[html.index("<h2>Summary</h2>") : html.index("<h2>Report</h2>")]
     assert (
         '<td class="label">pilot (n=1) · floor · budget 60 turns, 40 simulated user replies, '
-        "20 inspections</td>"
+        "20 done checks</td>"
     ) in summary
-    assert "<dd>11 turns, 8 simulated user replies, 8 inspections</dd>" in html
+    assert "<dd>11 turns, 8 simulated user replies, 8 done checks</dd>" in html

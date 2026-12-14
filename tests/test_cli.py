@@ -42,7 +42,7 @@ def test_global_options_are_consistent(
     assert not root.exists()
 
 
-def test_inspection_verification_and_alias_lifecycle(
+def test_done_checks_verification_and_alias_lifecycle(
     store: ObjectStore, payload: ExamplePayload, capsys: pytest.CaptureFixture[str]
 ) -> None:
     identifier = store.put(ObjectKind.CASE, payload)

@@ -8,7 +8,7 @@ from contextlib import suppress
 import psutil
 import pytest
 
-from conftest import HOST, put_changed
+from conftest import FIRST_SHOT, HOST, put_changed
 from dryheave.errors import InputError
 from dryheave.experiments import create_experiment
 from dryheave.grading import grade_run
@@ -16,7 +16,6 @@ from dryheave.integrity import load_grading
 from dryheave.journals import RunStore
 from dryheave.models import TrialStage
 from dryheave.runner import run_experiment, run_status
-from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
 
 
@@ -72,7 +71,7 @@ def test_grader_persists_descendants_and_recovers_after_parent_disappears(
     summary = run_experiment(
         store,
         create_experiment(store, graded_benchmark.model_copy(update={"cases": (case_id,)})),
-        options=RunOptions(mode="offline-fixture"),
+        options=FIRST_SHOT,
         host=HOST,
     )
     process = subprocess.Popen(
@@ -151,7 +150,7 @@ def test_resume_refuses_agent_launch_when_grading_cleanup_is_unresolved(
     summary = run_experiment(
         store,
         create_experiment(store, graded_benchmark),
-        options=RunOptions(mode="offline-fixture"),
+        options=FIRST_SHOT,
         host=HOST,
     )
     if finished:

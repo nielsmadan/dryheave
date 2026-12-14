@@ -187,8 +187,8 @@ class FinalJudgeResponse(FactJudgeResponse):
     other_problems: OtherProblems = ()
 
 
-class FactInspection(StrictModel):
-    inspection_id: Name
+class DoneCheck(StrictModel):
+    done_check_id: Name
     turn: int = Field(ge=0)
     snapshot_digest: str | None
     input_digest: str | None
@@ -202,9 +202,9 @@ class FactInspection(StrictModel):
         if self.status == "completed" and (
             self.snapshot_digest is None or self.input_digest is None or self.error is not None
         ):
-            raise ValueError("a completed inspection has both digests and no error")
+            raise ValueError("a completed done check has both digests and no error")
         if self.status == "unavailable" and (self.judgments or self.error is None):
-            raise ValueError("an unavailable inspection names its error and holds no judgments")
+            raise ValueError("an unavailable done check names its error and holds no judgments")
         return self
 
 
@@ -213,7 +213,7 @@ class NudgeEvent(StrictModel):
     phase: Name
     criterion_ids: tuple[Name, ...] = Field(min_length=1)
     cited: tuple[Name, ...] = ()
-    cause: Literal["fix_request", "fallback"]
+    cause: Literal["simulated_user", "fallback"]
     turn: int = Field(ge=0)
     accepted: bool = True
 

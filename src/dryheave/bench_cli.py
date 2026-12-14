@@ -14,7 +14,7 @@ from dryheave.bench import (
     VariantChoice,
     attempt_progress_lines,
     bench_draft,
-    bench_workflow,
+    bench_follow_ups,
     capture_variants,
     check_case,
     check_pilot_matches,
@@ -36,13 +36,14 @@ from dryheave.drivers.auth import check_codex_auth
 from dryheave.drivers.base import TransportError
 from dryheave.errors import DryheaveError, InputError, MissingSkillError, SnapshotChangedError
 from dryheave.experiments import create_experiment
+from dryheave.feedback_loop import follow_ups_enabled
 from dryheave.host import HostContext
 from dryheave.journals import RunStore
 from dryheave.models import AgentKind
 from dryheave.report_models import RunReport
 from dryheave.reports import report_run
 from dryheave.result_cli import write_workspace_report
-from dryheave.runner import WorkflowPlan, cancellation_signals, run_experiment, run_status
+from dryheave.runner import FollowUpPlan, cancellation_signals, run_experiment, run_status
 from dryheave.runner_cli import grade_captured_run
 from dryheave.runner_models import RunBudget, RunOptions
 from dryheave.storage import ObjectStore
@@ -80,8 +81,8 @@ def _launch_checks(  # noqa: PLR0913
     profiles: dict[str, str],
     paths: tuple[Path, Path],
     *,
-    workflow: bool,
-    plan: WorkflowPlan,
+    follow_ups: bool,
+    plan: FollowUpPlan,
     host: HostContext,
 ) -> None:
     root = store.root / "checks" / uuid4().hex
@@ -97,7 +98,7 @@ def _launch_checks(  # noqa: PLR0913
                 paths=paths,
                 environment=host.environment,
                 manifests=manifests,
-                workflow=workflow,
+                follow_ups=follow_ups,
                 commands=commands,
             )
         except TransportError as error:
@@ -145,7 +146,7 @@ def _execute(
 BUDGET_FLAGS = (
     ("max_turns", "--max-turns"),
     ("max_user_replies", "--max-user-replies"),
-    ("max_inspections", "--max-inspections"),
+    ("max_done_checks", "--max-done-checks"),
 )
 
 
@@ -190,7 +191,7 @@ def _next_hint(run_id: str, workspace: Workspace | None) -> str:
 def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
     variants = tuple(map(parse_variant, args.variant))
     judge = parse_role(args.judge) if args.judge else None
-    inspector = parse_role(args.inspector) if args.inspector else None
+    done_check_judge = parse_role(args.done_check_judge) if args.done_check_judge else None
     case_id = check_case(store, args.case, judged=judge is not None)
     budget = _budget(args, store)
     host = HostContext(os.environ, Path.home())
@@ -202,8 +203,10 @@ def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
     if any(variant.agent == AgentKind.CODEX for variant in variants):
         check_codex_auth(host.environment)
     judge_recipe = claude_role_recipe(judge, args.claude, JUDGE_BUDGET) if judge else None
-    inspector_recipe = (
-        claude_role_recipe(inspector, args.claude, JUDGE_BUDGET) if inspector else None
+    check_judge_recipe = (
+        claude_role_recipe(done_check_judge, args.claude, JUDGE_BUDGET)
+        if done_check_judge
+        else None
     )
     paths = _native_paths(args)
     profiles = capture_variants(
@@ -219,15 +222,28 @@ def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
             conversation_policy="design-approval",
         ),
         judge=judge_recipe,
-        inspector=inspector_recipe,
+        done_check_judge=check_judge_recipe,
         repetitions=args.repetitions,
         seed=args.seed,
     )
     experiment_id = create_experiment(store, draft)
     if args.budget_from is not None:
-        check_pilot_matches(store, args.budget_from, experiment_id, workflow=args.workflow)
+        check_pilot_matches(
+            store,
+            args.budget_from,
+            experiment_id,
+            follow_ups=args.follow_ups and budget.max_done_checks > 0,
+        )
     previous = resumable_run(
-        store, experiment_id, workflow=args.workflow, budget=budget, pilot_run=args.budget_from
+        store, experiment_id, follow_ups=args.follow_ups, budget=budget, pilot_run=args.budget_from
+    )
+    options = RunOptions(
+        mode="native",
+        runtime_root=str(paths[0]),
+        transport=str(paths[1]),
+        follow_ups=args.follow_ups,
+        budget=budget,
+        pilot_run=args.budget_from,
     )
     if previous is not None and previous.finished and not (args.new_run or args.check_only):
         _progress(f"run {previous.run_id} already finished; pass --new-run to spend on another")
@@ -239,8 +255,8 @@ def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
                 variants,
                 profiles,
                 paths,
-                workflow=args.workflow,
-                plan=bench_workflow(store, experiment_id, workflow=args.workflow),
+                follow_ups=follow_ups_enabled(options),
+                plan=bench_follow_ups(store, experiment_id, options),
                 host=host,
             )
         if args.check_only:
@@ -256,14 +272,7 @@ def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
             resume,
             None
             if resume is not None and previous is not None and previous.configured
-            else RunOptions(
-                mode="native",
-                runtime_root=str(paths[0]),
-                transport=str(paths[1]),
-                workflow=args.workflow,
-                budget=budget,
-                pilot_run=args.budget_from,
-            ),
+            else options,
             host=host,
         )
     status = run_status(store, run_id)
@@ -299,17 +308,17 @@ def register_bench(registry: CommandRegistry) -> None:
     )
     parser.add_argument("--judge", metavar="MODEL[@EFFORT]")
     parser.add_argument(
-        "--inspector",
+        "--done-check-judge",
         metavar="MODEL[@EFFORT]",
-        help="Judges the facts at each done point; defaults to the judge's model when a judge "
-        "is set.",
+        help="Judges the criteria at each done check; defaults to the judge's model when a "
+        "judge is set.",
     )
     parser.add_argument(
-        "--no-workflow",
-        dest="workflow",
+        "--no-follow-ups",
+        dest="follow_ups",
         action="store_false",
         default=True,
-        help="Run the case's initial prompt only, without its declared or default workflow.",
+        help="Skip the case's follow-up prompts; done checks and nudges still run.",
     )
     parser.add_argument(
         "--simulated-user", default="claude-sonnet-4-6@low", metavar="MODEL[@EFFORT]"
@@ -328,14 +337,15 @@ def register_bench(registry: CommandRegistry) -> None:
         f"and all replies together are capped at one hour (default {defaults.max_user_replies}).",
     )
     parser.add_argument(
-        "--max-inspections",
+        "--max-done-checks",
         type=int,
-        help=f"Most workflow inspections of the agent's work (default {defaults.max_inspections}).",
+        help="Most done checks of the agent's work; 0 runs no done check, so the first time "
+        f"the simulated user is done ends the attempt (default {defaults.max_done_checks}).",
     )
     parser.add_argument(
         "--budget-from",
         metavar="PILOT_RUN",
-        help="Derive turns, simulated user replies and inspections from a passed pilot run: "
+        help="Derive turns, simulated user replies and done checks from a passed pilot run: "
         "ceil(used x 1.5) + 5 each. The pilot then joins the summary as a floor variant.",
     )
     parser.add_argument("--repetitions", type=int, default=1)

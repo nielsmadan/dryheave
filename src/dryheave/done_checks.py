@@ -17,14 +17,14 @@ from dryheave.cases import (
     grader_files,
     saved_files_limits,
 )
+from dryheave.done_check_scratch import writers_confirmed_stopped
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import DryheaveError, InputError
 from dryheave.filesystem import ensure_directory
-from dryheave.inspection_scratch import writers_confirmed_stopped
 from dryheave.judges import (
     FACT_OBSERVATION_CHARACTERS,
-    FactInspection,
+    DoneCheck,
     FactJudgment,
     TranscriptEntry,
     fact_judge_recipe,
@@ -48,19 +48,20 @@ from dryheave.serialization import canonical_json, digest
 from dryheave.storage import ObjectStore
 from dryheave.verifiers import VerifierContext, check_snapshot
 
+DONE_CHECKS_DIR = "done-checks"
 SNAPSHOT_ATTEMPTS = 2
 JUDGE_ATTEMPTS = 2
 CLEANUP_ERRORS = frozenset({"judge_cleanup_failed", "verifier_cleanup_failed"})
 
 
-class InspectionResult(StrictModel):
-    inspection: FactInspection
+class DoneCheckResult(StrictModel):
+    check: DoneCheck
     calls: tuple[RoleCall, ...]
     seconds: float = Field(ge=0)
 
 
 @dataclass(frozen=True)
-class InspectionRequest:
+class DoneCheckRequest:
     store: ObjectStore
     case_id: str
     case: LoadedCase
@@ -74,9 +75,9 @@ class InspectionRequest:
     deadline: float
     cancelled: Event
     on_identities: Callable[[tuple[ProcessIdentity, ...]], None]
-    inspection_id: str
+    done_check_id: str
     turn: int
-    previous: tuple[FactInspection, ...] = ()
+    previous: tuple[DoneCheck, ...] = ()
     private: Path | None = None
 
 
@@ -112,11 +113,9 @@ def input_digest(
     return digest(canonical_json(payload))
 
 
-def unavailable(
-    request: InspectionRequest, error: str, snapshot: str | None = None
-) -> FactInspection:
-    return FactInspection(
-        inspection_id=request.inspection_id,
+def unavailable(request: DoneCheckRequest, error: str, snapshot: str | None = None) -> DoneCheck:
+    return DoneCheck(
+        done_check_id=request.done_check_id,
         turn=request.turn,
         snapshot_digest=snapshot,
         input_digest=None,
@@ -125,34 +124,34 @@ def unavailable(
     )
 
 
-def inspect_workspace(request: InspectionRequest) -> InspectionResult:
+def run_done_check(request: DoneCheckRequest) -> DoneCheckResult:
     started = time.monotonic()
     attempt = Path(os.path.realpath(request.workspace)).parent
     if any(
         Path(os.path.realpath(root)).is_relative_to(attempt)
         for root in (request.scratch, request.retained)
     ):
-        raise InputError("Inspection material must stay outside the attempt tree.")
+        raise InputError("Done-check material must stay outside the attempt tree.")
     ensure_directory(request.scratch)
     if request.private is not None:
         ensure_directory(request.private)
         private = request.private
     else:
-        private = Path(mkdtemp(prefix="inspection-", dir=request.scratch))
+        private = Path(mkdtemp(prefix="done-check-", dir=request.scratch))
     try:
-        result = _inspect(request, private)
+        result = _check(request, private)
     except BaseException:
         if writers_confirmed_stopped(private):
             _remove(private)
         raise
-    error = result.inspection.error
+    error = result.check.error
     if error not in CLEANUP_ERRORS and not _remove(private):
         result = result.model_copy(
             update={
-                "inspection": unavailable(
+                "check": unavailable(
                     request,
-                    error or "inspection_cleanup_failed",
-                    result.inspection.snapshot_digest,
+                    error or "done_check_cleanup_failed",
+                    result.check.snapshot_digest,
                 ),
             }
         )
@@ -167,7 +166,7 @@ def _remove(private: Path) -> bool:
     return True
 
 
-def _inspect(request: InspectionRequest, private: Path) -> InspectionResult:
+def _check(request: DoneCheckRequest, private: Path) -> DoneCheckResult:
     current: str | None = None
     try:
         snapshot, blobs = _snapshot(request, private)
@@ -184,9 +183,9 @@ def _inspect(request: InspectionRequest, private: Path) -> InspectionResult:
             None,
         )
         if previous is not None:
-            return InspectionResult(
-                inspection=previous.model_copy(
-                    update={"inspection_id": request.inspection_id, "turn": request.turn}
+            return DoneCheckResult(
+                check=previous.model_copy(
+                    update={"done_check_id": request.done_check_id, "turn": request.turn}
                 ),
                 calls=(),
                 seconds=0,
@@ -206,15 +205,15 @@ def _inspect(request: InspectionRequest, private: Path) -> InspectionResult:
             else ((), {})
         )
     except _Unavailable as failure:
-        return InspectionResult(
-            inspection=unavailable(request, failure.error, current),
+        return DoneCheckResult(
+            check=unavailable(request, failure.error, current),
             calls=failure.calls,
             seconds=0,
         )
     settled = verified | judged
-    return InspectionResult(
-        inspection=FactInspection(
-            inspection_id=request.inspection_id,
+    return DoneCheckResult(
+        check=DoneCheck(
+            done_check_id=request.done_check_id,
             turn=request.turn,
             snapshot_digest=current,
             input_digest=key,
@@ -227,14 +226,14 @@ def _inspect(request: InspectionRequest, private: Path) -> InspectionResult:
     )
 
 
-def _available(request: InspectionRequest, calls: tuple[RoleCall, ...] = ()) -> None:
+def _available(request: DoneCheckRequest, calls: tuple[RoleCall, ...] = ()) -> None:
     if request.cancelled.is_set():
         raise _Unavailable("cancelled", calls)
     if time.monotonic() >= request.deadline:
         raise _Unavailable("deadline_exhausted", calls)
 
 
-def _snapshot(request: InspectionRequest, private: Path) -> tuple[SavedFiles, dict[str, bytes]]:
+def _snapshot(request: DoneCheckRequest, private: Path) -> tuple[SavedFiles, dict[str, bytes]]:
     for attempt in range(SNAPSHOT_ATTEMPTS):
         _available(request)
         try:
@@ -307,7 +306,7 @@ def verifier_judgment(item: GradedCriterion, execution: CheckExecution) -> FactJ
 
 
 def _verify(
-    request: InspectionRequest,
+    request: DoneCheckRequest,
     private: Path,
     criteria: tuple[GradedCriterion, ...],
     snapshot: tuple[SavedFiles, dict[str, bytes]],
@@ -347,14 +346,14 @@ def _verify(
 
 
 def _judge_call(
-    request: InspectionRequest,
+    request: DoneCheckRequest,
     private: Path,
     criteria: tuple[GradedCriterion, ...],
     snapshot: tuple[SavedFiles, dict[str, bytes]],
     attempt: str,
 ) -> tuple[RoleCall, dict[str, FactJudgment]]:
     if request.recipe is None:
-        raise _Unavailable("no_inspector")
+        raise _Unavailable("no_done_check_judge")
     recipe = fact_judge_recipe(request.recipe, len(criteria))
     judge_input = fit_transcript(
         fact_projection(
@@ -382,7 +381,7 @@ def _judge_call(
 
 
 def _judge(
-    request: InspectionRequest,
+    request: DoneCheckRequest,
     private: Path,
     criteria: tuple[GradedCriterion, ...],
     snapshot: tuple[SavedFiles, dict[str, bytes]],

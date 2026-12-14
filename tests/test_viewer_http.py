@@ -532,7 +532,7 @@ def test_review_route_serves_the_three_lanes(served):
         "phase": None,
         "handed": [],
         "rejection": None,
-        "inspection_id": None,
+        "done_check_id": None,
         "call_ids": [],
         "facts": [],
         "detail": "simulated_user_stop",

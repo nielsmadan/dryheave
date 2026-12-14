@@ -479,22 +479,22 @@ export const OUTCOME_MARKS = { pass: "✓", fail: "✗", indeterminate: "?" };
 
 export const OUTCOME_CLASSES = { pass: "pass", fail: "fail", indeterminate: "" };
 
-export const INSPECTION_MARKS = { passed: "✓", failed: "✗", unavailable: "?" };
+export const DONE_CHECK_MARKS = { passed: "✓", failed: "✗", unavailable: "?" };
 
-export const INSPECTION_CLASSES = { passed: "pass", failed: "fail", unavailable: "unavailable" };
+export const DONE_CHECK_CLASSES = { passed: "pass", failed: "fail", unavailable: "unavailable" };
 
 export const TOPLINE_LEGEND =
   "Outcome comes from final grading: ✓ every must criterion met, ✗ a must criterion unmet at the end, " +
   "? indeterminate (disputed, unclear, a phase never reached, or a grading error); variant rows " +
-  "count passes, unaided score and corrections over counted attempts. Unaided score is the mean " +
+  "count passes, unaided score and nudge rounds over counted attempts. Unaided score is the mean " +
   "credit over the must criteria the " +
   "user did not volunteer: 1 unprompted, 0.75 mentioned by the user in a reply, 0.25 nudged " +
   "(met after the user pointed it out, even when the agent's terminal never accepted that " +
   "nudge), 0 missed. Turns, time, tokens and cost are the agent's alone, without the simulated user and the " +
-  "judge, and time excludes inspection; tokens include cache reads and writes, and cost is an " +
-  "API list-price estimate. Right first time is the workflow's first inspection result (✓ passed, ✗ failed, " +
-  "? unavailable, – no inspection); corrections count rounds in which the user pointed out unmet " +
-  "criteria; workflow shows delivered over declared follow-ups, or – without a workflow. " +
+  "judge, and time excludes done checks; tokens include cache reads and writes, and cost is an " +
+  "API list-price estimate. Right first time is the first done check's result (✓ passed, ✗ failed, " +
+  "? unavailable, – no done check); nudge rounds count rounds in which the user pointed out unmet " +
+  "criteria; follow-ups shows delivered over declared follow-ups, off when follow-ups are off, or – without done checks. " +
   "Variant rows average the attempts below them; retried attempts are left out.";
 
 export function formatDuration(value) {

@@ -59,7 +59,7 @@ def test_claude_setup_freezes_explicit_configuration_without_launch(store, bench
         90,
     )
     assert response["id"] == store.resolve("comparison")
-    assert "run comparison --workflow --grade" in response["next"]
+    assert "run comparison --follow-ups --grade" in response["next"]
 
 
 @pytest.mark.parametrize(

@@ -90,7 +90,7 @@ deletion changes validity without a journal sequence change, so nothing is cache
 on sequence alone. Progress, report, comparison and attempt detail routes need
 whole execution state, so they read each journal under the same per-request
 budget and answer `limit_exceeded` above it instead of parsing up to the 128 MiB
-storage ceiling. The budget is 64 MiB per journal: a workflow run of four
+storage ceiling. The budget is 64 MiB per journal: a done-check run of four
 attempts already journals about 8.6 MB, mostly repeated attempt-state snapshots,
 which the earlier 8 MiB budget refused. Parsing that run takes about 0.6 s, so
 `ViewerService` keeps the last four parsed journals keyed by run ID and the events
@@ -155,7 +155,7 @@ eight sections: overview (report identities, variant groups, per-group
 distributions, aggregate role usage and cost), results (a per-variant quality
 and cost comparison — cost per role and total with its price basis, token and
 turn and duration distributions, simulated user replies, the Facts summary (outcomes,
-pass rate, unaided score, corrections, phases unreached, other problems and per-fact rows), per-criterion pass rate and
+pass rate, unaided score, nudge rounds, phases unreached, other problems and per-fact rows), per-criterion pass rate and
 mean score, and per-metric distribution, each union-ed across variants and keyed by case so a variant
 missing a measure another has renders `not measured` rather than a blank cell;
 a case ID in any of those rows is a clickable chip that opens the case
@@ -163,13 +163,13 @@ section), attempts (search plus variant, stage and counting facets), attempt
 detail (identities including the grading's `graded_case_id` and
 `rubric_set`, a Review card with the three lanes side by side — conversation
 with each user message's author, behind-the-scenes entries with simulated user purpose,
-handed set, citations, rejections and each inspection's per-fact verdicts, and
+handed set, citations, rejections and each done check's per-fact verdicts, and
 the gaps left at the end — cheat check, every criterion result (source, role, outcome,
 verdict, score, red/green check and the judge's rationale), the facts with a verdict and
-the fact account, case metrics, a Workflow card (declared/completed steps, inspection, fix-request
-and dialog counts, first/final inspection verdict, inspection time and the
-workflow's events in order — step, kind, outcome, turn, unmet facts — or
-a plain note when the attempt carries no workflow), per-role usage records,
+the fact account, case metrics, a Done checks card (declared/delivered follow-ups, done-check, nudge
+and dialog counts, first/final done-check verdict, done-check time and the
+feedback events in order — ID, kind, outcome, turn, unmet facts — or
+a plain note when the attempt carries no done checks), per-role usage records,
 dialogue, final patch and verifier evidence —
 the judge's rationale is read from a dedicated bounded route; without it a rubric
 row shows `reasoning not included`, a judged fact row its observation, and a
@@ -192,7 +192,7 @@ computes them from the agent role alone, while per-attempt cost and spend say
 that they cover every role and every retained attempt, and pairs state that they
 are latest-compatible. The Results tab opens with the agent-only Summary table
 described under HTML report in results.md, rendered from the report's `topline`
-fields, including the Outcome, Unaided score, Right first time, Corrections and Workflow columns and their
+fields, including the Outcome, Unaided score, Right first time, Nudge rounds and Follow-ups columns and their
 variant-row ratios and means; `views.mjs` and `report_html.py` render the same
 cells from the same derived fields. The Results summary table labels every row with the
 population it covers — all retained attempts (retries included) or counted

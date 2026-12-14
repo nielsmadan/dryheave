@@ -1,5 +1,5 @@
+from dryheave.done_check_scratch import writers_confirmed_stopped
 from dryheave.drivers.models import CleanupReport, ProcessIdentity
-from dryheave.inspection_scratch import writers_confirmed_stopped
 
 WRITER = ProcessIdentity(pid=4_000_001, created=1.0)
 

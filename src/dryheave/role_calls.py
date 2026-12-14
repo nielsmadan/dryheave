@@ -25,7 +25,7 @@ from dryheave.process_ownership import ProcessOwner
 from dryheave.processes import CommandControl, CommandResult, run_command
 from dryheave.role_models import (
     DIALOG_INSTRUCTION,
-    FIX_IT_INSTRUCTION,
+    NUDGE_INSTRUCTION,
     SCREEN_FIELDS,
     SCREEN_INSTRUCTION,
     SIMULATED_USER_INSTRUCTION,
@@ -94,7 +94,7 @@ def simulated_user_projection(
         SimulatedUserInput,
     )
     if nudges:
-        request = request.model_copy(update={"nudges": nudges, "instruction": FIX_IT_INSTRUCTION})
+        request = request.model_copy(update={"nudges": nudges, "instruction": NUDGE_INSTRUCTION})
     if recipe is not None and recipe.conversation_policy is not None:
         policy = (
             "You may give ordinary conversational approval for a proposed design that fits the opening prompt and what you know. Do not authorize new scope, destructive actions, spending or access outside that task. "

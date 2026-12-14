@@ -10,25 +10,25 @@ from conftest import (
     INTERFACE_CRITERION,
     add_criteria,
     broken_then_fixed,
+    done_check_benchmark,
     put_changed,
     with_follow_ups,
     with_section,
-    workflow_benchmark,
 )
 from dryheave.cases import load_frozen_case
 from dryheave.cli import main
 from dryheave.experiments import create_experiment
 from dryheave.journals import RunStore
-from dryheave.judges import FactInspection, FactJudgment, NudgeEvent
+from dryheave.judges import DoneCheck, FactJudgment, NudgeEvent
 from dryheave.models import JournalEvent, ObjectKind
 from dryheave.result_models import CriterionResult, Grading
 from dryheave.role_models import RoleCall, SimulatedUserDecision
 from dryheave.runner import run_experiment
 from dryheave.runner_models import (
+    FeedbackEvent,
+    FeedbackProgress,
+    FeedbackRecord,
     RunOptions,
-    WorkflowEvent,
-    WorkflowProgress,
-    WorkflowStepRecord,
 )
 from dryheave.runner_state import ExecutionJournal
 from dryheave.transcript import (
@@ -90,7 +90,7 @@ def stop(reason):
 
 
 def step(event):
-    return ("workflow-step", WorkflowStepRecord(event=event, position=0).model_dump(mode="json"))
+    return ("feedback", FeedbackRecord(event=event, position=0).model_dump(mode="json"))
 
 
 def judged(key, verdict, observation):
@@ -109,8 +109,8 @@ def recorded_case(store, graded_benchmark):
 
 
 def recorded_attempt():
-    inspection = FactInspection(
-        inspection_id="i-first",
+    check = DoneCheck(
+        done_check_id="d-first",
         turn=2,
         snapshot_digest="1" * 64,
         input_digest="2" * 64,
@@ -138,12 +138,12 @@ def recorded_attempt():
         interaction("Use a comma after Hello.", "Done.", 2),
         simulated_user("c-done", stop("The assistant reports the work done.")),
         ("role-intent", RoleCall(call_id="c-done", status="intent").model_dump(mode="json")),
-        ("inspection-intent", {"inspection_id": "i-first", "turn": 2, "private": []}),
-        ("fact-inspection", inspection.model_dump(mode="json")),
+        ("done-check-intent", {"done_check_id": "d-first", "turn": 2, "private": []}),
+        ("done-check", check.model_dump(mode="json")),
         step(
-            WorkflowEvent(
-                follow_up_id="i-first",
-                kind="inspect",
+            FeedbackEvent(
+                follow_up_id="d-first",
+                kind="done_check",
                 outcome="failed",
                 turn=2,
                 failed_criteria=("punctuation",),
@@ -166,14 +166,16 @@ def recorded_attempt():
                 phase="fix",
                 criterion_ids=("punctuation",),
                 cited=("interface", "punctuation"),
-                cause="fix_request",
+                cause="simulated_user",
                 turn=3,
             ).model_dump(mode="json"),
         ),
         ("submission-intent", {}),
         interaction("Please review your change.", "Reviewed.", 4),
-        step(WorkflowEvent(follow_up_id="fix-follow-up-1", kind="prompt", outcome="sent", turn=3)),
-        ("inspection-intent", {"inspection_id": "i-lost", "turn": 4, "private": []}),
+        step(
+            FeedbackEvent(follow_up_id="fix-follow-up-1", kind="follow_up", outcome="sent", turn=3)
+        ),
+        ("done-check-intent", {"done_check_id": "d-lost", "turn": 4, "private": []}),
         ("role-intent", RoleCall(call_id="c-lost", status="intent").model_dump(mode="json")),
     )
 
@@ -223,7 +225,7 @@ def test_lanes_split_a_recorded_attempt_into_conversation_scenes_and_gaps(
             case_id=graded_benchmark.cases[0],
             case=recorded_case(store, graded_benchmark),
             grading=result,
-            stop_reason="inspection_unavailable",
+            stop_reason="done_check_unavailable",
         )
     )
     assert [(line.turn, line.role, line.author, line.origin) for line in lanes.conversation] == [
@@ -233,28 +235,26 @@ def test_lanes_split_a_recorded_attempt_into_conversation_scenes_and_gaps(
         (2, "assistant", None, None),
         (3, "user", "simulated_user", "c-fix"),
         (3, "assistant", None, None),
-        (4, "user", "workflow", "fix-follow-up-1"),
+        (4, "user", "follow_up", "fix-follow-up-1"),
         (4, "assistant", None, None),
     ]
     scenes = lanes.behind_the_scenes
     assert [
-        (scene.kind, scene.call_id or scene.inspection_id or scene.detail) for scene in scenes
+        (scene.kind, scene.call_id or scene.done_check_id or scene.detail) for scene in scenes
     ] == [
         ("simulated_user", "c-dialog"),
         ("simulated_user", "c-answer"),
         ("simulated_user", "c-done"),
-        ("inspection", "i-first"),
+        ("done_check", "d-first"),
         ("simulated_user", "c-refused"),
         ("simulated_user", "c-fix"),
-        ("correction", "c-fix"),
-        ("prompt_step", "fix-follow-up-1"),
-        ("inspection", "i-lost"),
+        ("nudge", "c-fix"),
+        ("follow_up", "fix-follow-up-1"),
+        ("done_check", "d-lost"),
         ("simulated_user", "c-lost"),
-        ("stop", "inspection_unavailable"),
+        ("stop", "done_check_unavailable"),
     ]
-    dialog, answer, done, inspection, refused, fix, correction, prompt, lost, interrupted, _ = (
-        scenes
-    )
+    dialog, answer, done, check, refused, fix, nudge, prompt, lost, interrupted, _ = scenes
     assert (dialog.purpose, dialog.text, dialog.turn) == ("dialog", "Comma", 0)
     assert (answer.purpose, answer.cited, answer.reason) == (
         "reply",
@@ -262,30 +262,30 @@ def test_lanes_split_a_recorded_attempt_into_conversation_scenes_and_gaps(
         "The user would say this.",
     )
     assert (done.action, done.purpose) == ("stop", "reply")
-    assert [(item.criterion_id, item.verdict, item.observation) for item in inspection.facts] == [
+    assert [(item.criterion_id, item.verdict, item.observation) for item in check.facts] == [
         ("punctuation", "unmet", "Hello has no comma."),
         ("interface", "met", "greet still takes a name."),
     ]
     assert (refused.purpose, refused.rejection, refused.handed) == (
-        "fix_request",
+        "nudge",
         "stop_with_findings",
         ("punctuation",),
     )
     assert (fix.purpose, fix.handed, fix.cited) == (
-        "fix_request",
+        "nudge",
         ("punctuation",),
         ("interface", "punctuation"),
     )
-    assert (correction.phase, correction.handed, correction.cited, correction.detail) == (
+    assert (nudge.phase, nudge.handed, nudge.cited, nudge.detail) == (
         "fix",
         ("punctuation",),
         ("interface", "punctuation"),
-        "fix_request",
+        "simulated_user",
     )
     assert (prompt.text, prompt.turn) == ("Please review your change.", 3)
     assert (lost.status, lost.turn) == ("unknown", 4)
     assert (interrupted.status, interrupted.turn, interrupted.action) == ("unknown", 4, None)
-    assert inspection.call_ids == ("j-first",)
+    assert check.call_ids == ("j-first",)
     assert "      calls: j-first" in render_lanes(lanes)
     assert lanes.gaps.graded
     assert [(item.criterion_id, item.verdict, item.user_knows) for item in lanes.gaps.facts] == [
@@ -294,15 +294,15 @@ def test_lanes_split_a_recorded_attempt_into_conversation_scenes_and_gaps(
     assert lanes.gaps.other_problems == ("The greeting drops the trailing newline.",)
 
 
-def test_a_fallback_reply_carries_the_set_its_inspection_raised(store, graded_benchmark):
+def test_a_fallback_reply_carries_the_set_its_done_check_nudged(store, graded_benchmark):
     events = recorded(
         ("submission-intent", {}),
         interaction("Fix the greeting.", "Done.", 1),
         simulated_user("c-done", stop("Done.")),
         (
-            "fact-inspection",
-            FactInspection(
-                inspection_id="i-one",
+            "done-check",
+            DoneCheck(
+                done_check_id="d-one",
                 turn=1,
                 snapshot_digest="1" * 64,
                 input_digest="2" * 64,
@@ -310,7 +310,7 @@ def test_a_fallback_reply_carries_the_set_its_inspection_raised(store, graded_be
                 judgments=(judged("punctuation", "unmet", "No comma."),),
             ).model_dump(mode="json"),
         ),
-        step(WorkflowEvent(follow_up_id="i-one", kind="inspect", outcome="failed", turn=1)),
+        step(FeedbackEvent(follow_up_id="d-one", kind="done_check", outcome="failed", turn=1)),
         (
             "simulated-user-fallback",
             SimulatedUserDecision(
@@ -360,60 +360,60 @@ def test_a_capture_without_a_journal_still_gives_conversation_and_simulated_user
     assert "No run journal" in lanes.notes[0]
 
 
-def test_capture_workflow_events_replace_journal_inspections_and_corrections(
+def test_capture_feedback_events_replace_journal_done_checks_and_nudges(
     store, graded_run, graded_benchmark
 ):
     execution = ExecutionJournal(RunStore(store.root).inspect(graded_run.run_id))
     (attempt_id,) = execution.attempts
     material = load_material(store, run_refs(store, execution, attempt_id), None)
     fix_call = material.capture.role_calls[0].call_id
-    workflow = WorkflowProgress(
-        steps=("fix-follow-up-1",),
+    feedback = FeedbackProgress(
+        follow_ups=("fix-follow-up-1",),
         position=1,
         events=(
-            WorkflowEvent(
-                follow_up_id="i-1",
-                kind="inspect",
+            FeedbackEvent(
+                follow_up_id="d-1",
+                kind="done_check",
                 outcome="failed",
                 turn=2,
                 failed_criteria=("punctuation",),
                 call_ids=("j-one",),
             ),
-            WorkflowEvent(
+            FeedbackEvent(
                 follow_up_id="fix",
-                kind="inspect",
-                outcome="fix_requested",
+                kind="done_check",
+                outcome="nudged",
                 turn=2,
                 failed_criteria=("punctuation",),
                 call_ids=(fix_call,),
             ),
-            WorkflowEvent(follow_up_id="fix-follow-up-1", kind="prompt", outcome="sent", turn=3),
-            WorkflowEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=3),
+            FeedbackEvent(follow_up_id="fix-follow-up-1", kind="follow_up", outcome="sent", turn=3),
+            FeedbackEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=3),
         ),
     )
     lanes = review_lanes(
         replace(
             material,
             case=recorded_case(store, graded_benchmark),
-            capture=material.capture.model_copy(update={"workflow": workflow}),
+            capture=material.capture.model_copy(update={"feedback": feedback}),
         )
     )
-    inspection, correction, prompt = lanes.behind_the_scenes[2:5]
-    assert (inspection.kind, inspection.status, inspection.handed, inspection.turn) == (
-        "inspection",
+    check, nudge, prompt = lanes.behind_the_scenes[2:5]
+    assert (check.kind, check.status, check.handed, check.turn) == (
+        "done_check",
         "failed",
         ("punctuation",),
         2,
     )
-    assert inspection.call_ids == ("j-one",)
-    assert (correction.kind, correction.phase, correction.call_id, correction.handed) == (
-        "correction",
+    assert check.call_ids == ("j-one",)
+    assert (nudge.kind, nudge.phase, nudge.call_id, nudge.handed) == (
+        "nudge",
         "fix",
         fix_call,
         ("punctuation",),
     )
     assert (prompt.kind, prompt.detail, prompt.text) == (
-        "prompt_step",
+        "follow_up",
         "fix-follow-up-1",
         "Please review your change.",
     )
@@ -467,14 +467,14 @@ def test_transcript_refuses_an_unknown_attempt(store, graded_run, capsys):
 
 
 @pytest.mark.integration
-def test_a_real_fix_round_shows_the_raised_fact_and_the_correction(
+def test_a_real_nudge_round_shows_the_nudged_criterion_and_the_nudge(
     store, graded_benchmark, tmp_path
 ):
-    draft, _ = workflow_benchmark(store, graded_benchmark, tmp_path)
+    draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
     result = run_experiment(
         store,
         create_experiment(store, broken_then_fixed(draft)),
-        options=RunOptions(mode="offline-fixture", workflow=True),
+        options=RunOptions(mode="offline-fixture", follow_ups=True),
         host=HOST,
     )
     execution = ExecutionJournal(RunStore(store.root).inspect(result.run_id))
@@ -486,11 +486,11 @@ def test_a_real_fix_round_shows_the_raised_fact_and_the_correction(
     assert kinds == [
         "simulated_user",
         "simulated_user",
-        "inspection",
+        "done_check",
         "simulated_user",
-        "correction",
+        "nudge",
         "simulated_user",
-        "inspection",
+        "done_check",
         "stop",
     ]
     first = lanes.behind_the_scenes[2]
@@ -499,23 +499,23 @@ def test_a_real_fix_round_shows_the_raised_fact_and_the_correction(
         "interface": "met",
     }
     fix = lanes.behind_the_scenes[3]
-    assert (fix.purpose, fix.handed, fix.text) == ("fix_request", ("punctuation",), FIX_REPLY)
-    correction = lanes.behind_the_scenes[4]
-    assert (correction.call_id, correction.handed) == (fix.call_id, ("punctuation",))
+    assert (fix.purpose, fix.handed, fix.text) == ("nudge", ("punctuation",), FIX_REPLY)
+    nudge = lanes.behind_the_scenes[4]
+    assert (nudge.call_id, nudge.handed) == (fix.call_id, ("punctuation",))
     assert lanes.conversation[4].text == FIX_REPLY
     assert (lanes.conversation[4].author, lanes.conversation[4].origin) == (
         "simulated_user",
         fix.call_id,
     )
     text = render_lanes(lanes)
-    assert f"simulated user fix request {fix.call_id}: reply\n      handed: punctuation" in text
-    assert "correction in phase fix via" in text
+    assert f"simulated user nudge {fix.call_id}: reply\n      handed: punctuation" in text
+    assert "nudge in phase fix via" in text
     portable = review_lanes(load_material(store, run_refs(store, execution, attempt_id), None))
-    marks = {"inspection", "correction", "prompt_step"}
+    marks = {"done_check", "nudge", "follow_up"}
     assert [
         (scene.kind, scene.turn) for scene in portable.behind_the_scenes if scene.kind in marks
     ] == [(scene.kind, scene.turn) for scene in lanes.behind_the_scenes if scene.kind in marks]
-    assert correction.turn == fix.turn
+    assert nudge.turn == fix.turn
 
 
 def test_a_report_review_loads_the_case_the_attempt_was_graded_against(

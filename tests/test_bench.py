@@ -59,7 +59,7 @@ from dryheave.result_models import (
     RoleMetrics,
     UsageCharge,
 )
-from dryheave.runner_models import RunBudget
+from dryheave.runner_models import RunBudget, RunOptions
 from dryheave.serialization import canonical_json
 
 
@@ -295,9 +295,9 @@ def test_snapshot_for_check_writes_each_agent_to_its_own_snapshot_directory(tmp_
 
 
 def _skill_plan(variants, skills):
-    from dryheave.runner import SlashTrial, WorkflowPlan
+    from dryheave.runner import FollowUpPlan, SlashTrial
 
-    return WorkflowPlan(
+    return FollowUpPlan(
         {},
         tuple(
             SlashTrial(variant.name, variant_recipe(variant, variant.agent.value), skills)
@@ -340,7 +340,7 @@ def test_check_snapshots_snapshot_each_agent_its_variants_use(tmp_path):
     assert manifests[AgentKind.CODEX].skills == ("review",)
 
 
-def test_check_snapshots_refuse_a_codex_variant_missing_a_workflow_skill(tmp_path):
+def test_check_snapshots_refuse_a_codex_variant_missing_a_follow_up_skill(tmp_path):
     from dryheave.errors import MissingSkillError
 
     with pytest.raises(MissingSkillError) as raised:
@@ -350,7 +350,7 @@ def test_check_snapshots_refuse_a_codex_variant_missing_a_workflow_skill(tmp_pat
             skills=("review", "release-notes"),
         )
     assert str(raised.value) == (
-        "Variants terra, luna cannot run workflow skill 'release-notes': "
+        "Variants terra, luna cannot run follow-up skill 'release-notes': "
         "the Codex config has no skills/release-notes/SKILL.md."
     )
 
@@ -386,9 +386,9 @@ def test_role_command_timeout_follows_the_per_call_budget():
 
 
 def test_run_budget_names_an_out_of_range_figure():
-    assert run_budget(max_turns=60, max_user_replies=40, max_inspections=20) == RunBudget()
+    assert run_budget(max_turns=60, max_user_replies=40, max_done_checks=20) == RunBudget()
     with pytest.raises(InputError, match=r"Invalid run budget: .*greater than or equal to 1"):
-        run_budget(max_turns=0, max_user_replies=40, max_inspections=20)
+        run_budget(max_turns=0, max_user_replies=40, max_done_checks=20)
 
 
 def test_check_case_refuses_judge_criteria_without_judge(store, graded_benchmark, tmp_path):
@@ -441,9 +441,9 @@ def test_bench_experiment_is_content_addressed_and_resumable(store, benchmark):
         "sonnet",
         "sonnet",
     ]
-    assert resumable_run(store, identifier, workflow=True, budget=RunBudget()) is None
+    assert resumable_run(store, identifier, follow_ups=True, budget=RunBudget()) is None
     run_id = RunStore(store.root).create(identifier)
-    previous = resumable_run(store, identifier, workflow=True, budget=RunBudget())
+    previous = resumable_run(store, identifier, follow_ups=True, budget=RunBudget())
     assert previous is not None
     assert (previous.run_id, previous.finished) == (run_id, False)
     scoring = load_role(
@@ -455,7 +455,7 @@ def test_bench_experiment_is_content_addressed_and_resumable(store, benchmark):
 DEFAULT_BUDGET = RunBudget()
 
 
-def test_bench_resumes_only_a_run_with_the_same_workflow_setting_and_budget(store, benchmark):
+def test_bench_resumes_only_a_run_with_the_same_follow_up_setting_and_budget(store, benchmark):
     from dryheave.runner_models import RunOptions
     from dryheave.runner_state import ExecutionJournal
 
@@ -476,32 +476,35 @@ def test_bench_resumes_only_a_run_with_the_same_workflow_setting_and_budget(stor
     )
     runs = RunStore(store.root)
 
-    def frozen_run(workflow, budget=DEFAULT_BUDGET, pilot_run=None):
+    def frozen_run(follow_ups, budget=DEFAULT_BUDGET, pilot_run=None):
         run_id = runs.create(identifier)
         with runs.open(run_id) as journal:
             ExecutionJournal(journal).configure(
                 RunOptions(
-                    mode="offline-fixture", workflow=workflow, budget=budget, pilot_run=pilot_run
+                    mode="offline-fixture",
+                    follow_ups=follow_ups,
+                    budget=budget,
+                    pilot_run=pilot_run,
                 )
             )
         return run_id
 
-    def resumable(workflow, budget=DEFAULT_BUDGET, pilot_run=None):
+    def resumable(follow_ups, budget=DEFAULT_BUDGET, pilot_run=None):
         return resumable_run(
-            store, identifier, workflow=workflow, budget=budget, pilot_run=pilot_run
+            store, identifier, follow_ups=follow_ups, budget=budget, pilot_run=pilot_run
         )
 
-    tight = RunBudget(max_turns=12, max_user_replies=8, max_inspections=5)
-    with_workflow = frozen_run(True)
+    tight = RunBudget(max_turns=12, max_user_replies=8, max_done_checks=5)
+    with_follow_ups = frozen_run(True)
     assert resumable(False) is None
-    assert resumable(True).run_id == with_workflow
+    assert resumable(True).run_id == with_follow_ups
     assert resumable(True, tight) is None
-    without_workflow = frozen_run(False)
-    assert resumable(False).run_id == without_workflow
-    assert resumable(True).run_id == with_workflow
+    without_follow_ups = frozen_run(False)
+    assert resumable(False).run_id == without_follow_ups
+    assert resumable(True).run_id == with_follow_ups
     tightened = frozen_run(True, tight)
     assert resumable(True, tight).run_id == tightened
-    assert resumable(True).run_id == with_workflow
+    assert resumable(True).run_id == with_follow_ups
     pilot = "a" * 32
     piloted = frozen_run(True, tight, pilot_run=pilot)
     assert resumable(True, tight, pilot).run_id == piloted
@@ -516,8 +519,8 @@ def criterion(identifier, outcome, verdict=None):
 
 
 def test_summary_counts_outcomes_per_variant_and_criterion():
-    workflow_topline = AttemptTopline.model_construct(
-        right_first_time="passed", corrections=1, unaided_score=0.75, workflow="2/2"
+    feedback_topline = AttemptTopline.model_construct(
+        right_first_time="passed", nudge_rounds=1, unaided_score=0.75, follow_ups="2/2"
     )
 
     def attempt(identifier, variant, outcomes, topline=None):
@@ -538,7 +541,7 @@ def test_summary_counts_outcomes_per_variant_and_criterion():
 
     report = RunReport.model_construct(
         attempts=(
-            attempt("a1", "haiku", [("correctness", "fail"), ("tests", "pass")], workflow_topline),
+            attempt("a1", "haiku", [("correctness", "fail"), ("tests", "pass")], feedback_topline),
             attempt("a2", "haiku", [("correctness", "pass"), ("tests", "pass")]),
             AttemptReport.model_construct(attempt_id="a3", variant="sonnet", result=None),
         ),
@@ -558,12 +561,12 @@ def test_summary_counts_outcomes_per_variant_and_criterion():
         "outcome": "pass",
         "outcome_reason": "all_met",
         "unaided_score": 0.75,
-        "corrections": 1,
+        "nudge_rounds": 1,
         "exclusions": [],
         "right_first_time": "passed",
-        "workflow": "2/2",
+        "follow_ups": "2/2",
     }
-    assert summary["haiku"]["attempts"][1]["workflow"] is None
+    assert summary["haiku"]["attempts"][1]["follow_ups"] is None
     assert summary["sonnet"] == {
         "attempts": [
             {
@@ -572,10 +575,10 @@ def test_summary_counts_outcomes_per_variant_and_criterion():
                 "outcome": None,
                 "outcome_reason": None,
                 "unaided_score": None,
-                "corrections": None,
+                "nudge_rounds": None,
                 "exclusions": [],
                 "right_first_time": None,
-                "workflow": None,
+                "follow_ups": None,
             }
         ],
         "facts": {},
@@ -644,7 +647,7 @@ def test_summary_includes_cost_tokens_metrics_and_the_pilot_floor():
     assert (pilot["floor"], pilot["run_id"], pilot["budget"]) == (
         True,
         "f" * 32,
-        {"max_turns": 60, "max_user_replies": 40, "max_inspections": 20},
+        {"max_turns": 60, "max_user_replies": 40, "max_done_checks": 20},
     )
 
 
@@ -747,7 +750,7 @@ def _launch_check(  # noqa: PLR0913
     terminal,
     *,
     commands=(),
-    workflow=True,
+    follow_ups=True,
     agent=None,
     environment=None,
     runtime_files=(),
@@ -810,7 +813,7 @@ def _launch_check(  # noqa: PLR0913
         paths=(tmp_path / "rt", tmp_path / "tui-test"),
         environment=environment or {},
         manifests={AgentKind.CODEX: codex_manifest("code-review")},
-        workflow=workflow,
+        follow_ups=follow_ups,
         commands=commands,
     )
     assert options[0].live == LiveSnapshots(
@@ -875,7 +878,7 @@ def test_launch_check_fails_a_codex_skill_mention_the_input_box_changes(
     assert (observation.state, observation.reason) == (
         "unsupported",
         (
-            "Workflow command '$code-review' was not ready to submit as typed; "
+            "Follow-up command '$code-review' was not ready to submit as typed; "
             "check that the input box shows it unchanged."
         ),
     )
@@ -905,7 +908,7 @@ def test_launch_check_reports_a_lost_probe_acknowledgement_as_unsupported(
     )
 
 
-def test_launch_check_types_each_workflow_command_through_the_menu_without_submitting(
+def test_launch_check_types_each_follow_up_command_through_the_menu_without_submitting(
     store, tmp_path, monkeypatch
 ):
     from functools import partial
@@ -928,7 +931,7 @@ def test_launch_check_types_each_workflow_command_through_the_menu_without_submi
     assert (terminal.clears, terminal.enters, terminal.typed) == (4, 0, "")
 
 
-def test_launch_check_types_workflow_commands_into_codex_as_skill_mentions(
+def test_launch_check_types_follow_up_commands_into_codex_as_skill_mentions(
     store, tmp_path, monkeypatch
 ):
     from functools import partial
@@ -951,7 +954,7 @@ def test_launch_check_types_workflow_commands_into_codex_as_skill_mentions(
     assert (terminal.clears, terminal.enters, terminal.typed) == (4, 0, "")
 
 
-def test_launch_check_skips_slash_probing_when_workflows_are_disabled(store, tmp_path, monkeypatch):
+def test_launch_check_skips_slash_probing_when_follow_ups_are_off(store, tmp_path, monkeypatch):
     from functools import partial
 
     observation, terminal = _launch_check(
@@ -960,7 +963,7 @@ def test_launch_check_skips_slash_probing_when_workflows_are_disabled(store, tmp
         monkeypatch,
         partial(_MenuTerminal, commands=()),
         commands=("/code-review --quick",),
-        workflow=False,
+        follow_ups=False,
     )
     assert observation.state == "ready"
     assert terminal.pastes == ["dryheave launch check"]
@@ -971,7 +974,7 @@ def test_launch_check_skips_slash_probing_when_workflows_are_disabled(store, tmp
     ("offered", "command"),
     [(("/code-review",), "/simplify"), (("/review-plan", "/review"), "/review")],
 )
-def test_launch_check_fails_a_workflow_command_the_menu_does_not_highlight(
+def test_launch_check_fails_a_follow_up_command_the_menu_does_not_highlight(
     store, tmp_path, monkeypatch, offered, command
 ):
     from functools import partial
@@ -986,19 +989,19 @@ def test_launch_check_fails_a_workflow_command_the_menu_does_not_highlight(
     assert (observation.state, observation.reason) == (
         "unsupported",
         (
-            f"Workflow command {command!r} was not ready to submit as typed; "
+            f"Follow-up command {command!r} was not ready to submit as typed; "
             "check that Claude's command menu offers it."
         ),
     )
     assert (terminal.pastes[-1], terminal.enters) == (command, 0)
 
 
-@pytest.mark.parametrize("workflow", [True, False])
-def test_bench_workflow_derives_slash_commands_and_codex_skills_from_the_experiment(
-    store, benchmark, workflow
+@pytest.mark.parametrize("follow_ups", [True, False])
+def test_bench_follow_ups_derives_slash_commands_and_codex_skills_from_the_experiment(
+    store, benchmark, follow_ups
 ):
-    from dryheave.bench import bench_workflow, slash_commands
-    from dryheave.runner import codex_workflow_skills
+    from dryheave.bench import bench_follow_ups, slash_commands
+    from dryheave.runner import codex_follow_up_skills
 
     case_id = store.resolve(benchmark.cases[0])
     changed = put_changed(
@@ -1031,57 +1034,59 @@ def test_bench_workflow_derives_slash_commands_and_codex_skills_from_the_experim
             seed=0,
         ),
     )
-    plan = bench_workflow(store, experiment_id, workflow=workflow)
-    assert (slash_commands(plan), codex_workflow_skills(plan)) == (
+    plan = bench_follow_ups(store, experiment_id, RunOptions(follow_ups=follow_ups))
+    assert (slash_commands(plan), codex_follow_up_skills(plan)) == (
         (("/code-review --quick", " \n/release-notes"), {"terra": ("code-review", "release-notes")})
-        if workflow
+        if follow_ups
         else ((), {})
     )
 
 
-def test_attempt_progress_lines_name_stop_reason_and_workflow_fields():
-    workflow_topline = AttemptTopline.model_construct(
+def test_attempt_progress_lines_name_stop_reason_and_follow_up_fields():
+    feedback_topline = AttemptTopline.model_construct(
         right_first_time="failed",
-        corrections=2,
-        workflow="1/2",
+        nudge_rounds=2,
+        follow_ups="1/2",
         outcome="fail",
         outcome_reason="budget_exhausted",
     )
     report = RunReport.model_construct(
         attempts=(
             AttemptReport.model_construct(
-                attempt_id="a1", variant="haiku", result=None, topline=workflow_topline
+                attempt_id="a1", variant="haiku", result=None, topline=feedback_topline
             ),
             AttemptReport.model_construct(attempt_id="a2", variant="haiku", result=None),
         ),
         groups=(),
     )
-    lines = attempt_progress_lines(report, {"a1": "workflow_complete", "a2": "needs_input"})
+    lines = attempt_progress_lines(report, {"a1": "done_check_passed", "a2": "needs_input"})
     assert lines == (
         (
-            "attempt a1 stopped (workflow_complete); outcome fail (budget_exhausted); "
-            "workflow 1/2; corrections 2; right first time failed"
+            "attempt a1 stopped (done_check_passed); outcome fail (budget_exhausted); "
+            "follow-ups 1/2; nudge rounds 2; right first time failed"
         ),
         "attempt a2 stopped (needs_input)",
     )
 
 
-def test_bench_draft_sets_the_inspector_scoring_recipe(store, benchmark):
+def test_bench_draft_sets_the_done_check_judge_scoring_recipe(store, benchmark):
     case_id = check_case(store, benchmark.cases[0], judged=False)
     profiles = capture_variants(
         store, (parse_variant("sonnet=claude-sonnet-4-6@low"),), EXECUTABLES
     )
-    inspector = claude_role_recipe(RoleChoice("claude-haiku-4-5", None), "claude", JUDGE_BUDGET)
+    done_check_judge = claude_role_recipe(
+        RoleChoice("claude-haiku-4-5", None), "claude", JUDGE_BUDGET
+    )
     draft = bench_draft(
         case_id,
         profiles,
         simulated_user=benchmark.simulated_user,
         judge=None,
-        inspector=inspector,
+        done_check_judge=done_check_judge,
         repetitions=1,
         seed=0,
     )
-    assert draft.scoring.inspector == inspector
+    assert draft.scoring.done_check_judge == done_check_judge
 
 
 @pytest.mark.integration
@@ -1092,7 +1097,7 @@ def test_budget_from_a_passed_pilot_adds_half_and_five_to_what_it_used(store, gr
     capture = load_capture(store, graded_run.attempts[0].capture_id)
     derived = pilot_budget(store, graded_run.run_id)
     replies = sum(call.role == "simulated_user" for call in capture.role_calls)
-    assert (derived.turns, derived.user_replies, derived.inspections) == (
+    assert (derived.turns, derived.user_replies, derived.done_checks) == (
         capture.accepted_turns,
         replies,
         0,
@@ -1100,7 +1105,7 @@ def test_budget_from_a_passed_pilot_adds_half_and_five_to_what_it_used(store, gr
     assert derived.budget == RunBudget(
         max_turns=-(-capture.accepted_turns * 3 // 2) + 5,
         max_user_replies=-(-replies * 3 // 2) + 5,
-        max_inspections=5,
+        max_done_checks=5,
     )
 
 
@@ -1130,18 +1135,17 @@ def test_budget_from_refuses_a_failed_pilot_and_names_a_stronger_re_pilot(
 ):
     import json
 
-    from conftest import HOST, workflow_benchmark
+    from conftest import FIRST_SHOT, HOST, done_check_benchmark
     from dryheave.bench import pilot_budget
     from dryheave.grading import grade_run
     from dryheave.runner import run_experiment
-    from dryheave.runner_models import RunOptions
 
-    draft, _ = workflow_benchmark(store, graded_benchmark, tmp_path)
+    draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
     (tmp_path / "fact-verdicts.json").write_text(json.dumps([{"interface": "unmet"}]))
     summary = run_experiment(
         store,
         create_experiment(store, draft),
-        options=RunOptions(mode="offline-fixture"),
+        options=FIRST_SHOT,
         host=HOST,
     )
     grade_run(store, summary.run_id)
@@ -1169,7 +1173,7 @@ def test_budget_from_an_ungraded_pilot_says_to_grade_it_first(store, graded_benc
 
 
 @pytest.mark.integration
-def test_a_pilot_must_share_case_simulated_user_scoring_and_workflow_with_the_benchmark(
+def test_a_pilot_must_share_case_simulated_user_scoring_and_follow_ups_with_the_benchmark(
     store, graded_benchmark
 ):
     from conftest import HOST
@@ -1181,9 +1185,9 @@ def test_a_pilot_must_share_case_simulated_user_scoring_and_workflow_with_the_be
     summary = run_experiment(
         store, experiment_id, options=RunOptions(mode="offline-fixture"), host=HOST
     )
-    check_pilot_matches(store, summary.run_id, experiment_id, workflow=False)
-    with pytest.raises(InputError, match="different case, simulated user, scoring or workflow"):
-        check_pilot_matches(store, summary.run_id, experiment_id, workflow=True)
+    check_pilot_matches(store, summary.run_id, experiment_id, follow_ups=False)
+    with pytest.raises(InputError, match="different case, simulated user, scoring or follow-up"):
+        check_pilot_matches(store, summary.run_id, experiment_id, follow_ups=True)
 
 
 @pytest.mark.integration

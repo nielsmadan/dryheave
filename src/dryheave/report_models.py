@@ -5,8 +5,8 @@ from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 from dryheave.models import Name, ObjectId, RunId, StrictModel
 from dryheave.result_models import (
     AttemptOutcome,
+    DoneCheckVerdict,
     Grading,
-    InspectionVerdict,
     OutcomeReason,
     RoleMetrics,
 )
@@ -49,10 +49,10 @@ class FactRow(StrictModel):
     nudged: int = Field(ge=0)
     missed: int = Field(ge=0)
     unreached: int = Field(ge=0)
-    raised: int = Field(ge=0)
-    raised_rate: float | None = Field(ge=0, le=1)
+    nudged_attempts: int = Field(ge=0)
+    nudged_rate: float | None = Field(ge=0, le=1)
     right_first_time_met: int = Field(ge=0)
-    first_inspected: int = Field(ge=0)
+    first_checked: int = Field(ge=0)
     right_first_time_met_rate: float | None = Field(ge=0, le=1)
     regressions: int = Field(ge=0)
 
@@ -63,7 +63,7 @@ class FactGroup(StrictModel):
     outcome_reasons: dict[str, int] = Field(default_factory=dict)
     pass_rate: float | None = Field(ge=0, le=1)
     unaided_score: Distribution
-    corrections: Distribution
+    nudge_rounds: Distribution
     unreached_attempts: int = Field(default=0, ge=0)
     other_problems: int = Field(default=0, ge=0)
     facts: tuple[FactRow, ...] = ()
@@ -79,10 +79,11 @@ class AttemptTopline(StrictModel):
     outcome: AttemptOutcome | None = None
     outcome_reason: OutcomeReason | None = None
     unaided_score: float | None = None
-    corrections: int | None = None
-    right_first_time: InspectionVerdict | None = None
-    workflow: str | None = None
-    workflow_completed: bool | None = None
+    nudge_rounds: int | None = None
+    right_first_time: DoneCheckVerdict | None = None
+    follow_ups: str | None = None
+    follow_ups_delivered: int = 0
+    follow_ups_declared: int = 0
     counted: bool = False
 
 
@@ -96,11 +97,11 @@ class GroupTopline(StrictModel):
     passes: int = 0
     graded: int = 0
     unaided_score: float | None = None
-    corrections: float | None = None
+    nudge_rounds: float | None = None
     right_first_time_passes: int = 0
     right_first_time_attempts: int = 0
-    workflows_completed: int = 0
-    workflow_attempts: int = 0
+    follow_ups_delivered: int = 0
+    follow_ups_declared: int = 0
 
 
 class AttemptReport(StrictModel):
@@ -239,7 +240,7 @@ class RunSetup(StrictModel):
     variants: dict[str, ModelSetup] = Field(default_factory=dict)
     simulated_user: ModelSetup = Field(default_factory=_unavailable)
     judge: ModelSetup = Field(default_factory=_unavailable)
-    inspector: ModelSetup = Field(default_factory=_unavailable)
+    done_check_judge: ModelSetup = Field(default_factory=_unavailable)
     price_versions: tuple[str, ...] = ()
     issues: tuple[str, ...] = ()
 

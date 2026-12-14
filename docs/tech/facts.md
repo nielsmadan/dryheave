@@ -6,7 +6,7 @@ record is [ADR 0004](../decisions/0004-feedback-only-inspection.md).
 
 A run measures how much of the problem the agent solves on its own versus how much
 the simulated user has to point out. That needs one catalogue of requirements that
-the simulated user, the inspector, the final judge and the metrics all share.
+the simulated user, the done-check judge, the final judge and the metrics all share.
 
 ## Criteria
 
@@ -36,9 +36,9 @@ problem in the user's words. Every nudge is journaled as a `nudge` event with th
 handed set and whether the agent's terminal accepted the submission. Pacing is the
 harness's job: nothing in a voice asks for one criterion at a time.
 
-Inspection is feedback only. It never yields pass or fail and its snapshot is
+A done check is feedback only. It never yields pass or fail and its snapshot is
 never graded, though it can withhold a verdict: through phase reach for stops the
-agent did not cause, and through a dispute when the final capture is the inspected
+agent did not cause, and through a dispute when the final capture is the checked
 snapshot. This keeps the loop's vocabulary equal to the grading vocabulary without
 making the final grade circular (ADR 0004). Verifier criteria read each execution
 with one shared classifier in both places: a verifier that ran and exited without
@@ -74,8 +74,8 @@ stops the agent did not cause. The exact classification is in
 
 Budgets are run options, not case fields: a case describes the work, a run decides
 how long to let an agent try. The defaults (60 turns, 40 simulated user replies, 20
-inspections) are generous because a pilot is a normal `bench` run with one variant
-named `pilot`, one repetition and the full workflow; there is no pilot flag. The
+done checks) are generous because a pilot is a normal `bench` run with one variant
+named `pilot`, one repetition, done checks and follow-ups; there is no pilot flag. The
 default pilot model is deliberately weak; for hard cases a stronger one is better.
 `bench --budget-from PILOT_RUN` derives ceil(used x 1.5) + 5 per figure from a
 passed pilot only, clamped to the field maxima, and records the pilot. The simulated user
@@ -87,7 +87,7 @@ the report show the pilot as a floor variant (`pilot (n=1)`, with its larger bud
 
 The review lanes (Conversation, Behind the scenes, Gaps) are derived from the
 journal by one pure builder shared by the viewer and `dryheave transcript`; nothing
-extra is journaled for display. `replay` re-sends only stored simulated user and inspector
+extra is journaled for display. `replay` re-sends only stored simulated user and done-check judge
 requests, takes no run lock, writes only to its own output directory (plus the shared native lock file) and refuses
 before sending when a stored request is missing. It exists to test wording changes
 (`--voice`, a revised `pass_if`) against recorded pilots instead of paying for

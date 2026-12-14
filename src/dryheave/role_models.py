@@ -226,7 +226,7 @@ STOP_WHEN_DONE = (
     "and no criterion with user_volunteers true applies; never reply only to thank, acknowledge, agree or "
     "request extra verification. "
 )
-FIX_IT = (
+NUDGE_RULES = (
     "You tried the result. Each entry in nudges is something you wanted that is not there "
     "yet: outcome not met means it does not work the way you asked, check crashed means it "
     "broke when you tried it. Do not stop: tell the assistant, in this user's words, the "
@@ -277,7 +277,7 @@ SCREEN_PROTOCOL = (
     "choices, screen_kind, screen_action and screen_target. " + PROTOCOL_LIMITS
 )
 SIMULATED_USER_INSTRUCTION = SIMULATED_USER_PREAMBLE + STOP_WHEN_DONE + SIMULATED_USER_PROTOCOL
-FIX_IT_INSTRUCTION = SIMULATED_USER_PREAMBLE + FIX_IT + SIMULATED_USER_PROTOCOL
+NUDGE_INSTRUCTION = SIMULATED_USER_PREAMBLE + NUDGE_RULES + SIMULATED_USER_PROTOCOL
 DIALOG_INSTRUCTION = SIMULATED_USER_PREAMBLE + DIALOG + DIALOG_PROTOCOL
 SCREEN_INSTRUCTION = SIMULATED_USER_PREAMBLE + SCREEN + SCREEN_PROTOCOL
 SCREEN_FIELDS = ("screen_kind", "screen_action", "screen_target")

@@ -15,7 +15,7 @@ from dryheave.report_models import (
     RunReport,
     RunSetup,
 )
-from dryheave.result_models import CriterionResult, Grading, PhaseCorrections
+from dryheave.result_models import CriterionResult, Grading, PhaseNudgeRounds
 from dryheave.runner_models import RunBudget
 from dryheave.viewer_models import (
     CaseCriterionView,
@@ -196,21 +196,21 @@ MILLION = 1_000_000
 THOUSAND = 1_000
 OUTCOME_MARKS = {"pass": "✓", "fail": "✗", "indeterminate": "?"}
 OUTCOME_CLASSES = {"pass": "pass", "fail": "fail", "indeterminate": ""}
-INSPECTION_MARKS = {"passed": "✓", "failed": "✗", "unavailable": "?"}
-INSPECTION_CLASSES = {"passed": "pass", "failed": "fail", "unavailable": "unavailable"}
+DONE_CHECK_MARKS = {"passed": "✓", "failed": "✗", "unavailable": "?"}
+DONE_CHECK_CLASSES = {"passed": "pass", "failed": "fail", "unavailable": "unavailable"}
 TOPLINE_LEGEND = (
     "Outcome comes from final grading: ✓ every must criterion met, ✗ a must criterion unmet "
     "at the end, ? indeterminate (disputed, unclear, a phase never reached, or a grading error); "
-    "variant rows count passes, unaided score and corrections over counted attempts. "
+    "variant rows count passes, unaided score and nudge rounds over counted attempts. "
     "Unaided score is the mean credit over "
     "the must criteria the user did not volunteer: 1 unprompted, 0.75 mentioned by the user "
     "in a reply, 0.25 nudged (met after the user pointed it out, even when the agent's "
     "terminal never accepted that nudge), 0 missed. Turns, time, tokens and cost are the agent's alone, "
-    "without the simulated user and the judge, and time excludes inspection; tokens include "
+    "without the simulated user and the judge, and time excludes done checks; tokens include "
     "cache reads and writes, and cost is an API list-price estimate. Right first time is the "
-    f"workflow's first inspection result (✓ passed, ✗ failed, ? unavailable, {DASH} no inspection); "
-    "corrections count rounds in which the user pointed out unmet criteria; workflow "
-    f"shows delivered over declared follow-ups, or {DASH} without a workflow. Variant rows "
+    f"first done check's result (✓ passed, ✗ failed, ? unavailable, {DASH} no done check); "
+    "nudge rounds count rounds in which the user pointed out unmet criteria; follow-ups "
+    f"shows delivered over declared follow-ups, off when follow-ups are off, or {DASH} without done checks. Variant rows "
     "average the attempts below them; retried attempts are left out. A floor row is the "
     "pilot run the budget was derived from."
 )
@@ -266,10 +266,10 @@ def _resource_cells(
 def _right_first_time_cell(value: str | None) -> str:
     if value is None or value == "none":
         return _cell(DASH)
-    return _cell(INSPECTION_MARKS[value], f"check {INSPECTION_CLASSES[value]}")
+    return _cell(DONE_CHECK_MARKS[value], f"check {DONE_CHECK_CLASSES[value]}")
 
 
-def _corrections_cell(value: int | None) -> str:
+def _nudge_rounds_cell(value: int | None) -> str:
     return _cell(DASH) if value is None else _cell(str(value), "number")
 
 
@@ -294,11 +294,11 @@ def _group_outcome_cell(passes: int, graded: int) -> str:
 def _budget_text(budget: RunBudget) -> str:
     return (
         f"{budget.max_turns} turns, {budget.max_user_replies} simulated user replies, "
-        f"{budget.max_inspections} inspections"
+        f"{budget.max_done_checks} done checks"
     )
 
 
-def _workflow_cell(value: str | None) -> str:
+def _follow_ups_cell(value: str | None) -> str:
     return _cell(DASH) if value is None else _cell(value)
 
 
@@ -309,15 +309,15 @@ def _group_right_first_time_cell(passes: int, attempts: int) -> str:
     return _cell(f"{passes}/{attempts}", f"check {tone}".strip())
 
 
-def _group_corrections_cell(value: float | None) -> str:
+def _group_nudge_rounds_cell(value: float | None) -> str:
     return _cell(DASH) if value is None else _cell(_fmt_number(value), "number")
 
 
-def _group_workflow_cell(completed: int, attempts: int) -> str:
-    if attempts == 0:
+def _group_follow_ups_cell(delivered: int, declared: int) -> str:
+    if declared == 0:
         return _cell(DASH)
-    tone = "pass" if completed == attempts else "fail" if completed == 0 else ""
-    return _cell(f"{completed}/{attempts}", f"check {tone}".strip())
+    tone = "pass" if delivered == declared else "fail" if delivered == 0 else ""
+    return _cell(f"{delivered}/{declared}", f"check {tone}".strip())
 
 
 def _short(identifier: str, width: int) -> str:
@@ -346,8 +346,8 @@ def _variant_row(label: str, topline: GroupTopline, run_cell: str) -> str:
         + _group_right_first_time_cell(
             topline.right_first_time_passes, topline.right_first_time_attempts
         )
-        + _group_corrections_cell(topline.corrections)
-        + _group_workflow_cell(topline.workflows_completed, topline.workflow_attempts)
+        + _group_nudge_rounds_cell(topline.nudge_rounds)
+        + _group_follow_ups_cell(topline.follow_ups_delivered, topline.follow_ups_declared)
         + _resource_cells(topline.seconds, topline.tokens, topline.cost, topline.currency)
         + "</tr>"
     )
@@ -398,8 +398,8 @@ def _group_rows(report: RunReport, setup: RunSetup | None, run_column: bool) -> 
             + _unaided_score_cell(item.unaided_score)
             + _turns_cell(item.turns)
             + _right_first_time_cell(item.right_first_time)
-            + _corrections_cell(item.corrections)
-            + _workflow_cell(item.workflow)
+            + _nudge_rounds_cell(item.nudge_rounds)
+            + _follow_ups_cell(item.follow_ups)
             + _resource_cells(item.seconds, item.tokens, item.cost, item.currency)
             + "</tr>"
             for attempt_id, item in members
@@ -421,8 +421,8 @@ def _topline_section(entries: Sequence[tuple[RunReport, RunSetup | None]]) -> st
         "Unaided score",
         "Turns",
         "Right first time",
-        "Corrections",
-        "Workflow",
+        "Nudge rounds",
+        "Follow-ups",
         "Time",
         "Tokens",
         "Cost",
@@ -465,9 +465,9 @@ _SETUP_FIELDS: tuple[
     ),
     ("judge", lambda setup: _model_text(setup.judge), lambda setup: _role_identity(setup.judge)),
     (
-        "inspector",
-        lambda setup: _model_text(setup.inspector),
-        lambda setup: _role_identity(setup.inspector),
+        "done-check judge",
+        lambda setup: _model_text(setup.done_check_judge),
+        lambda setup: _role_identity(setup.done_check_judge),
     ),
 )
 
@@ -624,7 +624,7 @@ def _results_section(report: RunReport) -> str:
             lambda g: _fmt_distribution(g.durations, _fmt_seconds),
         ),
         (
-            f"Ordinary simulated user replies, fix requests excluded ({COUNTED})",
+            f"Ordinary simulated user replies, nudges excluded ({COUNTED})",
             lambda g: _fmt_distribution(g.user_replies, _whole),
         ),
     ]
@@ -637,11 +637,11 @@ def _results_section(report: RunReport) -> str:
     return _section("Results", _table(caption, headers, rows))
 
 
-def _phase_corrections(corrections: Sequence[PhaseCorrections]) -> str:
+def _phase_nudge_rounds(rounds: Sequence[PhaseNudgeRounds]) -> str:
     return (
         "; ".join(
-            f"{item.phase}: {item.rounds} rounds ({', '.join(item.raised) or 'none raised'})"
-            for item in corrections
+            f"{item.phase}: {item.rounds} rounds ({', '.join(item.criterion_ids) or 'none nudged'})"
+            for item in rounds
         )
         or "none"
     )
@@ -656,7 +656,7 @@ def _fact_group_text(facts: FactGroup | None) -> list[str]:
         f"{outcomes or 'none'}" + (f" ({reasons})" if reasons else ""),
         UNKNOWN if facts.pass_rate is None else _fmt_rate(facts.pass_rate),
         _fmt_distribution(facts.unaided_score),
-        _fmt_distribution(facts.corrections, _whole),
+        _fmt_distribution(facts.nudge_rounds, _whole),
         _fmt_count(facts.unreached_attempts),
         _fmt_count(facts.other_problems),
     ]
@@ -673,9 +673,9 @@ def _fact_cell(facts: FactGroup | None, case_id: str, criterion_id: str) -> str:
     )
     if row is None:
         return "not measured"
-    raised = UNKNOWN if row.raised_rate is None else _fmt_rate(row.raised_rate)
+    nudged = UNKNOWN if row.nudged_rate is None else _fmt_rate(row.nudged_rate)
     first = (
-        "no inspection"
+        "no done check"
         if row.right_first_time_met_rate is None
         else _fmt_rate(row.right_first_time_met_rate)
     )
@@ -686,7 +686,7 @@ def _fact_cell(facts: FactGroup | None, case_id: str, criterion_id: str) -> str:
                 f"unprompted {row.unprompted}, mentioned {row.mentioned}, "
                 f"nudged {row.nudged}, missed {row.missed}, unreached {row.unreached}"
             ),
-            f"raised {raised}",
+            f"nudged in {nudged}",
             f"right first time met {first}",
             f"regressions {row.regressions}",
             f"disputed {row.disputed}, unclear {row.unclear}",
@@ -702,7 +702,7 @@ def _facts_section(report: RunReport) -> str:
         "Outcomes",
         "Pass rate",
         "Unaided score",
-        "Corrections",
+        "Nudge rounds",
         "Phases unreached",
         "Other problems",
     ]
@@ -730,15 +730,15 @@ def _facts_section(report: RunReport) -> str:
     return _section(
         "Facts",
         _table(
-            "Outcomes over the latest attempt per trial; unaided score, corrections and facts "
+            "Outcomes over the latest attempt per trial; unaided score, nudge rounds and facts "
             "over counted attempts.",
             ["Measure", *headers],
             rows,
         )
         + (
             _table(
-                "Per fact: final verdicts, how each met fact was reached, how often the user "
-                "simulated user raised it, and whether it was right first time.",
+                "Per fact: final verdicts, how each met fact was reached, how often the "
+                "simulated user nudged it, and whether it was right first time.",
                 ["Case", "Fact", "Kind", "Phase", *headers],
                 fact_rows,
             )
@@ -930,7 +930,7 @@ def _facts_card(result: Grading | None) -> str:
             if criterion_id in graded
             else "not graded",
             progress[criterion_id].credit if criterion_id in progress else UNKNOWN,
-            _fmt_count(progress[criterion_id].raised) if criterion_id in progress else UNKNOWN,
+            _fmt_count(progress[criterion_id].nudges) if criterion_id in progress else UNKNOWN,
             (progress[criterion_id].right_first_time or DASH)
             if criterion_id in progress
             else UNKNOWN,
@@ -947,8 +947,11 @@ def _facts_card(result: Grading | None) -> str:
             if account is None or account.unaided_score is None
             else _fmt_number(account.unaided_score),
         ),
-        ("Corrections", _fmt_count(account.fix_rounds) if account else UNKNOWN),
-        ("Corrections by phase", _phase_corrections(account.corrections) if account else UNKNOWN),
+        ("Nudge rounds", _fmt_count(account.nudge_rounds) if account else UNKNOWN),
+        (
+            "Nudge rounds by phase",
+            _phase_nudge_rounds(account.nudge_rounds_by_phase) if account else UNKNOWN,
+        ),
         (
             "Ordinary simulated user replies",
             _fmt_count(account.user_replies) if account else UNKNOWN,
@@ -969,36 +972,42 @@ def _facts_card(result: Grading | None) -> str:
         "Facts",
         _definitions(summary)
         + _table(
-            "Final verdict, credit, times raised and right first time per fact.",
-            ["Fact", "Verdict", "Credit", "Raised", "Right first time", "Observation", "Evidence"],
+            "Final verdict, credit, times nudged and right first time per fact.",
+            ["Fact", "Verdict", "Credit", "Nudges", "Right first time", "Observation", "Evidence"],
             rows,
         )
         + other_problems,
     )
 
 
-def _workflow_card(result: Grading | None) -> str:
-    workflow = result.workflow if result else None
-    if workflow is None:
-        return _section("Workflow", _note("No workflow is retained for this attempt."))
+def _feedback_card(result: Grading | None) -> str:
+    feedback = result.feedback if result else None
+    if feedback is None:
+        return _section("Done checks", _note("No done checks are retained for this attempt."))
     rows = [
-        ("Declared steps", _fmt_count(workflow.steps)),
-        ("Completed steps", _fmt_count(workflow.completed_steps)),
-        ("Inspections", _fmt_count(workflow.inspections)),
-        ("Fix requests", _fmt_count(workflow.fix_requests)),
-        ("Fallback replies", _fmt_count(workflow.fallbacks)),
-        ("Dialogs answered", _fmt_count(workflow.dialogs_answered)),
-        ("Right first time", workflow.right_first_time),
-        ("Final inspection", workflow.final_inspection),
-        ("Completed", "yes" if workflow.completed else "no"),
-        ("Inspection time", _fmt_seconds(workflow.inspection_seconds)),
+        (
+            "Declared follow-ups",
+            "off" if feedback.follow_ups == 0 else _fmt_count(feedback.follow_ups),
+        ),
+        (
+            "Delivered follow-ups",
+            "off" if feedback.follow_ups == 0 else _fmt_count(feedback.delivered_follow_ups),
+        ),
+        ("Done checks", _fmt_count(feedback.done_checks)),
+        ("Nudges", _fmt_count(feedback.nudges)),
+        ("Fallback replies", _fmt_count(feedback.fallbacks)),
+        ("Dialogs answered", _fmt_count(feedback.dialogs_answered)),
+        ("Right first time", feedback.right_first_time),
+        ("Final done check", feedback.final_done_check),
+        ("Completed", "yes" if feedback.completed else "no"),
+        ("Done-check time", _fmt_seconds(feedback.done_check_seconds)),
     ]
     events = (
-        _note("No workflow events are retained for this attempt.")
-        if not workflow.events
+        _note("No done-check events are retained for this attempt.")
+        if not feedback.events
         else _table(
-            "Workflow events in order.",
-            ["Step", "Kind", "Outcome", "Turn", "Unmet facts"],
+            "Follow-up, done-check, nudge and dialog events in order.",
+            ["ID", "Kind", "Outcome", "Turn", "Unmet facts"],
             [
                 [
                     event.follow_up_id,
@@ -1007,11 +1016,11 @@ def _workflow_card(result: Grading | None) -> str:
                     str(event.turn),
                     ", ".join(event.failed_criteria) if event.failed_criteria else "none",
                 ]
-                for event in workflow.events
+                for event in feedback.events
             ],
         )
     )
-    return _section("Workflow", _definitions(rows) + events)
+    return _section("Done checks", _definitions(rows) + events)
 
 
 def _attempts_section(report: RunReport, reasoning: Mapping[str, JudgeReasoningView]) -> str:
@@ -1027,7 +1036,7 @@ def _attempts_section(report: RunReport, reasoning: Mapping[str, JudgeReasoningV
                 _facts_card(attempt.result),
                 _criteria_card(attempt.result, reasoning_view),
                 _metrics_card(attempt.result),
-                _workflow_card(attempt.result),
+                _feedback_card(attempt.result),
             ]
         )
         children.append(
@@ -1038,7 +1047,7 @@ def _attempts_section(report: RunReport, reasoning: Mapping[str, JudgeReasoningV
 
 CRITERIA_CAPTION = (
     "Must criteria gate pass and fail; nice-to-haves are graded but never gate. The simulated user "
-    "sees user_knows; only the inspector and judge see pass_if, and a verifier's hidden "
+    "sees user_knows; only the done-check judge and the final judge see pass_if, and a verifier's hidden "
     "script is never shown."
 )
 

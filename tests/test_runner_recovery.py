@@ -74,18 +74,18 @@ def test_recovery_stops_only_recorded_process_identity_before_capture(store, ben
 
 
 @pytest.mark.integration
-def test_recovered_interrupted_attempt_carries_its_workflow_progress(
+def test_recovered_interrupted_attempt_carries_its_feedback_progress(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.runner_models import WorkflowEvent, WorkflowStepRecord
+    from dryheave.runner_models import FeedbackEvent, FeedbackRecord
 
     benchmark, _ = judged_case_benchmark(store, graded_benchmark, tmp_path)
     identifier = create_experiment(store, benchmark)
     experiment = load_experiment(store, identifier)
     run_id = RunStore(store.root).create(identifier)
-    event = WorkflowEvent(
+    event = FeedbackEvent(
         follow_up_id="i-1",
-        kind="inspect",
+        kind="done_check",
         outcome="failed",
         turn=2,
         failed_criteria=("punctuation",),
@@ -93,39 +93,39 @@ def test_recovered_interrupted_attempt_carries_its_workflow_progress(
     )
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
-        execution.configure(RunOptions(mode="offline-fixture", workflow=True))
+        execution.configure(RunOptions(mode="offline-fixture", follow_ups=True))
         state = execution.reserve(experiment.trials[0].trial_id)
         execution.save(state.model_copy(update={"stage": TrialStage.PREPARING}))
         execution.record(
             state,
-            "workflow-step",
-            WorkflowStepRecord(event=event, position=0).model_dump(mode="json"),
+            "feedback",
+            FeedbackRecord(event=event, position=0).model_dump(mode="json"),
         )
         execution.save(
-            execution.attempts[state.attempt_id].model_copy(update={"workflow_position": 0})
+            execution.attempts[state.attempt_id].model_copy(update={"follow_up_position": 0})
         )
     result = run_experiment(store, resume=run_id, host=HOST)
     capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "interrupted"
     assert capture.interaction_coverage == "partial"
-    assert capture.workflow.steps == ()
-    assert (capture.workflow.position, capture.workflow.events) == (0, (event,))
+    assert capture.feedback.follow_ups == ()
+    assert (capture.feedback.position, capture.feedback.events) == (0, (event,))
 
 
 @pytest.mark.integration
-def test_an_inspection_intent_without_a_result_is_recovered_as_unknown(
+def test_a_done_check_intent_without_a_result_is_recovered_as_unknown(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.judges import FactInspection, FactJudgment
-    from dryheave.workflow import inspection_records
+    from dryheave.feedback_loop import done_check_records
+    from dryheave.judges import DoneCheck, FactJudgment
 
     benchmark, _ = judged_case_benchmark(store, graded_benchmark, tmp_path)
     identifier = create_experiment(store, benchmark)
     experiment = load_experiment(store, identifier)
     run_id = RunStore(store.root).create(identifier)
     private = store.root / "scratch" / "inspection-left-behind"
-    finished = FactInspection(
-        inspection_id="i-1",
+    finished = DoneCheck(
+        done_check_id="i-1",
         turn=2,
         snapshot_digest="a" * 64,
         input_digest="b" * 64,
@@ -138,22 +138,22 @@ def test_an_inspection_intent_without_a_result_is_recovered_as_unknown(
     )
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
-        execution.configure(RunOptions(mode="offline-fixture", workflow=True))
+        execution.configure(RunOptions(mode="offline-fixture", follow_ups=True))
         state = execution.reserve(experiment.trials[0].trial_id)
         execution.save(state.model_copy(update={"stage": TrialStage.PREPARING}))
-        for inspection_id, turn in (("i-1", 2), ("i-2", 3)):
+        for done_check_id, turn in (("i-1", 2), ("i-2", 3)):
             execution.record(
                 state,
-                "inspection-intent",
-                {"inspection_id": inspection_id, "turn": turn, "private": [str(private)]},
+                "done-check-intent",
+                {"done_check_id": done_check_id, "turn": turn, "private": [str(private)]},
             )
-            if inspection_id == "i-1":
-                execution.record(state, "fact-inspection", finished.model_dump(mode="json"))
+            if done_check_id == "i-1":
+                execution.record(state, "done-check", finished.model_dump(mode="json"))
     result = run_experiment(store, resume=run_id, host=HOST)
     capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "interrupted"
-    records = inspection_records(RunStore(store.root).inspect(run_id).events, capture.attempt_id)
-    assert [(item.inspection_id, item.turn, item.result) for item in records] == [
+    records = done_check_records(RunStore(store.root).inspect(run_id).events, capture.attempt_id)
+    assert [(item.done_check_id, item.turn, item.result) for item in records] == [
         ("i-1", 2, finished),
         ("i-2", 3, None),
     ]

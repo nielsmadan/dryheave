@@ -14,16 +14,19 @@ from dryheave.attempt_layout import GRADING, ROLES
 from dryheave.case_file import CaseFile
 from dryheave.case_metrics import run_metrics
 from dryheave.cases import (
+    FollowUpStep,
     GradedCriterion,
     LoadedCase,
     SavedFilesLimits,
     criterion_verifier,
+    follow_ups,
     judged_criteria,
     load_case,
     needs_judge,
     phase_criteria,
     verifier_criteria,
 )
+from dryheave.done_checks import snapshot_digest, verifier_judgment
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import DryheaveError, InputError
@@ -36,6 +39,13 @@ from dryheave.fact_metrics import (
     attempt_reached,
     fact_account,
 )
+from dryheave.feedback_loop import (
+    DoneCheckRecord,
+    done_check_records,
+    done_check_verdict,
+    done_checks_enabled,
+    nudge_events,
+)
 from dryheave.grading_inputs import (
     GradingInputs,
     load_grading_inputs,
@@ -43,7 +53,6 @@ from dryheave.grading_inputs import (
     saved_judge_calls,
 )
 from dryheave.grading_recovery import reconcile_grading
-from dryheave.inspection import snapshot_digest, verifier_judgment
 from dryheave.integrity import (
     cheat_check_capture,
     exclusions,
@@ -52,7 +61,7 @@ from dryheave.integrity import (
 )
 from dryheave.journals import RunStore
 from dryheave.judges import (
-    FactInspection,
+    DoneCheck,
     FactJudgment,
     FinalJudgeInput,
     NudgeEvent,
@@ -70,14 +79,14 @@ from dryheave.result_models import (
     MAX_OTHER_PROBLEMS,
     CheatReview,
     CriterionResult,
+    DoneCheckVerdict,
     FactAccount,
-    FinalInspection,
+    FeedbackOutcome,
+    FinalDoneCheck,
     Grading,
     GradingEvidence,
-    InspectionVerdict,
     MetricsResult,
     RegradeRecord,
-    WorkflowOutcome,
     verifier_verdict,
 )
 from dryheave.role_calls import CallContext
@@ -89,18 +98,12 @@ from dryheave.rubrics import (
     uses_default_rubrics,
 )
 from dryheave.runner import cancellation_signals, load_capture
-from dryheave.runner_models import AttemptState, CapturedAttempt, WorkflowProgress
+from dryheave.runner_models import AttemptState, CapturedAttempt, FeedbackProgress
 from dryheave.runner_state import ExecutionJournal
 from dryheave.saved_files import IgnoreSelection, SavedFilesBuilder
 from dryheave.serialization import canonical_json, digest, parse_model
 from dryheave.storage import ObjectStore
 from dryheave.verifiers import GradingContext, grade_verifier
-from dryheave.workflow import (
-    InspectionRecord,
-    inspection_records,
-    inspection_verdict,
-    nudge_events,
-)
 
 REGRADE_STAGES = frozenset(
     {TrialStage.CAPTURED, TrialStage.CHECKED, TrialStage.GRADING, TrialStage.FINISHED}
@@ -123,8 +126,8 @@ class GradedCase:
 
 @dataclass(frozen=True)
 class JournalFacts:
-    inspections: tuple[FactInspection, ...]
-    records: tuple[InspectionRecord, ...]
+    done_checks: tuple[DoneCheck, ...]
+    records: tuple[DoneCheckRecord, ...]
     nudges: tuple[NudgeEvent, ...]
 
 
@@ -147,27 +150,27 @@ def _judged(inputs: GradingInputs) -> bool:
 
 def _journal_facts(execution: ExecutionJournal, attempt_id: str) -> JournalFacts:
     events = execution.journal.events
-    records = inspection_records(events, attempt_id)
+    records = done_check_records(events, attempt_id)
     return JournalFacts(
-        inspections=tuple(record.result for record in records if record.result is not None),
+        done_checks=tuple(record.result for record in records if record.result is not None),
         records=records,
         nudges=nudge_events(events, attempt_id),
     )
 
 
-def _workflow_assist_call_ids(progress: WorkflowProgress | None) -> frozenset[str]:
+def _nudge_call_ids(progress: FeedbackProgress | None) -> frozenset[str]:
     if progress is None:
         return frozenset()
     return frozenset(
         call_id
         for event in progress.events
-        if event.kind == "inspect" and event.outcome == "fix_requested"
+        if event.kind == "done_check" and event.outcome == "nudged"
         for call_id in event.call_ids
     )
 
 
-def _workflow_enabled(execution: ExecutionJournal) -> bool:
-    return execution.options is not None and execution.options.workflow
+def _done_checks_enabled(execution: ExecutionJournal) -> bool:
+    return execution.options is not None and done_checks_enabled(execution.options)
 
 
 def _capture_case(store: ObjectStore, inputs: GradingInputs) -> LoadedCase | None:
@@ -189,7 +192,7 @@ def _capture_case(store: ObjectStore, inputs: GradingInputs) -> LoadedCase | Non
 def simulated_user_exchanges(
     capture: CapturedAttempt, nudges: tuple[NudgeEvent, ...]
 ) -> tuple[Exchange, ...]:
-    assisted = _workflow_assist_call_ids(capture.workflow)
+    assisted = _nudge_call_ids(capture.feedback)
     nudged = {event.call_id: event for event in nudges}
     calls = tuple(call for call in capture.role_calls if call.role == "simulated_user")
     known = {call.call_id for call in calls}
@@ -225,15 +228,15 @@ def _attempt_facts(
     journal: JournalFacts,
     results: tuple[CriterionResult, ...],
     *,
-    workflow: bool,
+    with_done_checks: bool,
 ) -> AttemptFacts:
     return AttemptFacts(
         case=case.frozen.case,
         results={item.criterion_id: item for item in results},
-        inspections=journal.inspections,
+        done_checks=journal.done_checks,
         nudges=journal.nudges,
         exchanges=simulated_user_exchanges(capture, journal.nudges),
-        workflow=workflow,
+        with_done_checks=with_done_checks,
     )
 
 
@@ -243,53 +246,59 @@ def _fact_account(
     journal: JournalFacts,
     results: tuple[CriterionResult, ...],
     *,
-    workflow: bool,
+    with_done_checks: bool,
 ) -> FactAccount | None:
     if case is None or capture is None:
         return None
-    return fact_account(_attempt_facts(case, capture, journal, results, workflow=workflow))
+    return fact_account(
+        _attempt_facts(case, capture, journal, results, with_done_checks=with_done_checks)
+    )
 
 
-def _inspection_verdict(
-    case: CaseFile, record: InspectionRecord, position: int
+def _done_check_verdict(
+    case: CaseFile, steps: tuple[FollowUpStep, ...], record: DoneCheckRecord, position: int
 ) -> Literal["passed", "failed", "unavailable", "unknown"]:
-    return "unknown" if record.result is None else inspection_verdict(case, position, record.result)
+    if record.result is None:
+        return "unknown"
+    return done_check_verdict(case, steps, position, record.result)
 
 
-def workflow_outcome(
+def feedback_outcome(
     case: CaseFile | None,
-    progress: WorkflowProgress | None,
+    progress: FeedbackProgress | None,
     stop_reason: str,
     journal: JournalFacts,
     *,
     enabled: bool,
-) -> WorkflowOutcome | None:
+) -> FeedbackOutcome | None:
     if not enabled or case is None or progress is None:
         return None
-    sent = tuple(event.turn for event in progress.events if event.kind == "prompt")
+    sent = tuple(event.turn for event in progress.events if event.kind == "follow_up")
+    declared = set(progress.follow_ups)
+    steps = tuple(step for step in follow_ups(case) if step.follow_up_id in declared)
     verdicts = tuple(
-        _inspection_verdict(case, record, sum(turn < record.turn for turn in sent))
+        _done_check_verdict(case, steps, record, sum(turn < record.turn for turn in sent))
         for record in journal.records
     )
     settled = tuple(verdict for verdict in verdicts if verdict != "unknown")
-    first: InspectionVerdict = settled[0] if settled else "none"
-    final: FinalInspection = verdicts[-1] if verdicts else "none"
-    return WorkflowOutcome(
-        steps=len(progress.steps),
-        completed_steps=progress.position,
-        inspections=len(settled),
-        fix_requests=sum(event.cause == "fix_request" for event in journal.nudges),
+    first: DoneCheckVerdict = settled[0] if settled else "none"
+    final: FinalDoneCheck = verdicts[-1] if verdicts else "none"
+    return FeedbackOutcome(
+        follow_ups=len(progress.follow_ups),
+        delivered_follow_ups=progress.position,
+        done_checks=len(settled),
+        nudges=sum(event.cause == "simulated_user" for event in journal.nudges),
         fallbacks=sum(event.cause == "fallback" for event in journal.nudges),
         dialogs_answered=sum(
             event.kind == "dialog" and event.outcome == "answered" for event in progress.events
         ),
         right_first_time=first,
-        final_inspection=final,
-        completed=stop_reason == "workflow_complete",
-        inspection_seconds=sum(
+        final_done_check=final,
+        completed=stop_reason == "done_check_passed",
+        done_check_seconds=sum(
             event.seconds
             for event in progress.events
-            if event.kind == "inspect" and event.seconds is not None
+            if event.kind == "done_check" and event.seconds is not None
         ),
         events=progress.events,
     )
@@ -349,12 +358,12 @@ def _initial(
         accepted_turns=capture.accepted_turns if capture else None,
         agent_seconds=capture.agent_seconds if capture else None,
         setup_seconds=capture.setup_seconds if capture else None,
-        workflow=workflow_outcome(
+        feedback=feedback_outcome(
             captured.frozen.case if captured else None,
-            capture.workflow if capture else None,
+            capture.feedback if capture else None,
             capture.stop_reason if capture else "",
             journal,
-            enabled=_workflow_enabled(execution),
+            enabled=_done_checks_enabled(execution),
         ),
         roles=role_metrics(inputs, state, ()),
     )
@@ -553,9 +562,9 @@ def _verifier_result(item: GradedCriterion, result: CriterionResult) -> Criterio
     )
 
 
-def _last_inspection(inspections: tuple[FactInspection, ...]) -> FactInspection | None:
+def _last_done_check(done_checks: tuple[DoneCheck, ...]) -> DoneCheck | None:
     return next(
-        (item for item in reversed(inspections) if item.status == "completed"),
+        (item for item in reversed(done_checks) if item.status == "completed"),
         None,
     )
 
@@ -571,25 +580,25 @@ def _judged_by_id(case: LoadedCase) -> dict[str, object]:
     }
 
 
-def _comparable_inspection(
-    inspection: FactInspection | None, original: LoadedCase | None, graded: LoadedCase | None
-) -> FactInspection | None:
-    if inspection is None or original is None or graded is None:
-        return inspection
+def _comparable_done_check(
+    done_check: DoneCheck | None, original: LoadedCase | None, graded: LoadedCase | None
+) -> DoneCheck | None:
+    if done_check is None or original is None or graded is None:
+        return done_check
     before = _judged_by_id(original)
     after = _judged_by_id(graded)
     kept = tuple(
         item
-        for item in inspection.judgments
+        for item in done_check.judgments
         if item.criterion_id in before and before[item.criterion_id] == after.get(item.criterion_id)
     )
-    return inspection.model_copy(update={"judgments": kept})
+    return done_check.model_copy(update={"judgments": kept})
 
 
 def _disagreements(
     criteria: tuple[GradedCriterion, ...],
     judged: Mapping[str, FactJudgment],
-    inspected: Mapping[str, str],
+    checked: Mapping[str, str],
 ) -> tuple[GradedCriterion, ...]:
     settled = {"met", "unmet"}
     return tuple(
@@ -597,17 +606,17 @@ def _disagreements(
         for item in criteria
         if item.criterion.id in judged
         and judged[item.criterion.id].verdict in settled
-        and inspected.get(item.criterion.id) in settled
-        and inspected[item.criterion.id] != judged[item.criterion.id].verdict
+        and checked.get(item.criterion.id) in settled
+        and checked[item.criterion.id] != judged[item.criterion.id].verdict
     )
 
 
 def _disputed(
-    item: GradedCriterion, judgment: FactJudgment, inspected: str, *, rejudged: bool
+    item: GradedCriterion, judgment: FactJudgment, checked: str, *, rejudged: bool
 ) -> CriterionResult:
     skipped = "" if rejudged else "re-judge skipped, judge call budget spent; "
     evidence = (
-        f"{skipped}final judge {judgment.verdict}, last inspection {inspected}: {judgment.evidence}"
+        f"{skipped}final judge {judgment.verdict}, last done check {checked}: {judgment.evidence}"
     )
     return _fact_result(item, judgment).model_copy(
         update={
@@ -622,7 +631,7 @@ def _judge_facts(
     runtime: JudgeRuntime,
     inputs: GradingInputs,
     criteria: tuple[GradedCriterion, ...],
-    inspection: FactInspection | None,
+    done_check: DoneCheck | None,
 ) -> tuple[FactGrade, tuple[RoleCall, ...]]:
     recipe = inputs.scoring.judge if inputs.scoring else None
     calls: list[RoleCall] = []
@@ -639,21 +648,21 @@ def _judge_facts(
     if missing:
         more, extra = ask(missing)
         judged, other_problems = judged | more, (*other_problems, *extra)
-    inspected = (
-        {item.criterion_id: item.verdict for item in inspection.judgments}
-        if inspection is not None
+    checked = (
+        {item.criterion_id: item.verdict for item in done_check.judgments}
+        if done_check is not None
         and inputs.capture is not None
-        and inspection.snapshot_digest == snapshot_digest(inputs.capture.workspace)
+        and done_check.snapshot_digest == snapshot_digest(inputs.capture.workspace)
         else {}
     )
-    contested = _disagreements(criteria, judged, inspected)
+    contested = _disagreements(criteria, judged, checked)
     contested_ids = {item.criterion.id for item in contested}
     rejudged = recipe is not None and len(calls) < recipe.budget.max_calls
     again, extra = ask(contested) if contested else ({}, ())
     agreed = {
         identifier: again[identifier]
         for identifier in contested_ids
-        if identifier in again and again[identifier].verdict == inspected[identifier]
+        if identifier in again and again[identifier].verdict == checked[identifier]
     }
     results = tuple(
         _fact_result(item, agreed.get(item.criterion.id, judged[item.criterion.id]))
@@ -661,7 +670,7 @@ def _judge_facts(
         else _disputed(
             item,
             again.get(item.criterion.id, judged[item.criterion.id]),
-            inspected[item.criterion.id],
+            checked[item.criterion.id],
             rejudged=rejudged,
         )
         for item in criteria
@@ -679,7 +688,7 @@ def _judge_facts(
 def _fact_phase(
     runtime: JudgeRuntime,
     inputs: GradingInputs,
-    inspection: FactInspection | None,
+    done_check: DoneCheck | None,
 ) -> tuple[FactGrade, tuple[RoleCall, ...]]:
     execution, state = runtime.execution, runtime.state
     saved = execution.events_for(state.attempt_id, FACT_GRADE_EVENT)
@@ -701,7 +710,7 @@ def _fact_phase(
             FACT_JUDGE_INTENT_EVENT,
             {"criteria": [item.criterion.id for item in criteria]},
         )
-        grade, calls = _judge_facts(runtime, inputs, criteria, inspection)
+        grade, calls = _judge_facts(runtime, inputs, criteria, done_check)
     execution.evidence(state, FACT_GRADE_EVENT, grade)
     return grade, calls
 
@@ -714,7 +723,7 @@ def _grade(  # noqa: PLR0913
     cancelled: Event,
     hidden_case_id: str | None,
     *,
-    inspection: FactInspection | None,
+    done_check: DoneCheck | None,
 ) -> tuple[FactGrade, tuple[MetricsResult, ...], tuple[RoleCall, ...]]:
     if inputs.case is None or inputs.capture is None:
         return FactGrade(), (), ()
@@ -768,7 +777,7 @@ def _grade(  # noqa: PLR0913
         _save_criterion(execution, state, result)
     metrics = _measure(execution, state, inputs.case, context)
     runtime = JudgeRuntime(execution, state, root, cancelled)
-    judged, fact_calls = _fact_phase(runtime, inputs, inspection)
+    judged, fact_calls = _fact_phase(runtime, inputs, done_check)
     by_id = {
         result.criterion_id: result
         for result in (
@@ -941,8 +950,8 @@ def _grade_one(
             store,
             cancelled,
             graded.case_id if graded else None,
-            inspection=_comparable_inspection(
-                _last_inspection(journal.inspections), inputs.case, case
+            done_check=_comparable_done_check(
+                _last_done_check(journal.done_checks), inputs.case, case
             ),
         )
     elif case:
@@ -982,14 +991,18 @@ def _grade_one(
             initial = initial.model_copy(
                 update={"cheat_check": cheat_check, "not_counted_reasons": exclusions(cheat_check)}
             )
-    workflow = _workflow_enabled(execution)
-    account = _fact_account(case, inputs.capture, journal, grade.criteria, workflow=workflow)
+    with_done_checks = _done_checks_enabled(execution)
+    account = _fact_account(
+        case, inputs.capture, journal, grade.criteria, with_done_checks=with_done_checks
+    )
     outcome, reason = (
         attempt_outcome(
             case.frozen.case,
             {item.criterion_id: item for item in grade.criteria},
             attempt_reached(
-                _attempt_facts(case, inputs.capture, journal, grade.criteria, workflow=workflow)
+                _attempt_facts(
+                    case, inputs.capture, journal, grade.criteria, with_done_checks=with_done_checks
+                )
             ),
             initial.stop_reason,
         )

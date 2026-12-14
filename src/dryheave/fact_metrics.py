@@ -10,7 +10,8 @@ from annotated_types import Le
 
 from dryheave.case_file import CaseFile
 from dryheave.cases import GradedCriterion, must_criteria, phase_criteria, phase_names
-from dryheave.judges import FactInspection, FactVerdict, NudgeEvent
+from dryheave.feedback_loop import blocking_phase
+from dryheave.judges import DoneCheck, FactVerdict, NudgeEvent
 from dryheave.models import Name
 from dryheave.report_models import Distribution, FactGroup, FactRow
 from dryheave.result_models import (
@@ -21,16 +22,17 @@ from dryheave.result_models import (
     FactProgress,
     Grading,
     OutcomeReason,
-    PhaseCorrections,
+    PhaseNudgeRounds,
 )
 from dryheave.runner_models import RunBudget
-from dryheave.workflow import blocking_phase
 
 UNAIDED_CREDIT: Mapping[FactCredit, float] = MappingProxyType(
     {"unprompted": 1.0, "mentioned": 0.75, "nudged": 0.25, "missed": 0.0}
 )
-BUDGET_STOPS = frozenset({"turn_budget", "simulated_user_budget", "role_budget"})
-AGENT_STOPS = BUDGET_STOPS | {"timeout", "simulated_user_stop", "workflow_complete"}
+BUDGET_STOPS = frozenset(
+    {"turn_budget", "simulated_user_budget", "role_budget", "done_check_budget"}
+)
+AGENT_STOPS = BUDGET_STOPS | {"timeout", "simulated_user_stop", "done_check_passed"}
 BUDGET_FACTOR = 1.5
 BUDGET_MARGIN = 5
 
@@ -45,17 +47,17 @@ class Exchange:
 class AttemptFacts:
     case: CaseFile
     results: Mapping[str, CriterionResult]
-    inspections: Sequence[FactInspection]
+    done_checks: Sequence[DoneCheck]
     nudges: Sequence[NudgeEvent]
     exchanges: Sequence[Exchange]
-    workflow: bool
+    with_done_checks: bool
 
 
 def reached_phases(
-    case: CaseFile, verdict_sets: Iterable[Mapping[str, FactVerdict]], *, workflow: bool
+    case: CaseFile, verdict_sets: Iterable[Mapping[str, FactVerdict]], *, with_done_checks: bool
 ) -> tuple[Name, ...]:
     phases = phase_names(case)
-    if not workflow:
+    if not with_done_checks:
         return phases
     last = len(phases) - 1
     reached = max(
@@ -68,13 +70,11 @@ def reached_phases(
     return phases[: reached + 1]
 
 
-def inspection_verdicts(
-    inspections: Iterable[FactInspection],
-) -> tuple[dict[str, FactVerdict], ...]:
+def done_check_verdicts(checks: Iterable[DoneCheck]) -> tuple[dict[str, FactVerdict], ...]:
     return tuple(
-        {item.criterion_id: item.verdict for item in inspection.judgments}
-        for inspection in inspections
-        if inspection.status == "completed"
+        {item.criterion_id: item.verdict for item in check.judgments}
+        for check in checks
+        if check.status == "completed"
     )
 
 
@@ -139,8 +139,8 @@ def unaided_score(credits: Mapping[Name, FactCredit]) -> float | None:
     return statistics.fmean(scored) if scored else None
 
 
-def regressions(inspections: Sequence[FactInspection]) -> dict[str, int]:
-    completed = [item for item in inspections if item.status == "completed"]
+def regressions(checks: Sequence[DoneCheck]) -> dict[str, int]:
+    completed = [item for item in checks if item.status == "completed"]
     counts: Counter[str] = Counter()
     for before, after in pairwise(completed):
         if before.snapshot_digest == after.snapshot_digest:
@@ -154,16 +154,18 @@ def regressions(inspections: Sequence[FactInspection]) -> dict[str, int]:
     return dict(counts)
 
 
-def right_first_time(inspections: Iterable[FactInspection]) -> dict[str, FactVerdict]:
-    return next(iter(inspection_verdicts(inspections)), {})
+def right_first_time(checks: Iterable[DoneCheck]) -> dict[str, FactVerdict]:
+    return next(iter(done_check_verdicts(checks)), {})
 
 
-def corrections(case: CaseFile, nudges: Sequence[NudgeEvent]) -> tuple[PhaseCorrections, ...]:
+def nudge_rounds_by_phase(
+    case: CaseFile, nudges: Sequence[NudgeEvent]
+) -> tuple[PhaseNudgeRounds, ...]:
     return tuple(
-        PhaseCorrections(
+        PhaseNudgeRounds(
             phase=phase,
             rounds=sum(event.phase == phase for event in nudges),
-            raised=tuple(
+            criterion_ids=tuple(
                 dict.fromkeys(
                     identifier
                     for event in nudges
@@ -185,7 +187,9 @@ def nudge_counts(nudges: Iterable[NudgeEvent]) -> Counter[str]:
 
 def attempt_reached(attempt: AttemptFacts) -> tuple[Name, ...]:
     return reached_phases(
-        attempt.case, inspection_verdicts(attempt.inspections), workflow=attempt.workflow
+        attempt.case,
+        done_check_verdicts(attempt.done_checks),
+        with_done_checks=attempt.with_done_checks,
     )
 
 
@@ -196,8 +200,8 @@ def fact_account(attempt: AttemptFacts) -> FactAccount:
     nudged = nudge_counts(attempt.nudges)
     mentioned = mentioned_criteria(case, attempt.exchanges)
     credits = criterion_credits(criteria, attempt.results, nudged, mentioned, reached)
-    first = right_first_time(attempt.inspections)
-    regressed = regressions(attempt.inspections)
+    first = right_first_time(attempt.done_checks)
+    regressed = regressions(attempt.done_checks)
     scored = {item.criterion.id for item in scored_criteria(case)}
     return FactAccount(
         unaided_score=unaided_score(
@@ -206,17 +210,17 @@ def fact_account(attempt: AttemptFacts) -> FactAccount:
         if _all_settled(attempt.results, credits, scored)
         else None,
         user_replies=sum(not exchange.nudged for exchange in attempt.exchanges),
-        fix_rounds=len(attempt.nudges),
+        nudge_rounds=len(attempt.nudges),
         reached_phases=reached,
         unreached_phases=tuple(phase for phase in phase_names(case) if phase not in reached),
-        corrections=corrections(case, attempt.nudges),
+        nudge_rounds_by_phase=nudge_rounds_by_phase(case, attempt.nudges),
         facts=tuple(
             FactProgress(
                 criterion_id=item.criterion.id,
                 must=item.criterion.must,
                 phase=item.phase or "",
                 credit=credits[item.criterion.id],
-                raised=nudged[item.criterion.id],
+                nudges=nudged[item.criterion.id],
                 mentioned=item.criterion.id in mentioned,
                 right_first_time=first.get(item.criterion.id),
                 regressions=regressed.get(item.criterion.id, 0),
@@ -271,15 +275,15 @@ def derived_figure(used: int) -> int:
     return math.ceil(used * BUDGET_FACTOR) + BUDGET_MARGIN
 
 
-def derived_budget(*, turns: int, user_replies: int, inspections: int) -> RunBudget:
+def derived_budget(*, turns: int, user_replies: int, done_checks: int) -> RunBudget:
     limits = RunBudget.model_fields
     return RunBudget(
         max_turns=min(derived_figure(turns), _maximum(limits["max_turns"].metadata)),
         max_user_replies=min(
             derived_figure(user_replies), _maximum(limits["max_user_replies"].metadata)
         ),
-        max_inspections=min(
-            derived_figure(inspections), _maximum(limits["max_inspections"].metadata)
+        max_done_checks=min(
+            derived_figure(done_checks), _maximum(limits["max_done_checks"].metadata)
         ),
     )
 
@@ -319,9 +323,9 @@ def _fact_row(case_id: str, criterion_id: str, results: Sequence[Grading]) -> Fa
         if item.criterion_id == criterion_id
     )
     credits = Counter(item.credit for item in progress)
-    raised = sum(item.raised > 0 for item in progress)
-    inspected = [item.right_first_time for item in progress if item.right_first_time is not None]
-    first_met = sum(verdict == "met" for verdict in inspected)
+    nudged = sum(item.nudges > 0 for item in progress)
+    checked = [item.right_first_time for item in progress if item.right_first_time is not None]
+    first_met = sum(verdict == "met" for verdict in checked)
     return FactRow(
         case_id=case_id,
         criterion_id=criterion_id,
@@ -337,11 +341,11 @@ def _fact_row(case_id: str, criterion_id: str, results: Sequence[Grading]) -> Fa
         nudged=credits["nudged"],
         missed=credits["missed"],
         unreached=credits["unreached"],
-        raised=raised,
-        raised_rate=_rate(raised, len(progress)),
+        nudged_attempts=nudged,
+        nudged_rate=_rate(nudged, len(progress)),
         right_first_time_met=first_met,
-        first_inspected=len(inspected),
-        right_first_time_met_rate=_rate(first_met, len(inspected)),
+        first_checked=len(checked),
+        right_first_time_met_rate=_rate(first_met, len(checked)),
         regressions=sum(item.regressions for item in progress),
     )
 
@@ -371,8 +375,8 @@ def fact_group(results: Sequence[Grading], counted: Sequence[Grading]) -> FactGr
                 if item.fact_account and item.fact_account.unaided_score is not None
             ]
         ),
-        corrections=_distribution(
-            [float(item.fact_account.fix_rounds) for item in accounted if item.fact_account]
+        nudge_rounds=_distribution(
+            [float(item.fact_account.nudge_rounds) for item in accounted if item.fact_account]
         ),
         unreached_attempts=sum(
             bool(item.fact_account.unreached_phases) for item in accounted if item.fact_account

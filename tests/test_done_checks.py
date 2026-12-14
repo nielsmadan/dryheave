@@ -9,8 +9,8 @@ import pytest
 from conftest import add_criteria, replace_criteria
 from dryheave.case_file import Criterion
 from dryheave.cases import load_case, phase_criteria
+from dryheave.done_checks import DoneCheckRequest, run_done_check
 from dryheave.errors import InputError
-from dryheave.inspection import InspectionRequest, inspect_workspace
 from dryheave.judges import TranscriptEntry
 from dryheave.models import CommandSpec
 from dryheave.repositories import materialize_repository
@@ -109,7 +109,7 @@ class Fixture:
         self.deadlines.append(deadline)
         index = len(self.deadlines) - 1
         return CallContext(
-            call_id=f"inspect-{index}",
+            call_id=f"check-{index}",
             index=index,
             deadline=deadline,
             cancelled=threading.Event(),
@@ -126,7 +126,7 @@ class Fixture:
             "case_id": self.case_id,
             "case": self.case,
             "criteria": tuple(criteria[name] for name in names),
-            "inspection_id": "i-check",
+            "done_check_id": "i-check",
             "turn": 2,
             "workspace": self.workspace,
             "transcript": (TranscriptEntry(role="user", text="Fix the greeting."),),
@@ -138,7 +138,7 @@ class Fixture:
             "cancelled": threading.Event(),
             "on_identities": self.identities.extend,
         }
-        return InspectionRequest(**(values | changes))
+        return DoneCheckRequest(**(values | changes))
 
 
 @pytest.fixture
@@ -147,21 +147,21 @@ def fixture(store, graded_benchmark, tmp_path):
 
 
 def verdicts(result):
-    return [(item.criterion_id, item.verdict) for item in result.inspection.judgments]
+    return [(item.criterion_id, item.verdict) for item in result.check.judgments]
 
 
 def state(result):
-    return result.inspection.status, result.inspection.error
+    return result.check.status, result.check.error
 
 
 @pytest.mark.integration
 def test_judge_pass_sends_only_the_requested_criteria_and_cleans_its_private_directory(fixture):
     fixture.write(FIXED)
     fixture.respond({"judgments": [judgment("observable")]})
-    result = inspect_workspace(fixture.request("observable"))
+    result = run_done_check(fixture.request("observable"))
     assert state(result) == ("completed", None)
     assert verdicts(result) == [("observable", "met")]
-    assert (result.inspection.inspection_id, result.inspection.turn) == ("i-check", 2)
+    assert (result.check.done_check_id, result.check.turn) == ("i-check", 2)
     assert [(call.role, call.status) for call in result.calls] == [("judge", "completed")]
     (sent,) = fixture.requests()
     assert sent["criteria"] == [
@@ -175,9 +175,9 @@ def test_judge_pass_sends_only_the_requested_criteria_and_cleans_its_private_dir
     assert sent["transcript"] == [{"role": "user", "text": "Fix the greeting."}]
     assert list(fixture.scratch.iterdir()) == []
     (kept,) = fixture.retained.iterdir()
-    assert kept.name.startswith("inspection-")
-    assert [path.name for path in (kept / "judge").iterdir()] == ["inspect-0"]
-    assert result.inspection.snapshot_digest and result.inspection.input_digest
+    assert kept.name.startswith("done-check-")
+    assert [path.name for path in (kept / "judge").iterdir()] == ["check-0"]
+    assert result.check.snapshot_digest and result.check.input_digest
     assert result.seconds > 0
 
 
@@ -191,19 +191,19 @@ def test_unmet_judgment_keeps_its_observation(fixture):
             ]
         }
     )
-    result = inspect_workspace(fixture.request("observable", "tone"))
+    result = run_done_check(fixture.request("observable", "tone"))
     assert verdicts(result) == [("observable", "unmet"), ("tone", "met")]
-    assert result.inspection.judgments[0].observation == "The greeting still prints Hello Niels."
+    assert result.check.judgments[0].observation == "The greeting still prints Hello Niels."
 
 
 @pytest.mark.integration
 def test_malformed_judge_response_is_retried_once(fixture):
     fixture.respond("not json", {"judgments": [judgment("observable")]})
-    result = inspect_workspace(fixture.request("observable"))
+    result = run_done_check(fixture.request("observable"))
     assert verdicts(result) == [("observable", "met")]
     assert [(call.call_id, call.status) for call in result.calls] == [
-        ("inspect-0", "failed"),
-        ("inspect-1", "completed"),
+        ("check-0", "failed"),
+        ("check-1", "completed"),
     ]
 
 
@@ -217,7 +217,7 @@ def test_malformed_judge_response_is_retried_once(fixture):
 )
 def test_unclear_or_unevidenced_judgment_is_judged_once_more_alone(fixture, judgments):
     fixture.respond({"judgments": [*judgments, judgment("tone")]}, {"judgments": judgments})
-    result = inspect_workspace(fixture.request("observable", "tone"))
+    result = run_done_check(fixture.request("observable", "tone"))
     assert state(result) == ("completed", None)
     assert verdicts(result) == [("observable", "unclear"), ("tone", "met")]
     assert [[item["criterion_id"] for item in sent["criteria"]] for sent in fixture.requests()] == [
@@ -233,15 +233,15 @@ def test_a_second_look_settles_an_unclear_fact(fixture):
         {"judgments": [judgment("observable", "unclear")]},
         {"judgments": [judgment("observable", "fail", "Hello and the name run together.")]},
     )
-    result = inspect_workspace(fixture.request("observable"))
+    result = run_done_check(fixture.request("observable"))
     assert verdicts(result) == [("observable", "unmet")]
-    assert result.inspection.judgments[0].observation == "Hello and the name run together."
+    assert result.check.judgments[0].observation == "Hello and the name run together."
 
 
 @pytest.mark.integration
 def test_a_failed_second_look_leaves_the_fact_unclear(fixture):
     fixture.respond({"judgments": [judgment("observable", "unclear")]}, "not json")
-    result = inspect_workspace(fixture.request("observable"))
+    result = run_done_check(fixture.request("observable"))
     assert state(result) == ("completed", None)
     assert verdicts(result) == [("observable", "unclear")]
     assert [call.status for call in result.calls] == ["completed", "failed"]
@@ -250,28 +250,26 @@ def test_a_failed_second_look_leaves_the_fact_unclear(fixture):
 @pytest.mark.integration
 def test_missing_judgment_is_unavailable_after_one_retry(fixture):
     fixture.respond({"judgments": [judgment("observable")]})
-    result = inspect_workspace(fixture.request("observable", "tone"))
+    result = run_done_check(fixture.request("observable", "tone"))
     assert state(result) == ("unavailable", "judge_unavailable")
-    assert result.inspection.judgments == ()
+    assert result.check.judgments == ()
     assert [call.status for call in result.calls] == ["completed", "completed"]
     assert len(fixture.requests()) == 2
 
 
 @pytest.mark.integration
-def test_judged_fact_without_an_inspector_is_unavailable(fixture):
-    result = inspect_workspace(fixture.request("observable", recipe=None))
-    assert (*state(result), result.calls) == ("unavailable", "no_inspector", ())
+def test_judged_fact_without_an_done_check_judge_is_unavailable(fixture):
+    result = run_done_check(fixture.request("observable", recipe=None))
+    assert (*state(result), result.calls) == ("unavailable", "no_done_check_judge", ())
 
 
 @pytest.mark.integration
 def test_deterministic_pass_runs_the_hidden_verifier_without_judge_calls(fixture):
     fixture.write(FIXED)
-    result = inspect_workspace(fixture.request("punctuation"))
+    result = run_done_check(fixture.request("punctuation"))
     assert (*state(result), result.calls) == ("completed", None, ())
     assert verdicts(result) == [("punctuation", "met")]
-    assert (
-        result.inspection.judgments[0].evidence == "verifier graders/hidden.py: exited, exit code 0"
-    )
+    assert result.check.judgments[0].evidence == "verifier graders/hidden.py: exited, exit code 0"
     assert fixture.requests() == []
     (kept,) = fixture.retained.iterdir()
     execution = json.loads((kept / "criteria/punctuation/result.json").read_text())
@@ -298,9 +296,9 @@ def test_deterministic_pass_runs_the_hidden_verifier_without_judge_calls(fixture
 )
 def test_agent_failures_and_crashes_are_unmet(fixture, source, category, evidence):
     fixture.write(source)
-    result = inspect_workspace(fixture.request("punctuation"))
+    result = run_done_check(fixture.request("punctuation"))
     assert state(result) == ("completed", None)
-    (judged,) = result.inspection.judgments
+    (judged,) = result.check.judgments
     assert (judged.criterion_id, judged.verdict) == ("punctuation", "unmet")
     assert judged.observation == f"Use a comma after Hello. ({category})"
     assert judged.evidence == f"verifier graders/hidden.py: {evidence}"
@@ -315,9 +313,9 @@ def test_agent_owned_verifier_executable_is_unclear_and_never_runs(fixture, tmp_
     )
     wrapper.chmod(0o700)
     case = with_verifier(fixture.case, run=(str(wrapper), "{script}"))
-    result = inspect_workspace(fixture.request("punctuation", case=case))
+    result = run_done_check(fixture.request("punctuation", case=case))
     assert state(result) == ("completed", None)
-    (judged,) = result.inspection.judgments
+    (judged,) = result.check.judgments
     assert (judged.verdict, judged.observation, judged.evidence) == (
         "unclear",
         "Use a comma after Hello. (verifier gave no result)",
@@ -332,61 +330,61 @@ def test_mixed_facts_report_verifier_and_judge_verdicts_in_fact_order(fixture):
     fixture.respond(
         {"judgments": [judgment("observable", "fail", "Hello and the name run together.")]}
     )
-    result = inspect_workspace(fixture.request("observable", "punctuation"))
+    result = run_done_check(fixture.request("observable", "punctuation"))
     assert verdicts(result) == [("observable", "unmet"), ("punctuation", "unmet")]
     assert len(result.calls) == 1
 
 
 @pytest.mark.integration
-def test_an_inspection_is_reused_only_on_an_identical_input_digest(fixture):
+def test_a_done_check_is_reused_only_on_an_identical_input_digest(fixture):
     from dryheave.judges import TranscriptEntry
 
     fixture.respond(
         {"judgments": [judgment("observable", "fail", "Hello and the name run together.")]}
     )
-    first = inspect_workspace(fixture.request("observable"))
-    reused = inspect_workspace(
-        fixture.request("observable", previous=(first.inspection,), inspection_id="i-again")
+    first = run_done_check(fixture.request("observable"))
+    reused = run_done_check(
+        fixture.request("observable", previous=(first.check,), done_check_id="i-again")
     )
     assert reused.calls == ()
-    assert reused.inspection == first.inspection.model_copy(update={"inspection_id": "i-again"})
+    assert reused.check == first.check.model_copy(update={"done_check_id": "i-again"})
     assert len(fixture.requests()) == 1
 
     moved_on = (*fixture.request().transcript, TranscriptEntry(role="user", text="Try again."))
-    talked = inspect_workspace(
-        fixture.request("observable", previous=(first.inspection,), transcript=moved_on)
+    talked = run_done_check(
+        fixture.request("observable", previous=(first.check,), transcript=moved_on)
     )
     assert len(talked.calls) == 1
-    assert talked.inspection.snapshot_digest == first.inspection.snapshot_digest
-    assert talked.inspection.input_digest != first.inspection.input_digest
+    assert talked.check.snapshot_digest == first.check.snapshot_digest
+    assert talked.check.input_digest != first.check.input_digest
 
     fixture.write(FIXED)
     fixture.respond({"judgments": [judgment("observable")]})
-    changed = inspect_workspace(fixture.request("observable", previous=(first.inspection,)))
+    changed = run_done_check(fixture.request("observable", previous=(first.check,)))
     assert verdicts(changed) == [("observable", "met")]
-    assert changed.inspection.snapshot_digest != first.inspection.snapshot_digest
+    assert changed.check.snapshot_digest != first.check.snapshot_digest
     assert len(changed.calls) == 1
 
 
 @pytest.mark.integration
 def test_incomplete_snapshot_is_retried_once_then_unavailable(fixture, monkeypatch):
-    from dryheave import inspection
+    from dryheave import done_checks
 
     captures = []
-    real = inspection.save_files
+    real = done_checks.save_files
 
     def counted(*args):
         captures.append(args)
         return real(*args)
 
-    monkeypatch.setattr(inspection, "save_files", counted)
-    real_policy = inspection.saved_files_limits
+    monkeypatch.setattr(done_checks, "save_files", counted)
+    real_policy = done_checks.saved_files_limits
     monkeypatch.setattr(
-        inspection,
+        done_checks,
         "saved_files_limits",
         lambda case: real_policy(case).model_copy(update={"max_files": 1}),
     )
-    result = inspect_workspace(fixture.request("observable"))
+    result = run_done_check(fixture.request("observable"))
     assert (*state(result), result.calls) == ("unavailable", "snapshot_unavailable", ())
     assert len(captures) == 2
     assert fixture.requests() == []
@@ -396,31 +394,31 @@ def test_incomplete_snapshot_is_retried_once_then_unavailable(fixture, monkeypat
 @pytest.mark.integration
 def test_scratch_inside_the_attempt_tree_is_refused(fixture):
     with pytest.raises(InputError, match="outside the attempt tree"):
-        inspect_workspace(
-            fixture.request("observable", scratch=fixture.workspace.parent / "inspection")
+        run_done_check(
+            fixture.request("observable", scratch=fixture.workspace.parent / "done-check")
         )
-    assert not (fixture.workspace.parent / "inspection").exists()
+    assert not (fixture.workspace.parent / "done-check").exists()
 
 
 @pytest.mark.integration
 def test_judge_deadline_is_capped_by_the_agent_deadline(fixture):
     fixture.respond({"judgments": [judgment("observable")]})
     deadline = time.monotonic() + 5
-    assert state(inspect_workspace(fixture.request("observable", deadline=deadline))) == (
+    assert state(run_done_check(fixture.request("observable", deadline=deadline))) == (
         "completed",
         None,
     )
     assert fixture.deadlines == [deadline]
 
     later = time.monotonic() + 3600
-    inspect_workspace(fixture.request("observable", deadline=later))
+    run_done_check(fixture.request("observable", deadline=later))
     assert fixture.deadlines[1] < later - 3000
 
 
 @pytest.mark.integration
 def test_exhausted_deadline_is_unavailable_without_snapshot_or_calls(fixture):
-    result = inspect_workspace(fixture.request("observable", deadline=time.monotonic()))
-    assert (*state(result), result.inspection.snapshot_digest, result.calls) == (
+    result = run_done_check(fixture.request("observable", deadline=time.monotonic()))
+    assert (*state(result), result.check.snapshot_digest, result.calls) == (
         "unavailable",
         "deadline_exhausted",
         None,
@@ -432,21 +430,21 @@ def test_exhausted_deadline_is_unavailable_without_snapshot_or_calls(fixture):
 def test_verifier_running_past_the_agent_deadline_is_unavailable(fixture):
     fixture.write("import time\ntime.sleep(30)\n" + FIXED)
     started = time.monotonic()
-    result = inspect_workspace(fixture.request("punctuation", deadline=started + 3))
+    result = run_done_check(fixture.request("punctuation", deadline=started + 3))
     assert state(result) == ("unavailable", "deadline_exhausted")
     assert time.monotonic() - started < 15
     assert list(fixture.scratch.iterdir()) == []
 
 
 @pytest.mark.integration
-def test_verifier_timeout_before_the_inspection_deadline_is_unmet(fixture):
+def test_verifier_timeout_before_the_done_check_deadline_is_unmet(fixture):
     fixture.write("import time\ntime.sleep(5)\n" + FIXED)
     case = with_verifier(fixture.case, timeout_seconds=1)
-    result = inspect_workspace(
+    result = run_done_check(
         fixture.request("punctuation", case=case, deadline=time.monotonic() + 60)
     )
     assert state(result) == ("completed", None)
-    (judged,) = result.inspection.judgments
+    (judged,) = result.check.judgments
     assert (judged.verdict, judged.observation) == ("unmet", "Use a comma after Hello. (timed out)")
 
 
@@ -467,8 +465,8 @@ def test_a_verifier_timeout_drained_past_the_deadline_is_still_its_own_timeout(
     fixture.write("import time\ntime.sleep(5)\n" + FIXED)
     case = with_verifier(fixture.case, timeout_seconds=1)
     deadline = time.monotonic() + 2
-    result = inspect_workspace(fixture.request("punctuation", case=case, deadline=deadline))
-    (judged,) = result.inspection.judgments
+    result = run_done_check(fixture.request("punctuation", case=case, deadline=deadline))
+    (judged,) = result.check.judgments
     assert (judged.verdict, judged.observation) == ("unmet", "Use a comma after Hello. (timed out)")
 
 
@@ -483,9 +481,9 @@ def test_verifier_killed_at_its_output_bound_is_unmet(fixture, monkeypatch):
         lambda verifier: real_command(verifier).model_copy(update={"max_output_bytes": 1024}),
     )
     fixture.write("print('x' * 100000)\n" + FIXED)
-    result = inspect_workspace(fixture.request("punctuation"))
+    result = run_done_check(fixture.request("punctuation"))
     assert state(result) == ("completed", None)
-    (judged,) = result.inspection.judgments
+    (judged,) = result.check.judgments
     assert (judged.verdict, judged.observation) == (
         "unmet",
         "Use a comma after Hello. (output limit)",
@@ -494,9 +492,9 @@ def test_verifier_killed_at_its_output_bound_is_unmet(fixture, monkeypatch):
 
 @pytest.mark.integration
 def test_unconfirmed_verifier_cleanup_leaves_the_private_directory_in_place(fixture, monkeypatch):
-    from dryheave import inspection
+    from dryheave import done_checks
 
-    real = inspection.check_snapshot
+    real = done_checks.check_snapshot
 
     def forced(*args):
         execution, evidence = real(*args)
@@ -505,31 +503,31 @@ def test_unconfirmed_verifier_cleanup_leaves_the_private_directory_in_place(fixt
             evidence,
         )
 
-    monkeypatch.setattr(inspection, "check_snapshot", forced)
+    monkeypatch.setattr(done_checks, "check_snapshot", forced)
     fixture.write(FIXED)
-    result = inspect_workspace(fixture.request("punctuation"))
+    result = run_done_check(fixture.request("punctuation"))
     assert state(result) == ("unavailable", "verifier_cleanup_failed")
     (kept,) = fixture.scratch.iterdir()
-    assert kept.name.startswith("inspection-")
+    assert kept.name.startswith("done-check-")
 
 
 @pytest.mark.integration
 def test_unconfirmed_judge_cleanup_leaves_the_private_directory_in_place(fixture, monkeypatch):
-    from dryheave import inspection
+    from dryheave import done_checks
 
-    real = inspection.invoke_fact_judge
+    real = done_checks.invoke_fact_judge
 
     def forced(*args):
         call, judgments = real(*args)
         cleanup = call.cleanup.model_copy(update={"known_writers_stopped": False})
         return call.model_copy(update={"cleanup": cleanup}), judgments
 
-    monkeypatch.setattr(inspection, "invoke_fact_judge", forced)
+    monkeypatch.setattr(done_checks, "invoke_fact_judge", forced)
     fixture.respond({"judgments": [judgment("observable")]})
-    result = inspect_workspace(fixture.request("observable"))
+    result = run_done_check(fixture.request("observable"))
     assert state(result) == ("unavailable", "judge_cleanup_failed")
     (kept,) = fixture.scratch.iterdir()
-    assert kept.name.startswith("inspection-")
+    assert kept.name.startswith("done-check-")
 
 
 @pytest.mark.integration
@@ -550,16 +548,16 @@ def test_cancellation_with_unconfirmed_writers_keeps_the_private_directory(fixtu
     monkeypatch.setattr(verifiers, "execute_check", forced_execute_check)
     fixture.write(FIXED)
     with pytest.raises(KeyboardInterrupt):
-        inspect_workspace(fixture.request("punctuation"))
+        run_done_check(fixture.request("punctuation"))
     (kept,) = fixture.scratch.iterdir()
-    assert kept.name.startswith("inspection-")
+    assert kept.name.startswith("done-check-")
 
 
 @pytest.mark.integration
-def test_cancellation_during_an_inspection_is_unavailable(fixture):
+def test_cancellation_during_a_done_check_is_unavailable(fixture):
     cancelled = threading.Event()
     cancelled.set()
-    result = inspect_workspace(fixture.request("observable", cancelled=cancelled))
+    result = run_done_check(fixture.request("observable", cancelled=cancelled))
     assert (*state(result), result.calls) == ("unavailable", "cancelled", ())
     assert list(fixture.scratch.iterdir()) == []
 
@@ -567,25 +565,25 @@ def test_cancellation_during_an_inspection_is_unavailable(fixture):
 @pytest.mark.integration
 def test_retained_inside_the_attempt_tree_is_refused(fixture):
     with pytest.raises(InputError, match="outside the attempt tree"):
-        inspect_workspace(
-            fixture.request("observable", retained=fixture.workspace.parent / "inspection")
+        run_done_check(
+            fixture.request("observable", retained=fixture.workspace.parent / "done-check")
         )
-    assert not (fixture.workspace.parent / "inspection").exists()
+    assert not (fixture.workspace.parent / "done-check").exists()
 
 
 @pytest.mark.integration
 def test_unavailable_previous_result_is_not_reused(fixture):
-    from dryheave.inspection import unavailable
+    from dryheave.done_checks import unavailable
 
-    stale = unavailable(fixture.request("observable"), "no_inspector", None)
+    stale = unavailable(fixture.request("observable"), "no_done_check_judge", None)
     fixture.respond({"judgments": [judgment("observable")]})
-    result = inspect_workspace(fixture.request("observable", previous=(stale,)))
+    result = run_done_check(fixture.request("observable", previous=(stale,)))
     assert verdicts(result) == [("observable", "met")]
     assert len(result.calls) == 1
 
 
 def test_retained_evidence_copies_regular_files_and_skips_links_and_fifos(tmp_path):
-    from dryheave.inspection import _retain
+    from dryheave.done_checks import _retain
 
     outside = tmp_path / "outside"
     outside.mkdir()

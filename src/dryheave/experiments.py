@@ -43,8 +43,8 @@ def validate_experiment(store: ObjectStore, draft: ExperimentDraft) -> Experimen
     validate_role_recipe(draft.simulated_user)
     if draft.scoring.judge is not None:
         validate_role_recipe(draft.scoring.judge)
-    if draft.scoring.inspector is not None:
-        validate_role_recipe(draft.scoring.inspector)
+    if draft.scoring.done_check_judge is not None:
+        validate_role_recipe(draft.scoring.done_check_judge)
     validate_judge(draft.scoring)
     case_ids = tuple(store.resolve(reference) for reference in draft.cases)
     if len(set(case_ids)) != len(case_ids):
@@ -145,8 +145,8 @@ def validate_judge(scoring: ScoringConfig, case: CaseFile | None = None) -> None
     judge = scoring.judge
     if judge is not None and judge.kind == "scripted":
         raise InputError("Scripted roles are unsupported as judges.")
-    if scoring.inspector is not None and scoring.inspector.kind == "scripted":
-        raise InputError("Scripted roles are unsupported as inspectors.")
+    if scoring.done_check_judge is not None and scoring.done_check_judge.kind == "scripted":
+        raise InputError("Scripted roles are unsupported as done-check judges.")
     if (
         case is not None
         and judged_criteria(case)
@@ -169,8 +169,8 @@ def load_role[T: StrictModel](
     elif isinstance(role, ScoringConfig):
         if role.judge is not None:
             validate_role_recipe(role.judge)
-        if role.inspector is not None:
-            validate_role_recipe(role.inspector)
+        if role.done_check_judge is not None:
+            validate_role_recipe(role.done_check_judge)
     return role
 
 

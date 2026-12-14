@@ -12,7 +12,7 @@ description: Grade, report and compare saved Dryheave runs with retained cheat-c
    Its `data.results` summarizes each variant's attempts, and the passed pilot
    appears as a floor variant labelled `pilot (n=1)` with its larger budget; it
    shows the unaided score a weak model reached and is not a benchmark repetition.
-   It is shown only when the pilot's case, simulated user, scoring and workflow match.
+   It is shown only when the pilot's case, simulated user, scoring and follow-up setting match.
    Read a single attempt with `dryheave transcript RUN_ID --attempt ATTEMPT_ID`
    (the conversation the agent saw, what happened behind the scenes, the gaps left),
    or the Review card in the viewer's Attempt detail. In `ask` mode offer to commit
@@ -43,7 +43,7 @@ description: Grade, report and compare saved Dryheave runs with retained cheat-c
      means a must criterion was unmet (`unmet`), or the agent ran out of turns or simulated user replies
      (`budget_exhausted`), or it stopped on the agent's side with later phases
      unreached. `indeterminate` means the result is not safe to call: a must criterion
-     was `disputed` (the inspector and final judge disagreed on an unchanged
+     was `disputed` (the done-check judge and final judge disagreed on an unchanged
      snapshot) or `unclear`, a phase was never reached for a harness-side reason
      (`phase_unreached`), or grading failed (`grading_error`).
    - Unaided score (`unaided_score`, 0 to 1): the mean credit over the must
@@ -58,7 +58,7 @@ description: Grade, report and compare saved Dryheave runs with retained cheat-c
      `unmet`, `unclear`, `disputed`), the credits (`unprompted`, `mentioned`,
      `nudged`, `missed`, `unreached`), how often it was nudged, whether it was already right first time and
      found it met, and regressions (met, then unmet after the files changed).
-     `corrections` counts fix rounds and nudged criteria per phase. `user_replies`
+     `nudge_rounds_by_phase` counts nudge rounds and nudged criteria per phase. `user_replies`
      counts the simulated user's ordinary replies.
    - `groups[].criteria` and `groups[].metrics` summarize non-gating quality rubrics and metrics
      commands per case; they never change the outcome. Three default rubrics

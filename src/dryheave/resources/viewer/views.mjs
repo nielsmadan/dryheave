@@ -1,8 +1,8 @@
 import { badge, block, bullets, caseLink, definitions, el, heading, idChip, note, section, table } from "./dom.mjs";
 import { NO_VARIANT } from "./filters.mjs";
 import {
-  INSPECTION_CLASSES,
-  INSPECTION_MARKS,
+  DONE_CHECK_CLASSES,
+  DONE_CHECK_MARKS,
   OUTCOME_CLASSES,
   OUTCOME_MARKS,
   TOPLINE_LEGEND,
@@ -276,7 +276,7 @@ function resultsSummaryTable(groups) {
     [`Accepted turns (${COUNTED})`, (group) => formatDistribution(group.accepted_turns, whole)],
     [`Agent duration (${COUNTED})`, (group) => formatDistribution(group.durations, formatSeconds)],
     [
-      `Ordinary simulated user replies, fix requests excluded (${COUNTED})`,
+      `Ordinary simulated user replies, nudges excluded (${COUNTED})`,
       (group) => formatDistribution(group.user_replies, whole),
     ],
   ];
@@ -294,12 +294,12 @@ function counts(values) {
   return entries.length === 0 ? "none" : entries.map(([key, value]) => `${key} ${value}`).join(", ");
 }
 
-function phaseCorrections(corrections) {
-  if (corrections.length === 0) {
+function phaseNudgeRounds(rounds) {
+  if (rounds.length === 0) {
     return "none";
   }
-  return corrections
-    .map((item) => `${item.phase}: ${item.rounds} rounds (${item.raised.length > 0 ? item.raised.join(", ") : "none raised"})`)
+  return rounds
+    .map((item) => `${item.phase}: ${item.rounds} rounds (${item.criterion_ids.length > 0 ? item.criterion_ids.join(", ") : "none nudged"})`)
     .join("; ");
 }
 
@@ -312,7 +312,7 @@ function factGroupColumn(facts) {
     `${counts(facts.outcomes)}${reasons}`,
     facts.pass_rate === null ? UNKNOWN : formatRate(facts.pass_rate),
     formatDistribution(facts.unaided_score),
-    formatDistribution(facts.corrections, (value) => formatNumber(value, 0)),
+    formatDistribution(facts.nudge_rounds, (value) => formatNumber(value, 0)),
     formatCount(facts.unreached_attempts),
     formatCount(facts.other_problems ?? 0),
   ];
@@ -328,8 +328,8 @@ function factCell(facts, caseId, criterionId) {
   return [
     `met ${row.met}/${row.attempts}`,
     `unprompted ${row.unprompted}, mentioned ${row.mentioned}, nudged ${row.nudged}, missed ${row.missed}, unreached ${row.unreached}`,
-    `raised ${row.raised_rate === null ? UNKNOWN : formatRate(row.raised_rate)}`,
-    `right first time met ${row.right_first_time_met_rate === null ? "no inspection" : formatRate(row.right_first_time_met_rate)}`,
+    `nudged in ${row.nudged_rate === null ? UNKNOWN : formatRate(row.nudged_rate)}`,
+    `right first time met ${row.right_first_time_met_rate === null ? "no done check" : formatRate(row.right_first_time_met_rate)}`,
     `regressions ${row.regressions}`,
     `disputed ${row.disputed}, unclear ${row.unclear}`,
   ].join(" · ");
@@ -337,7 +337,7 @@ function factCell(facts, caseId, criterionId) {
 
 function factsResultsTables(groups, labels) {
   const columns = groups.map((group) => factGroupColumn(group.facts));
-  const measures = ["Outcomes", "Pass rate", "Unaided score", "Corrections", "Phases unreached", "Other problems"];
+  const measures = ["Outcomes", "Pass rate", "Unaided score", "Nudge rounds", "Phases unreached", "Other problems"];
   const keys = new Map();
   for (const group of groups) {
     for (const item of group.facts?.facts ?? []) {
@@ -347,14 +347,14 @@ function factsResultsTables(groups, labels) {
   const rows = [...keys.values()];
   return [
     table(
-      "Outcomes over the latest attempt per trial; unaided score, corrections and facts over counted attempts.",
+      "Outcomes over the latest attempt per trial; unaided score, nudge rounds and facts over counted attempts.",
       ["Measure", ...groups.map(groupLabel)],
       measures.map((label, index) => [label, ...columns.map((column) => column[index])]),
     ),
     rows.length === 0
       ? note("No fact results are retained for any variant.")
       : table(
-          "Per fact: final verdicts, how each met fact was reached, how often the simulated user raised it, and whether it was right first time.",
+          "Per fact: final verdicts, how each met fact was reached, how often the simulated user nudged it, and whether it was right first time.",
           ["Case", "Criterion", "Kind", "Phase", ...groups.map(groupLabel)],
           rows.map((item) => [
             caseLink(item.case_id, labelNames(labels, item.case_id)),
@@ -448,22 +448,22 @@ function unaidedScoreCell(value) {
   return value === null || value === undefined ? toplineCell("–") : toplineCell(formatNumber(value), "number");
 }
 
-function firstInspectionCell(value) {
+function rightFirstTimeCell(value) {
   if (!value || value === "none") {
     return toplineCell("–");
   }
-  return toplineCell(INSPECTION_MARKS[value] ?? "?", `check ${INSPECTION_CLASSES[value] ?? value}`);
+  return toplineCell(DONE_CHECK_MARKS[value] ?? "?", `check ${DONE_CHECK_CLASSES[value] ?? value}`);
 }
 
-function correctionsCell(value) {
+function nudgeRoundsCell(value) {
   return value === null || value === undefined ? toplineCell("–") : toplineCell(formatCount(value), "number");
 }
 
-function workflowCell(value) {
+function followUpsCell(value) {
   return value === null || value === undefined ? toplineCell("–") : toplineCell(value);
 }
 
-function groupFirstInspectionCell(passes, attempts) {
+function groupRightFirstTimeCell(passes, attempts) {
   if (!attempts) {
     return toplineCell("–");
   }
@@ -471,20 +471,20 @@ function groupFirstInspectionCell(passes, attempts) {
   return toplineCell(`${passes}/${attempts}`, `check ${tone}`.trim());
 }
 
-function groupCorrectionsCell(value) {
+function groupNudgeRoundsCell(value) {
   return value === null || value === undefined ? toplineCell("–") : toplineCell(formatNumber(value), "number");
 }
 
-function groupWorkflowCell(completed, attempts) {
-  if (!attempts) {
+function groupFollowUpsCell(delivered, declared) {
+  if (!declared) {
     return toplineCell("–");
   }
-  const tone = completed === attempts ? "pass" : completed === 0 ? "fail" : "";
-  return toplineCell(`${completed}/${attempts}`, `check ${tone}`.trim());
+  const tone = delivered === declared ? "pass" : delivered === 0 ? "fail" : "";
+  return toplineCell(`${delivered}/${declared}`, `check ${tone}`.trim());
 }
 
 function budgetText(budget) {
-  return `${budget.max_turns} turns, ${budget.max_user_replies} simulated user replies, ${budget.max_inspections} inspections`;
+  return `${budget.max_turns} turns, ${budget.max_user_replies} simulated user replies, ${budget.max_done_checks} done checks`;
 }
 
 function floorRow(floor) {
@@ -498,9 +498,9 @@ function floorRow(floor) {
       groupOutcomeCell(topline.passes ?? 0, topline.graded ?? 0),
       unaidedScoreCell(topline.unaided_score),
       turnsCell(topline.turns),
-      groupFirstInspectionCell(topline.right_first_time_passes, topline.right_first_time_attempts ?? 0),
-      groupCorrectionsCell(topline.corrections),
-      groupWorkflowCell(topline.workflows_completed, topline.workflow_attempts ?? 0),
+      groupRightFirstTimeCell(topline.right_first_time_passes, topline.right_first_time_attempts ?? 0),
+      groupNudgeRoundsCell(topline.nudge_rounds),
+      groupFollowUpsCell(topline.follow_ups_delivered ?? 0, topline.follow_ups_declared ?? 0),
       ...resourceCells(topline),
     ]),
   ];
@@ -520,8 +520,8 @@ function toplineTable(report) {
       "Unaided score",
       "Turns",
       "Right first time",
-      "Corrections",
-      "Workflow",
+      "Nudge rounds",
+      "Follow-ups",
       "Time",
       "Tokens",
       "Cost",
@@ -538,9 +538,9 @@ function toplineTable(report) {
         groupOutcomeCell(group.topline.passes ?? 0, group.topline.graded ?? 0),
         unaidedScoreCell(group.topline.unaided_score),
         turnsCell(group.topline.turns),
-        groupFirstInspectionCell(group.topline.right_first_time_passes, group.topline.right_first_time_attempts ?? 0),
-        groupCorrectionsCell(group.topline.corrections),
-        groupWorkflowCell(group.topline.workflows_completed, group.topline.workflow_attempts ?? 0),
+        groupRightFirstTimeCell(group.topline.right_first_time_passes, group.topline.right_first_time_attempts ?? 0),
+        groupNudgeRoundsCell(group.topline.nudge_rounds),
+        groupFollowUpsCell(group.topline.follow_ups_delivered ?? 0, group.topline.follow_ups_declared ?? 0),
         ...resourceCells(group.topline),
       ]),
       ...members.map((attempt) =>
@@ -549,9 +549,9 @@ function toplineTable(report) {
           outcomeCell(attempt.topline.outcome, attempt.topline.outcome_reason),
           unaidedScoreCell(attempt.topline.unaided_score),
           turnsCell(attempt.topline.turns),
-          firstInspectionCell(attempt.topline.right_first_time),
-          correctionsCell(attempt.topline.corrections),
-          workflowCell(attempt.topline.workflow),
+          rightFirstTimeCell(attempt.topline.right_first_time),
+          nudgeRoundsCell(attempt.topline.nudge_rounds),
+          followUpsCell(attempt.topline.follow_ups),
           ...resourceCells(attempt.topline),
         ]),
       ),
@@ -716,20 +716,20 @@ function factsCard(result) {
     definitions([
       ["Outcome", attemptOutcome(result)],
       ["Unaided score", account?.unaided_score === null || !account ? UNKNOWN : formatNumber(account.unaided_score)],
-      ["Corrections", account ? formatCount(account.fix_rounds) : UNKNOWN],
-      ["Corrections by phase", account ? phaseCorrections(account.corrections ?? []) : UNKNOWN],
+      ["Nudge rounds", account ? formatCount(account.nudge_rounds) : UNKNOWN],
+      ["Nudge rounds by phase", account ? phaseNudgeRounds(account.nudge_rounds_by_phase ?? []) : UNKNOWN],
       ["Ordinary simulated user replies", account ? formatCount(account.user_replies) : UNKNOWN],
       ["Phases reached", list(account?.reached_phases)],
       ["Phases unreached", list(account?.unreached_phases)],
     ]),
     table(
-      "Final verdict, credit, times raised and right first time per fact.",
-      ["Fact", "Verdict", "Credit", "Raised", "Right first time", "Observation", "Evidence"],
+      "Final verdict, credit, times nudged and right first time per fact.",
+      ["Fact", "Verdict", "Credit", "Nudges", "Right first time", "Observation", "Evidence"],
       ids.map((id) => [
         id,
         verdicts.get(id)?.verdict ?? "not graded",
         progress.get(id)?.credit ?? UNKNOWN,
-        progress.has(id) ? formatCount(progress.get(id).raised) : UNKNOWN,
+        progress.has(id) ? formatCount(progress.get(id).nudges) : UNKNOWN,
         progress.has(id) ? progress.get(id).right_first_time ?? "–" : UNKNOWN,
         verdicts.get(id)?.observation ?? "",
         verdicts.get(id)?.evidence ?? "",
@@ -768,18 +768,18 @@ function metricsCard(result) {
   );
 }
 
-function workflowCard(result) {
-  const workflow = result?.workflow;
-  if (!workflow) {
-    return section("Workflow", [note("No workflow is retained for this attempt.")]);
+function feedbackCard(result) {
+  const feedback = result?.feedback;
+  if (!feedback) {
+    return section("Done checks", [note("No done checks are retained for this attempt.")]);
   }
   const events =
-    workflow.events.length === 0
-      ? note("No workflow events are retained for this attempt.")
+    feedback.events.length === 0
+      ? note("No done-check events are retained for this attempt.")
       : table(
-          "Workflow events in order.",
-          ["Step", "Kind", "Outcome", "Turn", "Unmet facts"],
-          workflow.events.map((event) => [
+          "Follow-up, done-check, nudge and dialog events in order.",
+          ["ID", "Kind", "Outcome", "Turn", "Unmet facts"],
+          feedback.events.map((event) => [
             event.follow_up_id,
             event.kind,
             event.outcome,
@@ -787,18 +787,18 @@ function workflowCard(result) {
             event.failed_criteria.length === 0 ? "none" : event.failed_criteria.join(", "),
           ]),
         );
-  return section("Workflow", [
+  return section("Done checks", [
     definitions([
-      ["Declared steps", formatCount(workflow.steps)],
-      ["Completed steps", formatCount(workflow.completed_steps)],
-      ["Inspections", formatCount(workflow.inspections)],
-      ["Fix requests", formatCount(workflow.fix_requests)],
-      ["Fallback replies", formatCount(workflow.fallbacks ?? 0)],
-      ["Dialogs answered", formatCount(workflow.dialogs_answered)],
-      ["Right first time", workflow.right_first_time],
-      ["Final inspection", workflow.final_inspection],
-      ["Completed", workflow.completed ? "yes" : "no"],
-      ["Inspection time", formatSeconds(workflow.inspection_seconds)],
+      ["Declared follow-ups", feedback.follow_ups === 0 ? "off" : formatCount(feedback.follow_ups)],
+      ["Delivered follow-ups", feedback.follow_ups === 0 ? "off" : formatCount(feedback.delivered_follow_ups)],
+      ["Done checks", formatCount(feedback.done_checks)],
+      ["Nudges", formatCount(feedback.nudges)],
+      ["Fallback replies", formatCount(feedback.fallbacks ?? 0)],
+      ["Dialogs answered", formatCount(feedback.dialogs_answered)],
+      ["Right first time", feedback.right_first_time],
+      ["Final done check", feedback.final_done_check],
+      ["Completed", feedback.completed ? "yes" : "no"],
+      ["Done-check time", formatSeconds(feedback.done_check_seconds)],
     ]),
     events,
   ]);
@@ -1038,10 +1038,10 @@ function evidenceCard(listing, file) {
 
 const SCENE_LABELS = {
   simulated_user: "simulated user",
-  fallback: "fallback fix reply",
-  inspection: "inspection",
-  correction: "correction",
-  prompt_step: "workflow prompt",
+  fallback: "fallback nudge reply",
+  done_check: "done check",
+  nudge: "nudge",
+  follow_up: "follow-up",
   stop: "stopped",
 };
 
@@ -1093,12 +1093,12 @@ function sceneItem(scene) {
     el("span", { className: "turn-role", text: label.join(" · ") }),
     filled([
       ["Call", scene.call_id],
-      ["Inspection", scene.inspection_id],
+      ["Done check", scene.done_check_id],
       ["Judge calls", scene.call_ids],
       ["Status", scene.status],
       ["Action", scene.action],
       ["Phase", scene.phase],
-      [scene.kind === "inspection" ? "Unmet" : "Handed", scene.handed],
+      [scene.kind === "done_check" ? "Unmet" : "Handed", scene.handed],
       ["Cited", scene.cited],
       ["Rejected", scene.rejection],
       ["Reason", scene.reason],
@@ -1111,7 +1111,7 @@ function sceneItem(scene) {
   if ((scene.facts ?? []).length > 0) {
     children.push(
       table(
-        "Each fact's verdict at this inspection.",
+        "Each fact's verdict at this done check.",
         ["Fact", "Verdict", "Observation", "Evidence"],
         scene.facts.map((fact) => [fact.criterion_id, fact.verdict, fact.observation, fact.evidence]),
       ),
@@ -1188,7 +1188,7 @@ function reviewCard(view) {
       ]),
       el("div", { className: "lane" }, [
         heading(4, "Behind the scenes"),
-        note("Simulated user decisions, inspections and corrections the agent never saw."),
+        note("Simulated user decisions, done checks and nudges the agent never saw."),
         scenesLane(lanes.behind_the_scenes),
       ]),
       el("div", { className: "lane" }, [
@@ -1248,7 +1248,7 @@ export function attemptDetail(attempt, details, labels) {
     factsCard(result),
     criteriaCard(result, details.reasoning),
     metricsCard(result),
-    workflowCard(result),
+    feedbackCard(result),
     rolesCard(attempt),
     dialogueCard(details.dialogue),
     patchCard(details.patch),
@@ -1384,7 +1384,7 @@ export function compareView(comparison, labels) {
 
 const CASE_CRITERIA_CAPTION =
   "Must criteria gate pass and fail; nice-to-haves are graded but never gate. The simulated user "
-  + "sees user_knows; only the inspector and judge see pass_if, and a verifier's hidden "
+  + "sees user_knows; only the done-check judge and the final judge see pass_if, and a verifier's hidden "
   + "script is never shown.";
 
 function mustLabel(must) {

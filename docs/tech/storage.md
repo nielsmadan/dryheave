@@ -318,7 +318,7 @@ separator preserves following literal arguments. A successful response is
 not-found, conflict and I/O errors exit 1. Subclasses keep their parent's exit
 code with their own `code`: `snapshot_changed` (a live config snapshot no longer
 matches its journaled manifest) is an integrity error and exits 1, while
-`missing_skill` (a Codex workflow skill absent from the config), `unsafe_path`
+`missing_skill` (a Codex follow-up skill absent from the config), `unsafe_path`
 and `limit_exceeded` are input errors and exit 2. Pydantic diagnostics expose field
 locations and validation codes, excluding supplied values. Help and version use
 argparse's text output.

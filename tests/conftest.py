@@ -24,7 +24,7 @@ from dryheave.profile_models import (
 )
 from dryheave.profiles import capture_profile
 from dryheave.role_models import RoleRecipe, RoleRuntime
-from dryheave.runner_models import RunSummary
+from dryheave.runner_models import RunBudget, RunOptions, RunSummary
 from dryheave.setup_helpers import runtime_references
 from dryheave.storage import ObjectStore
 
@@ -840,16 +840,18 @@ HOSTILE = (
 )
 
 
+FIRST_SHOT = RunOptions(mode="offline-fixture", budget=RunBudget(max_done_checks=0))
+
+
 def build_graded_run(store, graded_benchmark) -> RunSummary:
     from dryheave.experiments import create_experiment
     from dryheave.grading import grade_run
     from dryheave.runner import run_experiment
-    from dryheave.runner_models import RunOptions
 
     summary = run_experiment(
         store,
         create_experiment(store, graded_benchmark),
-        options=RunOptions(mode="offline-fixture"),
+        options=FIRST_SHOT,
         host=HOST,
     )
     grade_run(store, summary.run_id)
@@ -860,7 +862,6 @@ def build_hostile_run(store, graded_benchmark) -> tuple[str, str]:
     from dryheave.experiments import create_experiment
     from dryheave.grading import grade_run
     from dryheave.runner import run_experiment
-    from dryheave.runner_models import RunOptions
 
     case_id = store.resolve(graded_benchmark.cases[0])
     files = {}
@@ -900,7 +901,7 @@ def build_hostile_run(store, graded_benchmark) -> tuple[str, str]:
     summary = run_experiment(
         store,
         create_experiment(store, draft),
-        options=RunOptions(mode="offline-fixture"),
+        options=FIRST_SHOT,
         host=HOST,
     )
     grade_run(store, summary.run_id)
@@ -1022,7 +1023,7 @@ def judged_case_benchmark(store, graded_benchmark, tmp_path):
     return benchmark, changed_id
 
 
-INSPECTOR = """
+DONE_CHECK_JUDGE = """
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 request = json.load(sys.stdin)
@@ -1056,7 +1057,7 @@ INTERFACE_CRITERION = {
 }
 
 
-def workflow_benchmark(  # noqa: PLR0913
+def done_check_benchmark(  # noqa: PLR0913
     store, graded_benchmark, tmp_path, *, outcomes=("pass",), follow_ups=(), criteria=(), phases=()
 ):
     import json as jsonlib
@@ -1077,12 +1078,12 @@ def workflow_benchmark(  # noqa: PLR0913
         return case
 
     case_id = put_changed(store, case_id, extended)
-    root = tmp_path / "inspector"
+    root = tmp_path / "done_check_judge"
     root.mkdir()
     (root / "outcomes.json").write_text(jsonlib.dumps(list(outcomes)))
-    script = tmp_path / "inspector.py"
-    script.write_text(INSPECTOR)
-    inspector = RoleRecipe(
+    script = tmp_path / "done_check_judge.py"
+    script.write_text(DONE_CHECK_JUDGE)
+    done_check_judge = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         command=CommandSpec(argv=(sys.executable, str(script), str(root))),
@@ -1090,7 +1091,7 @@ def workflow_benchmark(  # noqa: PLR0913
     return benchmark.model_copy(
         update={
             "cases": (case_id,),
-            "scoring": benchmark.scoring.model_copy(update={"inspector": inspector}),
+            "scoring": benchmark.scoring.model_copy(update={"done_check_judge": done_check_judge}),
         }
     ), root
 

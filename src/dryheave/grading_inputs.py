@@ -10,7 +10,7 @@ from dryheave.experiment_models import (
     PriceTable,
     ScoringConfig,
     TrialSpec,
-    inspection_recipe,
+    done_check_judge_recipe,
 )
 from dryheave.experiments import inspect_experiment, load_experiment, load_role
 from dryheave.integrity import native_events
@@ -131,22 +131,22 @@ def _role_raw_stdout(files: dict[str, bytes]) -> dict[str, bytes]:
 def _judge_metrics(
     scoring: ScoringConfig | None,
     graded: tuple[RoleCall, ...],
-    inspected: tuple[RoleCall, ...],
+    checked: tuple[RoleCall, ...],
     table: PriceTable,
 ) -> RoleMetrics:
     judge = scoring.judge if scoring else None
-    if not inspected:
+    if not checked:
         return call_metrics("judge", graded, judge, table)
-    inspection = call_metrics(
-        "judge", inspected, inspection_recipe(scoring) if scoring else None, table
+    done_check = call_metrics(
+        "judge", checked, done_check_judge_recipe(scoring) if scoring else None, table
     )
     if not graded:
-        return inspection
+        return done_check
     grading = call_metrics("judge", graded, judge, table)
     return summarize_role(
         "judge",
-        (*grading.records, *inspection.records),
-        partial=any(call.status != "completed" for call in (*graded, *inspected)),
+        (*grading.records, *done_check.records),
+        partial=any(call.status != "completed" for call in (*graded, *checked)),
         reason=grading.reasons[0],
     )
 

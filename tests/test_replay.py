@@ -11,10 +11,10 @@ import pytest
 from conftest import (
     HOST,
     broken_then_fixed,
+    done_check_benchmark,
     put_changed,
     replace_criteria,
     with_section,
-    workflow_benchmark,
 )
 from dryheave import transcript_cli
 from dryheave.cases import load_frozen_case
@@ -32,7 +32,7 @@ from dryheave.replay import (
     _prepare,
     _roles,
     _selected,
-    inspector_request,
+    done_check_judge_request,
     render_replay,
     replay_attempt,
     simulated_user_request,
@@ -153,7 +153,7 @@ def test_replay_refuses_unknown_calls_and_outputs_inside_the_store_or_taken(
         } | changes
         return replay_attempt(store, graded_run.run_id, state.attempt_id, **arguments)
 
-    with pytest.raises(NotFoundError, match="no simulated user or inspector call c-missing"):
+    with pytest.raises(NotFoundError, match="no simulated user or done-check judge call c-missing"):
         replay(call_id="c-missing")
     with pytest.raises(InputError, match="outside the store"):
         replay(out=store.root / "replay")
@@ -197,7 +197,7 @@ def test_a_replacement_case_rewrites_the_simulated_user_criteria_and_nudges(
         simulated_user_request(request, ReplayOverrides(case=replace_criteria(case, "fix")), 131072)
 
 
-def test_a_replacement_case_gives_the_inspector_the_new_pass_if_and_context(
+def test_a_replacement_case_gives_the_done_check_judge_the_new_pass_if_and_context(
     store, graded_benchmark
 ):
     case = load_frozen_case(store, graded_benchmark.cases[0]).case
@@ -221,7 +221,7 @@ def test_a_replacement_case_gives_the_inspector_the_new_pass_if_and_context(
         "graders",
         context="The greeting appears in the banner.",
     )
-    rebuilt = inspector_request(request, ReplayOverrides(case=changed), 65536)
+    rebuilt = done_check_judge_request(request, ReplayOverrides(case=changed), 65536)
     assert [(item.criterion_id, item.pass_if) for item in rebuilt.criteria] == [
         ("punctuation", "greet('A') returns 'Hello, A'.")
     ]
@@ -254,14 +254,14 @@ def test_replay_cli_shows_old_output_next_to_new(store, graded_run, tmp_path, ca
 
 
 @pytest.mark.integration
-def test_replaying_an_inspection_sends_the_new_check_and_reports_a_failed_resend(
+def test_replaying_a_done_check_sends_the_new_check_and_reports_a_failed_resend(
     store, graded_benchmark, tmp_path
 ):
-    draft, inspector = workflow_benchmark(store, graded_benchmark, tmp_path)
+    draft, done_check_judge = done_check_benchmark(store, graded_benchmark, tmp_path)
     result = run_experiment(
         store,
         create_experiment(store, broken_then_fixed(draft)),
-        options=RunOptions(mode="offline-fixture", workflow=True),
+        options=RunOptions(mode="offline-fixture", follow_ups=True),
         host=HOST,
     )
     _, state = attempt(store, result.run_id)
@@ -281,7 +281,7 @@ def test_replaying_an_inspection_sends_the_new_check_and_reports_a_failed_resend
         ),
     )
     before = tree(store.root / "runs" / result.run_id)
-    sent = len(list(inspector.glob("request-*.json")))
+    sent = len(list(done_check_judge.glob("request-*.json")))
     report = replay_attempt(
         store,
         result.run_id,
@@ -293,14 +293,14 @@ def test_replaying_an_inspection_sends_the_new_check_and_reports_a_failed_resend
     )
     assert tree(store.root / "runs" / result.run_id) == before
     (call,) = report.calls
-    assert (call.role, call.new.status) == ("inspector", "completed")
+    assert (call.role, call.new.status) == ("done_check_judge", "completed")
     assert [(item.criterion_id, item.verdict) for item in call.old.judgments] == [
         ("interface", "met")
     ]
     printed = render_replay(report)
-    assert f"inspector call {judge.call_id} (request from store)" in printed
+    assert f"done-check judge call {judge.call_id} (request from store)" in printed
     assert "        interface: met — Reads well." in printed
-    resent = json.loads((inspector / f"request-{sent}.json").read_text())
+    resent = json.loads((done_check_judge / f"request-{sent}.json").read_text())
     assert resent["criteria"] == [
         {
             "criterion_id": "interface",
@@ -309,7 +309,7 @@ def test_replaying_an_inspection_sends_the_new_check_and_reports_a_failed_resend
         }
     ]
 
-    (inspector / "outcomes.json").write_text(json.dumps(["broken"]))
+    (done_check_judge / "outcomes.json").write_text(json.dumps(["broken"]))
     failed = replay_attempt(
         store,
         result.run_id,
@@ -353,7 +353,7 @@ def test_a_cancelled_replay_stops_with_the_cancelled_error_and_writes_no_report(
     assert signal.getsignal(signal.SIGTERM) is before
 
 
-def test_the_old_inspector_output_applies_the_same_settling_as_the_run():
+def test_the_old_done_check_judge_output_applies_the_same_settling_as_the_run():
     response = FactJudgeResponse(
         judgments=(
             FactJudgment(criterion_id="punctuation", verdict="met", observation="ok", evidence=""),
@@ -361,7 +361,7 @@ def test_the_old_inspector_output_applies_the_same_settling_as_the_run():
     )
     stored = StoredCall(
         call=RoleCall(call_id="j-old", role="judge", status="completed"),
-        role="inspector",
+        role="done_check_judge",
         index=0,
         source="store",
         files={"000001-response.json": response.model_dump_json().encode()},
@@ -393,7 +393,7 @@ def test_a_corrupt_capture_blob_is_not_replaced_by_the_run_directory_copy(store,
         stored_call(store, execution, state, state.calls[0])
 
 
-def test_inspector_calls_refuse_a_voice_and_a_missing_inspector(store, graded_run):
+def test_done_check_judge_calls_refuse_a_voice_and_a_missing_done_check_judge(store, graded_run):
     execution, state = attempt(store, graded_run.run_id)
     judge = RoleCall(call_id="j-x", role="judge", status="completed")
     held = state.model_copy(update={"calls": (*state.calls, judge)})
@@ -412,14 +412,14 @@ def test_inspector_calls_refuse_a_voice_and_a_missing_inspector(store, graded_ru
     )
     stored = StoredCall(
         call=judge,
-        role="inspector",
+        role="done_check_judge",
         index=0,
         source="store",
         files={"000001-request.json": request.model_dump_json().encode()},
     )
-    roles = replace(_roles(store, execution), inspector=None)
+    roles = replace(_roles(store, execution), done_check_judge=None)
     assert isinstance(roles, ReplayRoles)
-    with pytest.raises(InputError, match="no inspector to replay"):
+    with pytest.raises(InputError, match="no done-check judge to replay"):
         _prepare(stored, roles, ReplayOverrides())
 
 

@@ -8,7 +8,7 @@ from dryheave.experiment_models import (
     PriceRate,
     PriceTable,
     ScoringConfig,
-    inspection_recipe,
+    done_check_judge_recipe,
 )
 from dryheave.models import ObjectKind
 from dryheave.role_models import RoleBudget, RoleRecipe
@@ -97,34 +97,34 @@ def test_stored_scoring_config_nesting_a_price_rate_pins_its_object_id(
     assert identifier == "16118c83c469b0dabcea959bb2270bd874146d7ad93ec8344075335fe1c90f40"
 
 
-def test_scoring_config_without_inspector_drops_the_field() -> None:
+def test_scoring_config_without_done_check_judge_drops_the_field() -> None:
     scoring = ScoringConfig()
-    assert "inspector" not in json.loads(scoring.model_dump_json())
+    assert "done_check_judge" not in json.loads(scoring.model_dump_json())
     assert parse_model(canonical_json(scoring), ScoringConfig) == scoring
 
 
-def test_scoring_config_round_trips_a_declared_inspector() -> None:
-    scoring = ScoringConfig(inspector=RoleRecipe(kind="scripted"))
+def test_scoring_config_round_trips_a_declared_done_check_judge() -> None:
+    scoring = ScoringConfig(done_check_judge=RoleRecipe(kind="scripted"))
     dumped = json.loads(scoring.model_dump_json())
-    assert dumped["inspector"]["kind"] == "scripted"
+    assert dumped["done_check_judge"]["kind"] == "scripted"
     assert parse_model(canonical_json(scoring), ScoringConfig) == scoring
 
 
-def test_inspection_recipe_prefers_the_inspector_over_the_judge() -> None:
+def test_done_check_judge_recipe_prefers_the_done_check_judge_over_the_judge() -> None:
     judge = RoleRecipe(kind="scripted", budget=RoleBudget(max_calls=2))
-    inspector = RoleRecipe(kind="scripted", budget=RoleBudget(max_calls=5))
-    scoring = ScoringConfig(judge=judge, inspector=inspector)
-    assert inspection_recipe(scoring) == inspector
+    done_check_judge = RoleRecipe(kind="scripted", budget=RoleBudget(max_calls=5))
+    scoring = ScoringConfig(judge=judge, done_check_judge=done_check_judge)
+    assert done_check_judge_recipe(scoring) == done_check_judge
 
 
-def test_inspection_recipe_falls_back_to_the_judge() -> None:
+def test_done_check_judge_recipe_falls_back_to_the_judge() -> None:
     judge = RoleRecipe(kind="scripted", budget=RoleBudget(max_calls=2))
     scoring = ScoringConfig(judge=judge)
-    assert inspection_recipe(scoring) == judge
+    assert done_check_judge_recipe(scoring) == judge
 
 
-def test_inspection_recipe_is_none_without_a_usable_recipe() -> None:
-    assert inspection_recipe(ScoringConfig()) is None
+def test_done_check_judge_recipe_is_none_without_a_usable_recipe() -> None:
+    assert done_check_judge_recipe(ScoringConfig()) is None
     exhausted = RoleRecipe(kind="scripted", budget=RoleBudget(max_calls=0))
-    assert inspection_recipe(ScoringConfig(judge=exhausted)) is None
-    assert inspection_recipe(ScoringConfig(inspector=exhausted)) is None
+    assert done_check_judge_recipe(ScoringConfig(judge=exhausted)) is None
+    assert done_check_judge_recipe(ScoringConfig(done_check_judge=exhausted)) is None

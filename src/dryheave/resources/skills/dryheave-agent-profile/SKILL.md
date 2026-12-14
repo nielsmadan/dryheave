@@ -48,16 +48,16 @@ description: Prepare named Dryheave Codex or Claude agent profiles and controlle
    Claude simulated user uses tool-disabled print mode; native agents remain TUI.
    Codex simulated user is trusted-native, not tool-free.
 7. Use cases frozen after a passing red/green check (`dryheave-case`). `experiment setup` freezes no
-   judge or inspector, so it accepts only cases whose facts all have verifiers;
+   judge or done-check judge, so it accepts only cases whose facts all have verifiers;
    compare live configurations on a case with judged facts through `bench` variants
    instead (`dryheave-case`). `run` does not use a pilot: it has no `--budget-from`,
    no budget flags and no pilot floor, runs the default budget (60 turns, 40 simulated user
-   replies, 20 inspections) capped by the simulated user's frozen `--simulated-user-max-calls`
-   (default 3) and `--simulated-user-total-seconds` (default 90), and skips the inspection
-   loop unless `--workflow` is passed. To come close to what a bench pilot ran, set up
+   replies, 20 done checks) capped by the simulated user's frozen `--simulated-user-max-calls`
+   (default 3) and `--simulated-user-total-seconds` (default 90), and skips the case's
+   follow-up prompts unless `--follow-ups` is passed; done checks run either way. To come close to what a bench pilot ran, set up
    with `--simulated-user-max-calls 40 --simulated-user-call-seconds 180 --simulated-user-total-seconds 3600`,
    then report
-   `dryheave run NAME --workflow --grade --json`; say that its budget is not derived
+   `dryheave run NAME --follow-ups --grade --json`; say that its budget is not derived
    from a pilot. Execution remains a separate explicit user action; setup makes no
    model calls.
    If `doctor` reports tui-test missing or unsupported, give the user its action

@@ -264,12 +264,12 @@ only the excerpts that survived.
      options side by side: when a fact the reply may share says how the thing
      should behave, propose that; describe the symptom only when no such fact
      applies. Offered "report the symptom, or propose the change", a simulated user
-     takes the first every time, and every reply after an inspection comes out
+     takes the first every time, and every reply after a done check comes out
      in the same symptom frame.
    - Say how much of the symptom survives next to a proposal, from step 11:
      usually a few loose words or none, since the suggestion implies what went
-     wrong. The protocol has the simulated user say what it saw, and it is handed an
-     inspection written by a careful tester, so without this rule it repeats
+     wrong. The protocol has the simulated user say what it saw, and it is handed a
+     done check written by a careful tester, so without this rule it repeats
      that tester's detail, which element overlaps which and where, and then
      adds the proposal as a polished closing question. The user never measured
      those details and does not type them.
@@ -285,7 +285,7 @@ only the excerpts that survived.
      form such as "ask for the fix as a Can you question" becomes the closing
      line of every reply.
    - The simulated user protocol forces some elements into every reply of a
-     situation, such as asking for a fix after an inspection. Give the user's
+     situation, such as asking for a fix after a done check. Give the user's
      own ways of doing that, and name the bare form a model defaults to ("Can you
      fix that?") as not the user's unless step 11 found it common there.
    - Use step 12's reactions: how this user sounds after the agent repeats a
@@ -331,7 +331,7 @@ only the excerpts that survived.
    punctuates within a message, keep typo-bearing examples near the measured
    rate, and keep each opener near its measured share. Include the user's own
    problem reports and fix requests when the chosen sessions have them, since
-   those are the replies a simulated user writes most often after an inspection, and
+   those are the replies a simulated user writes most often after a done check, and
    messages where the user proposes a change, thinks aloud or chains questions,
    since those show the voice that mechanics rules cannot. Include step 12's
    quintessential messages where they fit those proportions.

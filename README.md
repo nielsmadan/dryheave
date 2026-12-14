@@ -172,10 +172,10 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
 
 5. Pilot on a weak model. A pilot is a normal `bench` run with one variant named
    `pilot`, one repetition and the generous default budget (60 turns, 40 simulated user
-   replies, 20 inspections). Haiku 4.5 is the default suggestion; for a hard case
+   replies, 20 done checks). Haiku 4.5 is the default suggestion; for a hard case
    pilot on `pilot=claude-sonnet-4-6@low`, so a failure points at the case rather
    than at a model that cannot do the task. Use the simulated user (`--simulated-user`) and
-   judge you will benchmark with (and the same `--inspector` and `--no-workflow`
+   judge you will benchmark with (and the same `--done-check-judge`, `--no-follow-ups` and `--max-done-checks`
    settings, if you use them).
 
    ```sh
@@ -183,7 +183,7 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
    ```
 
 6. Review what happened. `transcript` prints the three lanes (the conversation the
-   agent saw, the simulated user's decisions, inspections and corrections behind the
+   agent saw, the simulated user's decisions, done checks and nudges behind the
    scenes, and the gaps left at the end) with the call IDs that `replay` takes. The
    viewer shows the same lanes as the Review card in Attempt detail.
 
@@ -194,7 +194,7 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
 
 7. Iterate. A pilot that did not pass can be iterated on or re-piloted on a stronger
    model. Voice wording is tested without a new run; a misjudged criterion is fixed in
-   its `pass_if`, then the inspection is replayed or the run re-graded; a wrong or
+   its `pass_if`, then the done check is replayed or the run re-graded; a wrong or
    missing criterion is edited, re-checked and re-frozen before piloting again. Any
    change to the case, including a fixed `pass_if`, makes a new case ID, so the benchmark then needs a
    fresh pilot on it; replay and re-grade only show whether that is worth doing.
@@ -210,9 +210,9 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
 
 8. Freeze and benchmark. The case that passed the pilot is the one to benchmark.
    `--budget-from` derives ceil(used x 1.5) + 5 turns, simulated user replies and
-   inspections from the passed pilot, prints them first, and adds the pilot to the
+   done checks from the passed pilot, prints them first, and adds the pilot to the
    summary as a floor variant (`pilot (n=1)`). Use the same case, simulated user, judge,
-   inspector and workflow as the pilot. `bench` writes `reports/RUN_ID.json` and `.html`.
+   done-check judge and follow-up setting as the pilot. `bench` writes `reports/RUN_ID.json` and `.html`.
 
    ```sh
    dryheave bench my-case --variant base=claude-sonnet-4-6@low --variant changed=claude-sonnet-4-6@high --judge claude-sonnet-4-6@low --budget-from RUN_ID
@@ -251,7 +251,8 @@ Follow the packaged [real workflow](src/dryheave/resources/examples/real-workflo
    claude --simulated-user-model MODEL` pins a bounded adaptive role without
    a JSON draft. Legacy `experiment validate/create` retains scoring/spec control.
    `run NAME --grade` captures and grades fresh workspaces after owned cleanup
-   (add `--workflow` for the inspection loop; `run` takes no pilot or budget flags);
+   (done checks and nudges run by default; add `--follow-ups` for the case's
+   follow-ups or `--max-done-checks 0` for a first-shot run; `run` takes no pilot);
    `run --resume` reconciles durable
    progress, and explicit retries preserve all earlier attempts.
 4. `grade` cheat-checks stopped outputs and runs hidden verifiers and optional judges.
@@ -264,9 +265,9 @@ Follow the packaged [real workflow](src/dryheave/resources/examples/real-workflo
    optionally against a replacement case.
 5. `transcript RUN_ID [--attempt ID]` prints an attempt as three lanes: the
    conversation the agent saw, what happened behind the scenes (simulated user
-   decisions, inspections, corrections) and the gaps left at the end.
+   decisions, done checks, nudges) and the gaps left at the end.
    `replay RUN_ID --attempt ID (--call ID | --all-simulated-user) [--voice NAME]
-   [--case CASE] [--out DIR]` (default `replays/<id>` in a workspace) re-sends stored simulated user or inspector requests with
+   [--case CASE] [--out DIR]` (default `replays/<id>` in a workspace) re-sends stored simulated user or done-check judge requests with
    another voice or case and shows old output next to new, writing only to its
    own output directory. See [results](docs/tech/results.md).
 6. `view [RUN_OR_REPORT]` serves those results as a read-only local website. It
@@ -289,9 +290,10 @@ A case captures one person's real workflow, not an idealized task: each phase's
 documentation habits they actually followed, sent in order, with every criterion
 checked automatically at each done point, until every must criterion is met or a
 budget runs out. `bench CASE --variant NAME=MODEL[@EFFORT] [--judge
-MODEL[@EFFORT]]` runs that workflow by default; `--no-workflow` sends only the
-case's opening prompt, for a first-shot comparison against the full workflow.
-`--inspector MODEL[@EFFORT]` runs the done-checks with a separate model instead
+MODEL[@EFFORT]]` runs that by default. `--no-follow-ups` skips the follow-ups while done checks
+and nudges still run; `--max-done-checks 0` runs no done check at all, so the
+simulated user's done ends the attempt, for a first-shot comparison.
+`--done-check-judge MODEL[@EFFORT]` runs the done-checks with a separate model instead
 of the judge's. `bench` resumes an unfinished earlier run of the same experiment,
 and the experiment includes the built-in price table, so after an update that
 changes that table the same command starts and pays for a new run, while the
@@ -367,8 +369,8 @@ variable's name. Bench checks it before the run and each binding resolves it
 again, without writing the default into any environment and without reading the
 file.
 `-mcp:SERVER` removal is Claude-only. The simulated user, judge and
-inspector stay Claude, so `CLAUDE_CODE_OAUTH_TOKEN` is always required. A
-workflow command `/name args` reaches a Codex variant as the skill mention
+done-check judge stay Claude, so `CLAUDE_CODE_OAUTH_TOKEN` is always required. A
+slash follow-up `/name args` reaches a Codex variant as the skill mention
 `$name args`, and only when the Codex config has a skill of that name: a
 directory up to six levels under `skills` (or the bundled `skills/.system`),
 outside hidden directories, holding a `SKILL.md` whose frontmatter `name`, or

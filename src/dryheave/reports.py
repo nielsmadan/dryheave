@@ -8,9 +8,15 @@ from typing import Literal
 from pydantic import JsonValue
 
 from dryheave.errors import DryheaveError, InputError
-from dryheave.experiment_models import FrozenExperiment, ScoringConfig, TrialSpec, inspection_recipe
+from dryheave.experiment_models import (
+    FrozenExperiment,
+    ScoringConfig,
+    TrialSpec,
+    done_check_judge_recipe,
+)
 from dryheave.experiments import inspect_experiment, load_role
 from dryheave.fact_metrics import fact_group
+from dryheave.feedback_loop import follow_ups_enabled
 from dryheave.grading_inputs import load_grading_inputs, role_metrics, saved_judge_calls
 from dryheave.integrity import load_grading
 from dryheave.journals import RunStore
@@ -36,6 +42,7 @@ from dryheave.report_models import (
 )
 from dryheave.result_models import (
     CriterionResult,
+    FeedbackOutcome,
     Grading,
     MetricValue,
     RoleMetrics,
@@ -198,7 +205,7 @@ def _total_tokens(tokens: TokenUsage) -> int | None:
 def attempt_topline(item: AttemptReport, *, latest: bool) -> AttemptTopline:
     agent = _agent_role(item)
     result = item.result
-    workflow = result.workflow if result else None
+    feedback = result.feedback if result else None
     account = result.fact_account if result else None
     finished = result is not None and result.phase == "finished"
     return AttemptTopline(
@@ -211,12 +218,21 @@ def attempt_topline(item: AttemptReport, *, latest: bool) -> AttemptTopline:
         outcome=result.outcome if result and finished else None,
         outcome_reason=result.outcome_reason if result else None,
         unaided_score=account.unaided_score if account else None,
-        corrections=account.fix_rounds if account else None,
-        right_first_time=workflow.right_first_time if workflow else None,
-        workflow=f"{workflow.completed_steps}/{workflow.steps}" if workflow else None,
-        workflow_completed=workflow.completed if workflow else None,
+        nudge_rounds=account.nudge_rounds if account else None,
+        right_first_time=feedback.right_first_time if feedback else None,
+        follow_ups=_follow_ups_text(feedback),
+        follow_ups_delivered=feedback.delivered_follow_ups if feedback else 0,
+        follow_ups_declared=feedback.follow_ups if feedback else 0,
         counted=attempt_counting(item) == "counted",
     )
+
+
+def _follow_ups_text(feedback: FeedbackOutcome | None) -> str | None:
+    if feedback is None:
+        return None
+    if feedback.follow_ups == 0:
+        return "off"
+    return f"{feedback.delivered_follow_ups}/{feedback.follow_ups}"
 
 
 def group_topline(toplines: list[AttemptTopline]) -> GroupTopline:
@@ -232,13 +248,13 @@ def group_topline(toplines: list[AttemptTopline]) -> GroupTopline:
         passes=sum(item.outcome == "pass" for item in counted),
         graded=sum(item.outcome in {"pass", "fail"} for item in counted),
         unaided_score=_mean(item.unaided_score for item in counted),
-        corrections=_mean(item.corrections for item in counted),
+        nudge_rounds=_mean(item.nudge_rounds for item in counted),
         right_first_time_passes=sum(1 for item in toplines if item.right_first_time == "passed"),
         right_first_time_attempts=sum(
             1 for item in toplines if item.right_first_time not in (None, "none")
         ),
-        workflows_completed=sum(1 for item in toplines if item.workflow_completed),
-        workflow_attempts=sum(1 for item in toplines if item.workflow is not None),
+        follow_ups_delivered=sum(item.follow_ups_delivered for item in toplines),
+        follow_ups_declared=sum(item.follow_ups_declared for item in toplines),
     )
 
 
@@ -496,12 +512,12 @@ def report_run(
     )
 
 
-def identities(experiment: FrozenExperiment, workflow: bool) -> tuple[object, ...]:
+def identities(experiment: FrozenExperiment, follow_ups: bool) -> tuple[object, ...]:
     return (
         sorted(experiment.case_ids),
         experiment.simulated_user_id,
         experiment.scoring_id,
-        workflow,
+        follow_ups,
     )
 
 
@@ -519,8 +535,8 @@ def _floor(
     if (
         pilot_experiment is None
         or pilot.options is None
-        or identities(pilot_experiment, pilot.options.workflow)
-        != identities(experiment, options.workflow)
+        or identities(pilot_experiment, follow_ups_enabled(pilot.options))
+        != identities(experiment, follow_ups_enabled(options))
     ):
         return None
     report = report_run(store, options.pilot_run, execution=pilot, floor=False)
@@ -594,7 +610,7 @@ def _experiment_setup(store: ObjectStore, run_id: str, experiment_id: str) -> Ru
         variants=variants,
         simulated_user=simulated_user,
         judge=_recipe_setup(scoring.judge) if scoring else ModelSetup(status="unavailable"),
-        inspector=_recipe_setup(inspection_recipe(scoring))
+        done_check_judge=_recipe_setup(done_check_judge_recipe(scoring))
         if scoring
         else ModelSetup(status="unavailable"),
         issues=tuple(issues),

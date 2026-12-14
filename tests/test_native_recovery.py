@@ -383,12 +383,12 @@ def test_reconciliation_stops_every_recorded_identity_across_batches(
 def _journal_inspection_intent(execution, state, private):
     execution.record(
         state,
-        "inspection-intent",
+        "done-check-intent",
         {"follow_up_id": "inspect-required", "position": 0, "turn": 1, "private": [str(private)]},
     )
 
 
-def test_crash_mid_inspection_recovery_removes_the_scratch_directory(store, benchmark):
+def test_crash_mid_done_check_recovery_removes_the_scratch_directory(store, benchmark):
     experiment_id = create_experiment(store, benchmark)
     run_id, attempt_id = _reserve(store, experiment_id)
     private = store.root / "scratch" / "inspection-crash"
@@ -404,7 +404,7 @@ def test_crash_mid_inspection_recovery_removes_the_scratch_directory(store, benc
     assert not private.exists()
 
 
-def test_inspection_scratch_with_a_live_recorded_writer_blocks_until_that_writer_stops(
+def test_done_check_scratch_with_a_live_recorded_writer_blocks_until_that_writer_stops(
     store, benchmark
 ):
     experiment_id = create_experiment(store, benchmark)
@@ -427,7 +427,7 @@ def test_inspection_scratch_with_a_live_recorded_writer_blocks_until_that_writer
                 reconcile_execution(execution)
             cleanup = ExecutionJournal(journal).cleanup_reports[attempt_id]
         assert private.exists()
-        assert f"inspection_scratch_unresolved: {private}" in cleanup.errors
+        assert f"done_check_scratch_unresolved: {private}" in cleanup.errors
     finally:
         writer.kill()
         writer.wait(timeout=3)

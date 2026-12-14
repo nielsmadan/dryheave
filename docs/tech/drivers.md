@@ -172,10 +172,10 @@ local command that produces no model turn is instead followed by a non-meta
 `<local-command-stdout>` (or `<local-command-stderr>`) user record parented on the
 command; that record completes the command's own turn with its text as the
 assistant text, rather than starting a new human turn. The bench launch check
-probes slash steps only when the caller says workflows are enabled, and types each
-offered workflow command name and full text, then clears it unsent.
+probes slash follow-ups only when the caller says follow-ups are enabled, and types each
+offered follow-up command name and full text, then clears it unsent.
 
-Codex receives a workflow slash step as the skill mention `$name args`
+Codex receives a slash follow-up as the skill mention `$name args`
 (`dialogs.delivered_prompt` rewrites it), under the same `curated-native-command` policy (the conversation policy still rejects `$`).
 Codex has no command-menu check: Enter is sent only once the composer shows exactly
 the typed text, and acceptance expects a `UserMessage` whose text is the typed text.

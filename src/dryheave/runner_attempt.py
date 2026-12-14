@@ -30,6 +30,12 @@ from dryheave.cases import (
     phase_criteria,
     saved_files_limits,
 )
+from dryheave.done_checks import (
+    DONE_CHECKS_DIR,
+    DoneCheckRequest,
+    DoneCheckResult,
+    run_done_check,
+)
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.auth import RuntimeBindings
 from dryheave.drivers.dialogs import awaits_screen, delivered_prompt, screen_identity
@@ -57,14 +63,25 @@ from dryheave.experiment_models import (
     FrozenExperiment,
     ScoringConfig,
     TrialSpec,
-    inspection_recipe,
+    done_check_judge_recipe,
 )
 from dryheave.experiments import load_role
+from dryheave.feedback_loop import (
+    DONE_CHECK_EVENT,
+    DONE_CHECK_INTENT_EVENT,
+    NUDGE_EVENT,
+    blocking_phase,
+    dialog_source,
+    done_check_verdict,
+    done_checks_enabled,
+    follow_up_steps,
+    next_feedback_action,
+    nudged_criteria,
+)
 from dryheave.filesystem import ensure_directory
 from dryheave.fixture_agent import FixtureTerminal
-from dryheave.inspection import InspectionRequest, InspectionResult, inspect_workspace
 from dryheave.judges import (
-    FactInspection,
+    DoneCheck,
     NudgeEvent,
     TranscriptEntry,
     judge_transcript_from_events,
@@ -101,10 +118,10 @@ from dryheave.role_models import (
 from dryheave.runner_models import (
     AttemptState,
     CapturedAttempt,
+    FeedbackEvent,
+    FeedbackProgress,
+    FeedbackRecord,
     QuarantinedCapture,
-    WorkflowEvent,
-    WorkflowProgress,
-    WorkflowStepRecord,
 )
 from dryheave.runner_state import ExecutionJournal
 from dryheave.saved_files import SavedFilesBuilder, save_files
@@ -112,35 +129,24 @@ from dryheave.saved_files_models import SavedFileOmission, SavedFiles
 from dryheave.serialization import canonical_json, digest, parse_model
 from dryheave.storage import ObjectStore
 from dryheave.voices import load_frozen_voice
-from dryheave.workflow import (
-    FACT_INSPECTION_EVENT,
-    INSPECTION_INTENT_EVENT,
-    NUDGE_EVENT,
-    blocking_phase,
-    dialog_source,
-    inspection_verdict,
-    next_workflow_action,
-    nudged_criteria,
-    workflow_steps,
-)
 
 type SubmissionPolicy = Literal["conversation", "curated-native-command"]
 
-INSPECTION_ATTEMPTS = 2
-INSPECTION_SECONDS = 600
+DONE_CHECK_ATTEMPTS = 2
+DONE_CHECK_SECONDS = 600
 STOP_WITH_FINDINGS = "stop_with_findings"
 STOP_CORRECTION = (
     "You answered stop, but when you tried the result you still saw what nudges lists. "
     "Do not stop: describe what you saw, in this user's words."
 )
-FALLBACK_FIX_REPLY = "I tried it again and it still doesn't work the way I described."
+FALLBACK_NUDGE_REPLY = "I tried it again and it still doesn't work the way I described."
 FALLBACK_DECISION = SimulatedUserDecision(
     action="reply",
-    text=FALLBACK_FIX_REPLY,
-    reason="Fallback fix request: the simulated user stopped twice although "
-    "the inspection found problems.",
+    text=FALLBACK_NUDGE_REPLY,
+    reason="Fallback nudge: the simulated user stopped twice although "
+    "the done check found problems.",
 )
-WORKFLOW_STEP_EVENT = "workflow-step"
+FEEDBACK_EVENT = "feedback"
 INVALID_DIALOG_ANSWER = "invalid_dialog_answer"
 INVALID_SCREEN_ANSWER = "invalid_screen_answer"
 UNANSWERED_REJECTIONS = frozenset({INVALID_DIALOG_ANSWER, INVALID_SCREEN_ANSWER})
@@ -195,22 +201,22 @@ def _combine_cleanup(*reports: CleanupReport) -> CleanupReport:
     )
 
 
-def workflow_progress(
+def feedback_progress(
     steps: tuple[FollowUpStep, ...],
     events: tuple[JournalEvent, ...],
     attempt_id: str,
     *,
     enabled: bool,
-) -> WorkflowProgress | None:
+) -> FeedbackProgress | None:
     records = tuple(
-        parse_model(canonical_json(event.data), WorkflowStepRecord)
+        parse_model(canonical_json(event.data), FeedbackRecord)
         for event in events
-        if event.attempt_id == attempt_id and event.event == WORKFLOW_STEP_EVENT
+        if event.attempt_id == attempt_id and event.event == FEEDBACK_EVENT
     )
     if not enabled and not records:
         return None
-    return WorkflowProgress(
-        steps=tuple(step.follow_up_id for step in steps),
+    return FeedbackProgress(
+        follow_ups=tuple(step.follow_up_id for step in steps),
         position=records[-1].position if records else 0,
         events=tuple(record.event for record in records),
     )
@@ -244,21 +250,21 @@ class TrialExecution:
         self.recipe = load_role(
             store, experiment.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
         )
-        self.inspector = (
-            inspection_recipe(
+        self.done_check_judge = (
+            done_check_judge_recipe(
                 load_role(store, experiment.scoring_id, ScoringConfig, ObjectKind.SCORING)
             )
-            if self.options.workflow
+            if done_checks_enabled(self.options)
             else None
         )
-        self.steps = workflow_steps(self.content, enabled=self.options.workflow)
-        self.position = state.workflow_position or 0
-        self.inspections = 0
-        self.inspection_seconds = 0.0
-        self.inspected: list[FactInspection] = []
-        self.pending: WorkflowEvent | None = None
-        self.pending_nudge: tuple[NudgeEvent, WorkflowEvent] | None = None
-        self.inspection_root = journal.journal.path / "inspections" / state.attempt_id
+        self.steps = follow_up_steps(self.content, self.options)
+        self.position = state.follow_up_position or 0
+        self.done_checks = 0
+        self.done_check_seconds = 0.0
+        self.checked: list[DoneCheck] = []
+        self.pending: FeedbackEvent | None = None
+        self.pending_nudge: tuple[NudgeEvent, FeedbackEvent] | None = None
+        self.done_check_root = journal.journal.path / DONE_CHECKS_DIR / state.attempt_id
         self.driver: DriverSession | None = None
         self.terminal: TuiTestTerminal | None = None
         self.dialogue: list[DialogueMessage] = []
@@ -681,7 +687,7 @@ class TrialExecution:
 
     def _answered(self, follow_up_id: str, before: AbstractSet[str]) -> None:
         self._record(
-            WorkflowEvent(
+            FeedbackEvent(
                 follow_up_id=follow_up_id,
                 kind="dialog",
                 outcome="answered",
@@ -700,29 +706,29 @@ class TrialExecution:
             return None
         if decision.action == "reply":
             return decision.text, "conversation"
-        if not self.options.workflow or decision.stop_kind != "done":
+        if not done_checks_enabled(self.options) or decision.stop_kind != "done":
             self.update(stop_reason="simulated_user_stop")
             return None
         return self._done_point(inherited)
 
     def _done_point(self, inherited: Mapping[str, str]) -> tuple[str, SubmissionPolicy] | None:
-        if self.inspections >= self.options.budget.max_inspections:
-            self.update(stop_reason="inspection_budget")
+        if self.done_checks >= self.options.budget.max_done_checks:
+            self.update(stop_reason="done_check_budget")
             return None
-        inspection = self._inspect(inherited)
-        if inspection is None:
+        check = self._check(inherited)
+        if check is None:
             return None
-        verdicts = {item.criterion_id: item.verdict for item in inspection.judgments}
-        action = next_workflow_action(self.content, self.position, verdicts)
+        verdicts = {item.criterion_id: item.verdict for item in check.judgments}
+        action = next_feedback_action(self.content, self.steps, self.position, verdicts)
         if action == "complete":
-            self.update(stop_reason="workflow_complete")
+            self.update(stop_reason="done_check_passed")
             return None
         if action == "deliver_prompt":
             step = self.steps[self.position]
             delivered = delivered_prompt(self._agent(), step.prompt)
-            self.pending = WorkflowEvent(
+            self.pending = FeedbackEvent(
                 follow_up_id=step.follow_up_id,
-                kind="prompt",
+                kind="follow_up",
                 outcome="sent",
                 turn=self.accepted,
                 delivered_text=None if delivered == step.prompt else delivered,
@@ -731,7 +737,7 @@ class TrialExecution:
         phase = blocking_phase(self.content, verdicts)
         if phase is None:
             raise InputError("A nudge needs a phase with an unmet must criterion.")
-        crashed = set(inspection.crashed)
+        crashed = set(check.crashed)
         nudges = tuple(
             NudgedCriterion(
                 criterion_id=item.criterion.id,
@@ -740,14 +746,14 @@ class TrialExecution:
             )
             for item in nudged_criteria(self.content, phase, verdicts)
         )
-        return self._request_fix(phase, nudges, inherited)
+        return self._nudge(phase, nudges, inherited)
 
     def _agent(self) -> AgentKind:
         if self.state.launch_plan is None:
-            raise InputError("Workflow prompt delivery needs a saved launch plan.")
+            raise InputError("Follow-up delivery needs a saved launch plan.")
         return self.state.launch_plan.agent
 
-    def _request_fix(
+    def _nudge(
         self, phase: str, nudges: tuple[NudgedCriterion, ...], inherited: Mapping[str, str]
     ) -> tuple[str, SubmissionPolicy] | None:
         before = {call.call_id for call in self.state.calls}
@@ -766,17 +772,17 @@ class TrialExecution:
             phase=phase,
             criterion_ids=handed,
             cited=() if fallback else decision.criterion_ids,
-            cause="fallback" if fallback else "fix_request",
+            cause="fallback" if fallback else "simulated_user",
             turn=self.accepted,
             accepted=False,
         )
         self.journal.record(self.state, NUDGE_EVENT, nudge.model_dump(mode="json"))
         self.pending_nudge = (
             nudge,
-            WorkflowEvent(
+            FeedbackEvent(
                 follow_up_id=phase,
-                kind="inspect",
-                outcome="fix_requested",
+                kind="done_check",
+                outcome="nudged",
                 turn=self.accepted,
                 failed_criteria=handed,
                 call_ids=made,
@@ -798,20 +804,20 @@ class TrialExecution:
     def _drop_pending(self) -> None:
         self.pending = self.pending_nudge = None
 
-    def _advance(self, event: WorkflowEvent, position: int) -> None:
+    def _advance(self, event: FeedbackEvent, position: int) -> None:
         self.journal.record(
             self.state,
-            WORKFLOW_STEP_EVENT,
-            WorkflowStepRecord(event=event, position=position).model_dump(mode="json"),
+            FEEDBACK_EVENT,
+            FeedbackRecord(event=event, position=position).model_dump(mode="json"),
         )
         self.position = position
-        self.update(workflow_position=position)
+        self.update(follow_up_position=position)
 
-    def _record(self, event: WorkflowEvent) -> None:
+    def _record(self, event: FeedbackEvent) -> None:
         self.journal.record(
             self.state,
-            WORKFLOW_STEP_EVENT,
-            WorkflowStepRecord(event=event, position=self.position).model_dump(mode="json"),
+            FEEDBACK_EVENT,
+            FeedbackRecord(event=event, position=self.position).model_dump(mode="json"),
         )
 
     def _interruption(self) -> str | None:
@@ -819,32 +825,33 @@ class TrialExecution:
             return "cancelled"
         return "timeout" if time.monotonic() >= self.deadline else None
 
-    def _inspect(self, inherited: Mapping[str, str]) -> FactInspection | None:
-        self.inspections += 1
-        inspection_id = "i-" + uuid4().hex
+    def _check(self, inherited: Mapping[str, str]) -> DoneCheck | None:
+        self.done_checks += 1
+        done_check_id = "d-" + uuid4().hex
         scratch = self.store.root / "scratch"
-        privates = tuple(scratch / f"inspection-{uuid4().hex}" for _ in range(INSPECTION_ATTEMPTS))
+        privates = tuple(scratch / f"done-check-{uuid4().hex}" for _ in range(DONE_CHECK_ATTEMPTS))
         self.journal.record(
             self.state,
-            INSPECTION_INTENT_EVENT,
+            DONE_CHECK_INTENT_EVENT,
             {
-                "inspection_id": inspection_id,
+                "done_check_id": done_check_id,
                 "turn": self.accepted,
                 "private": [str(path) for path in privates],
             },
         )
         started = time.monotonic()
         deadline = started + max(
-            INSPECTION_SECONDS, self.inspector.budget.total_seconds if self.inspector else 0
+            DONE_CHECK_SECONDS,
+            self.done_check_judge.budget.total_seconds if self.done_check_judge else 0,
         )
         calls: list[RoleCall] = []
         judged = 0
         seconds = 0.0
-        result: InspectionResult | None = None
-        for index in range(INSPECTION_ATTEMPTS):
+        result: DoneCheckResult | None = None
+        for index in range(DONE_CHECK_ATTEMPTS):
             observed = self._observed_events()
-            attempt, made = self._inspect_once(
-                inspection_id, inherited, privates[index], judged, deadline
+            attempt, made = self._check_once(
+                done_check_id, inherited, privates[index], judged, deadline
             )
             judged += made
             calls.extend(attempt.calls)
@@ -853,39 +860,39 @@ class TrialExecution:
                 result = attempt
                 break
         if result is None:
-            result = InspectionResult(
-                inspection=self._unavailable(inspection_id, "events_arrived"), calls=(), seconds=0
+            result = DoneCheckResult(
+                check=self._unavailable(done_check_id, "events_arrived"), calls=(), seconds=0
             )
         result = result.model_copy(update={"calls": tuple(calls), "seconds": seconds})
         self._exclude(time.monotonic() - started)
-        inspection = result.inspection
-        self.journal.record(self.state, FACT_INSPECTION_EVENT, inspection.model_dump(mode="json"))
-        verdicts = {item.criterion_id: item.verdict for item in inspection.judgments}
+        check = result.check
+        self.journal.record(self.state, DONE_CHECK_EVENT, check.model_dump(mode="json"))
+        verdicts = {item.criterion_id: item.verdict for item in check.judgments}
         unmet = tuple(
             item.criterion.id
             for item in must_criteria(self.content)
             if verdicts.get(item.criterion.id) == "unmet"
         )
         self._record(
-            WorkflowEvent(
-                follow_up_id=inspection_id,
-                kind="inspect",
-                outcome=inspection_verdict(self.content, self.position, inspection),
+            FeedbackEvent(
+                follow_up_id=done_check_id,
+                kind="done_check",
+                outcome=done_check_verdict(self.content, self.steps, self.position, check),
                 turn=self.accepted,
                 failed_criteria=unmet,
                 call_ids=tuple(call.call_id for call in result.calls),
                 seconds=result.seconds,
             )
         )
-        if inspection.status == "unavailable":
-            self.update(stop_reason=self._interruption() or "inspection_unavailable")
+        if check.status == "unavailable":
+            self.update(stop_reason=self._interruption() or "done_check_unavailable")
             return None
-        self.inspected.append(inspection)
-        return inspection
+        self.checked.append(check)
+        return check
 
-    def _unavailable(self, inspection_id: str, error: str) -> FactInspection:
-        return FactInspection(
-            inspection_id=inspection_id,
+    def _unavailable(self, done_check_id: str, error: str) -> DoneCheck:
+        return DoneCheck(
+            done_check_id=done_check_id,
             turn=self.accepted,
             snapshot_digest=None,
             input_digest=None,
@@ -894,19 +901,19 @@ class TrialExecution:
         )
 
     def _exclude(self, seconds: float) -> None:
-        self.inspection_seconds += seconds
+        self.done_check_seconds += seconds
         self.deadline += seconds
         if self.driver is not None:
             self.driver.extend_deadline(seconds)
 
-    def _inspect_once(
+    def _check_once(
         self,
-        inspection_id: str,
+        done_check_id: str,
         inherited: Mapping[str, str],
         private: Path,
         judged: int,
         deadline: float,
-    ) -> tuple[InspectionResult, int]:
+    ) -> tuple[DoneCheckResult, int]:
         intents: list[str] = []
 
         def context(call_deadline: float, runtime_root: Path) -> CallContext:
@@ -928,31 +935,31 @@ class TrialExecution:
                 runtime_root=runtime_root,
             )
 
-        request = InspectionRequest(
+        request = DoneCheckRequest(
             store=self.store,
             case_id=self.trial.case_id,
             case=self.case,
             criteria=phase_criteria(self.content),
             workspace=self.workspace,
             transcript=self._transcript(),
-            recipe=self.inspector,
+            recipe=self.done_check_judge,
             scratch=self.store.root / "scratch",
-            retained=self.inspection_root,
+            retained=self.done_check_root,
             call_context=context,
             deadline=deadline,
             cancelled=self.cancelled,
             on_identities=self.own,
-            inspection_id=inspection_id,
+            done_check_id=done_check_id,
             turn=self.accepted,
-            previous=tuple(self.inspected),
+            previous=tuple(self.checked),
             private=private,
         )
         self._publish()
         try:
-            result = inspect_workspace(request)
+            result = run_done_check(request)
         except (DryheaveError, OSError) as error:
-            result = InspectionResult(
-                inspection=self._unavailable(inspection_id, type(error).__name__),
+            result = DoneCheckResult(
+                check=self._unavailable(done_check_id, type(error).__name__),
                 calls=(),
                 seconds=0,
             )
@@ -1113,7 +1120,7 @@ class TrialExecution:
 
     def stop(self) -> None:
         if self.started is not None:
-            self.agent_seconds = max(0.0, time.monotonic() - self.started - self.inspection_seconds)
+            self.agent_seconds = max(0.0, time.monotonic() - self.started - self.done_check_seconds)
         previous = self.cleanup
         try:
             self.update(
@@ -1204,11 +1211,11 @@ class TrialExecution:
             cleanup=self.cleanup,
             usage=self.usage,
             role_calls=self.state.calls,
-            workflow=workflow_progress(
+            feedback=feedback_progress(
                 self.steps,
                 self.journal.journal.events,
                 self.state.attempt_id,
-                enabled=self.options.workflow,
+                enabled=done_checks_enabled(self.options),
             ),
             workspace=workspace,
             evidence_files={name: digest(content) for name, content in evidence.items()},
@@ -1241,7 +1248,7 @@ class TrialExecution:
         ]
         if self.state.runtime is not None:
             sources.append(("transport", Path(self.state.runtime)))
-        sources.append(("inspection", self.inspection_root))
+        sources.append((DONE_CHECKS_DIR, self.done_check_root))
         for name, root in sources:
             if not root.exists():
                 continue

@@ -1,6 +1,6 @@
 # Experiments and captured trials
 
-The design decisions behind case workflows, inspections, fix-it replies and dialog
+The design decisions behind follow-ups, done checks, nudges and dialog
 answering are in docs/decisions/0003-case-workflows.md, amended by
 docs/decisions/0004-feedback-only-inspection.md.
 
@@ -229,47 +229,55 @@ rates. A rate may carry a `long_prompt` tier that applies to a single request wh
 total input (uncached input, cache reads and cache writes) exceeds
 `above_total_input_tokens`, and the charge's reason says when it applied. A record
 not known to cover a single request of such a model, including every simulated user,
-judge and inspector call, stays unpriced. These are saved
+judge and done-check judge call, stays unpriced. These are saved
 grading inputs, interpreted by explicit `grade` or
 `run --grade`, and are not current market pricing. The convenience flag rejects
 status-only requests, incomplete capture and unresolved cleanup. It preserves
 the run ID and evidence on failure or cancellation; normal `run` stays
 capture-only. See [results.md](results.md).
 
-## Case workflows
+## Follow-ups and done checks
 
-`RunOptions.workflow` (default false, dropped from the frozen options when false)
-turns on the done-check, nudging and the case's follow-ups. `run --workflow` sets
-it for a plain `run`; `bench` sets it by default and `--no-workflow` turns it off, so
-the launch check also skips probing slash steps (bench.py).
+Done checks and nudges run whenever `RunOptions.budget.max_done_checks` is above 0
+(`feedback_loop.done_checks_enabled`). `RunOptions.follow_ups` (default false,
+dropped from the frozen options when false) adds the case's follow-ups on top
+(`follow_ups_enabled`, which also needs done checks). `run --follow-ups` sets it for
+a plain `run`; `bench` and `baseline` set it by default and `bench --no-follow-ups`
+turns it off, so the launch check also skips probing slash follow-ups (bench.py).
+Without follow-ups the reached phases still come from the done checks.
+`max_done_checks: 0` (`bench --max-done-checks 0` or `run --max-done-checks 0`)
+turns the whole loop off: no done check, nudge or follow-up runs, no done-check
+judge is loaded, every phase counts as reached and the simulated user's done ends
+the attempt with `simulated_user_stop`.
 
 `RunOptions.budget` (`RunBudget`, always recorded) holds the attempt budgets:
 `max_turns` (60) caps accepted agent turns, `max_user_replies` (40) caps simulated user
-calls and `max_inspections` (20) caps inspections. `bench --max-turns`,
-`--max-user-replies` and `--max-inspections` set them; a plain `run` uses the
-defaults. `bench --budget-from PILOT_RUN` instead derives each figure as
+calls and `max_done_checks` (20, 0 to 1000) caps done checks. `bench --max-turns`,
+`--max-user-replies` and `--max-done-checks` set them; a plain `run` uses the
+defaults except for `run --max-done-checks`. `bench --budget-from PILOT_RUN` instead derives each figure as
 ceil(used × 1.5) + 5 (capped at the field's maximum) from the pilot's single attempt,
 refuses unless that attempt passed, prints the derivation, and records the pilot in
 `RunOptions.pilot_run`; it cannot be combined with the three flags. Exhausting one ends the attempt with `turn_budget`, `simulated_user_budget` or
-`inspection_budget`; the simulated user recipe's own call and time limits still end it
+`done_check_budget`; the simulated user recipe's own call and time limits still end it
 with `role_budget`. `bench` freezes its simulated user recipe with a fixed ceiling
 of 100 calls, so the reply budget is not part of the experiment ID. Neither the
-workflow setting nor the budget is part of the experiment ID: `bench` resumes or
-reports only an earlier run of the same experiment whose frozen `RunOptions.workflow`
+follow-up setting nor the budget is part of the experiment ID: `bench` resumes or
+reports only an earlier run of the same experiment whose frozen `RunOptions.follow_ups`
 and `RunOptions.budget` both match this invocation.
 
-`bench --inspector MODEL[@EFFORT]` sets `ScoringConfig.inspector`; without it,
-inspection falls back to the judge. Experiment creation already refuses judged
-criteria when there is no judge. A run with workflows on is refused before
+`bench --done-check-judge MODEL[@EFFORT]` sets `ScoringConfig.done_check_judge`; without it,
+done checks fall back to the judge, and a done-check judge is needed only when
+`max_done_checks` is above 0. Experiment creation already refuses judged
+criteria when there is no judge. A run with follow-ups on is refused before
 launch when a slash follow-up targets an agent other than Claude or Codex on its
 live config. A new run is also refused, before it is reserved, when a Codex variant's
-slash step names a skill with no `skills/<name>/SKILL.md` (or bundled
+slash follow-up names a skill with no `skills/<name>/SKILL.md` (or bundled
 `skills/.system/<name>/SKILL.md`) in the live Codex config. Once
 `_prepare_live_config` returns the run's manifests, `run_experiment` repeats that
 check against the Codex snapshot manifest's `skills` (`require_snapshot_skills`);
 this check is authoritative and also covers resumed runs. Every one of these checks,
 and `bench`'s launch check against its check snapshot, takes each variant's
-required skills from `codex_workflow_skills(workflow_plan(...))`. Both refusals name every blocked variant and every
+required skills from `codex_follow_up_skills(follow_up_plan(...))`. Both refusals name every blocked variant and every
 missing skill. `_prepare_live_config` takes a resumed run's manifests from the
 journal's first `live-config` event per agent, not from the snapshot's
 `manifest.json`, and raises `SnapshotChangedError` (`snapshot_changed`, exit 1)
@@ -280,8 +288,8 @@ every attempt through `LaunchOptions.live` (`LiveSnapshots`), and each attempt
 materializes from its agent's journaled manifest and checks again; a live
 profile with no recorded manifest is refused. A missing skill raises
 `MissingSkillError` (`missing_skill`, exit 2); `bench` adds `--new-run` advice
-to either error when it was resuming a run. With workflows off,
-or a case with no effective workflow, the loop below never runs.
+to either error when it was resuming a run. With done checks off the loop below never runs; with follow-ups off or a case
+without follow-ups it runs without `deliver_prompt`.
 
 A decision may carry `stop_kind` (`"done"`, the default, or `"declined"` when the
 simulated user will not approve what was asked) and `choices` (dialog answers). Both
@@ -289,28 +297,28 @@ are dropped from serialization at their defaults, so existing
 scripts and recorded calls keep their bytes. A simulated user `stop` with `stop_kind:
 "done"` is a done point; script exhaustion and script divergence are not — they
 carry `stop_kind: "declined"` and end the run with `stop_reason: "simulated_user_stop"`
-as today. Without workflows every stop ends the run as `simulated_user_stop`.
+as today. With `max_done_checks: 0` every stop ends the run as `simulated_user_stop`.
 
-At a done point the runner inspects the live workspace (inspection.py): every
+At a done point the runner runs a done check on the live workspace (done_checks.py): every
 criterion of the case's phases gets a `FactJudgment` (`criterion_id`, `met`, `unmet`
 or `unclear`, an observation of at most 600 characters and evidence). Criteria with a
 verifier run
 it on a snapshot and share final grading's classifier (`result_models.verifier_verdict`):
 a pass is met; a failure, crash, import or syntax error, signal, kill at its output
-bound or timeout before the inspection deadline is unmet; a verifier that could not be
-launched or restored is unclear, and an inspection that leaves a must verifier
+bound or timeout before the done-check deadline is unmet; a verifier that could not be
+launched or restored is unclear, and a done check that leaves a must verifier
 unclear without nudging is journaled as an `unavailable` step (the run continues, but
 it never counts as a right-first-time pass); an unconfirmed cleanup, changed hidden inputs or the
-inspection deadline make the inspection unavailable. The other criteria go to one
-inspector call (with `pass_if` and the case's `[graders] context`) whose output bound
+done-check deadline make the done check unavailable. The other criteria go to one
+done-check judge call (with `pass_if` and the case's `[graders] context`) whose output bound
 grows with the criterion count (`fact_judge_recipe`); a malformed call or a missing
 criterion ID is
-retried once, then the inspection is unavailable. A judgment without evidence counts
+retried once, then the done check is unavailable. A judgment without evidence counts
 as unclear, and unclear criteria are judged once more in a second call holding only
-them; still unclear, they are neither nudged nor counted as met. An inspection is
+them; still unclear, they are neither nudged nor counted as met. A done check is
 reused, without calls, only when its `input_digest` (snapshot digest, the
-inspector's transcript, the criterion set and the case's `[graders] context`) equals that of an earlier completed
-inspection in the attempt. Then `next_workflow_action` (workflow.py) decides:
+done-check judge's transcript, the criterion set and the case's `[graders] context`) equals that of an earlier completed
+done check in the attempt. Then `next_feedback_action` (feedback_loop.py) decides:
 
 - The blocking phase is the earliest declared phase with an `unmet` must criterion,
   so a regression in an earlier phase blocks again. Unclear criteria never block.
@@ -322,75 +330,76 @@ inspection in the attempt. Then `next_workflow_action` (workflow.py) decides:
   `/name args` as the skill mention `$name args` (`drivers.dialogs.delivered_prompt`); that text
   is typed, matched against the accepted `UserMessage` and kept as the prompt
   event's `delivered_text` field, which is dropped when the prompt went out verbatim.
-  Every later done point inspects again, so the last follow-up is always followed
-  by a closing inspection.
-- `nudge`: the simulated user gets a fix-it request. `SimulatedUserInput.nudges` holds the
+  Every later done point runs a done check again, so the last follow-up is always
+  followed by a closing done check.
+- `nudge`: the simulated user is asked to nudge the agent. `SimulatedUserInput.nudges` holds the
   blocking phase's unmet criteria as `NudgedCriterion`s (`criterion_id`, `user_knows`
   and a fixed `outcome`, `not met` or `check crashed`; never `pass_if`, a verifier's
   output or the judge's observation), and the instruction replaces
-  "stop when the work is done" with the describe-what-you-saw fix-it rules. Citations
+  "stop when the work is done" with the describe-what-you-saw nudge rules. Citations
   outside the handed set are kept, not rejected. A `stop` returned with nudged criteria
   is recorded as a failed call with error `stop_with_findings` and retried once with
   `SimulatedUserInput.correction` saying why the stop was rejected. A second such stop
   does not end the attempt: the runner sends a fixed, neutral reply
-  (`FALLBACK_FIX_REPLY`, which quotes nothing from the inspection) and records it as a
+  (`FALLBACK_NUDGE_REPLY`, which quotes nothing from the done check) and records it as a
   `simulated-user-fallback` journal event.
-  Pacing belongs to the harness, not the voice: a fix-it request hands over one
+  Pacing belongs to the harness, not the voice: a nudge hands over one
   phase's criteria and carries no message-count or one-at-a-time rule, so a voice
   profile must not tell the simulated user how many criteria to share.
 - `complete`: no phase blocks and no follow-up is pending; stop with
-  `stop_reason: "workflow_complete"`.
+  `stop_reason: "done_check_passed"`.
 
 A `declined` stop ends the run as `simulated_user_stop`. Native events are ingested before
-and after each inspection and terminal-owned processes are published. If events
-arrived meanwhile, the inspection reruns once and is then unavailable. The inspector
-transcript comes from the driver's native events so far, falling back to the
-dialogue. An unavailable inspection stops with `inspection_unavailable`, unless the
-run was cancelled (`cancelled`). Inspection wall time does not count against the
+and after each done check and terminal-owned processes are published. If events
+arrived meanwhile, the done check reruns once and is then unavailable. The done-check
+judge's transcript comes from the driver's native events so far, falling back to the
+dialogue. An unavailable done check stops with `done_check_unavailable`, unless the
+run was cancelled (`cancelled`). Done-check wall time does not count against the
 agent: the agent deadline and the driver deadline move by it and
-`agent_seconds` excludes it. An inspection has its own deadline of
-`max(600 s, inspector total_seconds)`.
+`agent_seconds` excludes it. A done check has its own deadline of
+`max(600 s, done-check judge total_seconds)`.
 
 Simulated user budgets, elapsed time and call indexes count only `role: "simulated_user"`
-calls, so scripted fixtures stay aligned. Inspection judge calls join the attempt's
-calls as `role: "judge"`, with their own per-inspection index (shared by an
-`events_arrived` rerun and the unclear re-judge, so one inspection stays within
-`max_calls`) and a deadline of `min(inspection deadline, now + call_seconds)`;
-grading prices them with the inspector (or judge) recipe under the judge role.
-Private inspection material lives
+calls, so scripted fixtures stay aligned. Done-check judge calls join the attempt's
+calls as `role: "judge"`, with their own per-done-check index (shared by an
+`events_arrived` rerun and the unclear re-judge, so one done check stays within
+`max_calls`) and a deadline of `min(done-check deadline, now + call_seconds)`;
+grading prices them with the done-check judge (or judge) recipe under the judge role.
+Private done-check material lives
 in a fresh directory under the store's `scratch/`. Recovery removes a kept
 directory once dryheave's own judge and verifier cleanup records in it report every
 writer stopped or every recorded writer has since exited; it never reads the copied
 workspace. Retained judge and verifier artifacts (regular files and directories
 only; links and special files are skipped) live under
-`runs/RUN_ID/inspections/ATTEMPT_ID/`, outside the attempt tree, and are copied into
-the capture's `evidence/inspection/` once the agent has stopped.
+`runs/RUN_ID/done-checks/ATTEMPT_ID/` (`done_checks.DONE_CHECKS_DIR`), outside the attempt tree, and are copied into
+the capture's `evidence/done-checks/` once the agent has stopped.
 
-Journal events: `inspection-intent` (inspection ID, turn and private paths) before
-each inspection and `fact-inspection` (`FactInspection`: ID, turn, snapshot and input
+Journal events: `done-check-intent` (done-check ID, turn and private paths) before
+each done check and `done-check` (`DoneCheck`: ID, turn, snapshot and input
 digests, `completed` or `unavailable`, the judgments) after it; `nudge` (`NudgeEvent`:
 the simulated user call, phase, handed criterion IDs, the simulated user's own citations, cause
-`fix_request` or `fallback`, the turn: accepted turns before the reply was sent, the
-same count its `fix_requested` workflow step records, and `accepted`) once the
-agent accepts a fix-it reply, or with `accepted: false` when the terminal never
+`simulated_user` or `fallback`, the turn: accepted turns before the reply was sent, the
+same count its `nudged` feedback event records, and `accepted`) once the
+agent accepts a nudge reply, or with `accepted: false` when the terminal never
 accepted it, which still credits the criteria as nudged;
-and `workflow-step` (one `WorkflowEvent` and the position after it). An intent with
-no result is unknown (`workflow.inspection_records`). None of them reuse grading
-event names, so grading after an inspected run still invokes its own judge.
-`AttemptState.workflow_position` (dropped when None) counts delivered follow-ups
-and is the only workflow field in the attempt state. Inspect `WorkflowEvent`s use the
-inspection ID as `follow_up_id` and record `passed`, `failed` (an unmet must
-criterion) or `unavailable`, the unmet criterion IDs, the judge call IDs and the inspection wall
-time; each accepted fix-it reply adds a `fix_requested` event whose `follow_up_id` is
-the nudged phase, naming its simulated user calls. The capture's `workflow`
-(`WorkflowProgress`: follow-up IDs, position, events) is rebuilt from `workflow-step` events at capture,
+and `feedback` (one `FeedbackEvent` and the position after it). An intent with
+no result is unknown (`feedback_loop.done_check_records`). None of them reuse grading
+event names, so grading after a done-checked run still invokes its own judge.
+`AttemptState.follow_up_position` (dropped when None) counts delivered follow-ups
+and is the only feedback field in the attempt state. `done_check` `FeedbackEvent`s use the
+done-check ID as `follow_up_id` and record `passed`, `failed` (an unmet must
+criterion) or `unavailable`, the unmet criterion IDs, the judge call IDs and the done-check wall
+time; each accepted nudge reply adds a `nudged` event whose `follow_up_id` is
+the nudged phase, naming its simulated user calls. Delivered follow-ups are
+`follow_up` events. The capture's `feedback`
+(`FeedbackProgress`: follow-up IDs, position, events) is rebuilt from `feedback` events at capture,
 including when recovery captures an interrupted attempt. Interrupted attempts are
 never resumed mid-interaction.
 
 ### Selection dialogs
 
 When a Claude turn shows a question dialog (`structured_input`), the runner asks the
-simulated user to answer it whether or not workflows are on. `SimulatedUserInput.dialog`
+simulated user to answer it whether or not done checks are on. `SimulatedUserInput.dialog`
 carries the parsed question, option labels, `multi_select` and `allows_text`;
 `if_asked` is the hint of the follow-up being delivered or, failing that, of the
 most recent follow-up before the current position. The dialogue ends with the
@@ -403,11 +412,11 @@ stops with `needs_input`. A plain reply with empty text is likewise a failed
 `empty_reply` call. The driver applies a valid answer and the same turn continues;
 a dialog it cannot parse or cannot verify on screen stops with `needs_input`.
 
-Each verified answer journals a `workflow-step` event with kind `dialog`, outcome
+Each verified answer journals a `feedback` event with kind `dialog`, outcome
 `answered`, the accepted turn count and its simulated user call IDs. Its `follow_up_id` is
 the hint's follow-up, or `dialog` when there is none. Recording does not move
-`workflow_position`. Without a workflow the capture keeps `workflow` None unless a
-dialog was answered; then it holds a `WorkflowProgress` with no steps, position 0 and
+`follow_up_position`. Without done checks the capture keeps `feedback` None unless a
+dialog was answered; then it holds a `FeedbackProgress` with no follow-ups, position 0 and
 the dialog events.
 
 ### Screen answers
@@ -459,7 +468,7 @@ actions and `SCREEN_WAITS` (4) busy waits, and the whole loop at most
 `SCREEN_STEPS` (32) steps; exceeding either stops with `needs_input`. Each step
 journals a `screen-step` event (call ID, kind, action, target, resulting state and
 reason). A screen left after at least one sent key records its own `dialog`
-`answered` workflow event with that screen's simulated user call IDs, like a selection
+`answered` feedback event with that screen's simulated user call IDs, like a selection
 dialog, as soon as the next screen appears, even if that one is then judged an
 approval; leaving through cancellation, timeout, agent exit or a lost key
 acknowledgement records none, and a lost acknowledgement stops with `needs_input`.

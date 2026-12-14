@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 from dryheave.cases import FollowUpStep, load_frozen_case
+from dryheave.cases import follow_ups as case_follow_ups
 from dryheave.constants import MAX_RUNTIME_PATH_BYTES
 from dryheave.errors import DryheaveError, InputError
 from dryheave.experiment_models import FrozenExperiment
 from dryheave.experiments import inspect_experiment, load_experiment
+from dryheave.feedback_loop import follow_ups_enabled, require_follow_up_skills, slash_steps
 from dryheave.host import HostContext
 from dryheave.journals import RunStore
 from dryheave.live_config import (
@@ -33,7 +35,6 @@ from dryheave.runner_models import CapturedAttempt, RunOptions, RunSummary
 from dryheave.runner_recovery import recover_attempt
 from dryheave.runner_state import ExecutionJournal
 from dryheave.storage import ObjectStore
-from dryheave.workflow import require_workflow_skills, slash_steps, workflow_steps
 
 
 def load_capture(store: ObjectStore, reference: str) -> CapturedAttempt:
@@ -131,30 +132,28 @@ class SlashTrial(NamedTuple):
     skill_names: tuple[str, ...]
 
 
-class WorkflowPlan(NamedTuple):
-    workflows: dict[str, tuple[FollowUpStep, ...]]
+class FollowUpPlan(NamedTuple):
+    follow_ups: dict[str, tuple[FollowUpStep, ...]]
     slash_trials: tuple[SlashTrial, ...]
 
 
-def workflow_plan(store: ObjectStore, experiment: FrozenExperiment) -> WorkflowPlan:
+def follow_up_plan(store: ObjectStore, experiment: FrozenExperiment) -> FollowUpPlan:
     cases = {
         case_id: load_frozen_case(store, case_id)
         for case_id in sorted({trial.case_id for trial in experiment.trials})
     }
-    workflows = {
-        case_id: workflow_steps(case.case, enabled=True) for case_id, case in cases.items()
-    }
+    steps = {case_id: case_follow_ups(case.case) for case_id, case in cases.items()}
     skill_names = {
-        case_id: tuple(step.skill_name for step in slash_steps(steps) if step.skill_name)
-        for case_id, steps in workflows.items()
+        case_id: tuple(step.skill_name for step in slash_steps(case_steps) if step.skill_name)
+        for case_id, case_steps in steps.items()
     }
     trials = [trial for trial in experiment.trials if skill_names[trial.case_id]]
     recipes = {
         profile: load_profile(store, profile).recipe
         for profile in {trial.profile_id for trial in trials}
     }
-    return WorkflowPlan(
-        workflows,
+    return FollowUpPlan(
+        steps,
         tuple(
             SlashTrial(trial.variant, recipes[trial.profile_id], skill_names[trial.case_id])
             for trial in trials
@@ -162,18 +161,17 @@ def workflow_plan(store: ObjectStore, experiment: FrozenExperiment) -> WorkflowP
     )
 
 
-def require_workflow_support(plan: WorkflowPlan) -> None:
+def require_follow_up_support(plan: FollowUpPlan) -> None:
     if not all(
         trial.recipe.agent == AgentKind.CLAUDE or trial.recipe.live_codex
         for trial in plan.slash_trials
     ):
         raise InputError(
-            "Slash-command workflow prompts are only delivered to Claude and to Codex "
-            "on its live config."
+            "Slash-command follow-ups are only delivered to Claude and to Codex on its live config."
         )
 
 
-def codex_workflow_skills(plan: WorkflowPlan) -> dict[str, tuple[str, ...]]:
+def codex_follow_up_skills(plan: FollowUpPlan) -> dict[str, tuple[str, ...]]:
     skills: dict[str, tuple[str, ...]] = {}
     for trial in plan.slash_trials:
         if trial.recipe.agent == AgentKind.CODEX:
@@ -183,8 +181,8 @@ def codex_workflow_skills(plan: WorkflowPlan) -> dict[str, tuple[str, ...]]:
     return skills
 
 
-def require_snapshot_skills(plan: WorkflowPlan, manifest: LiveConfigManifest) -> None:
-    require_workflow_skills("Codex", codex_workflow_skills(plan), manifest.skills)
+def require_snapshot_skills(plan: FollowUpPlan, manifest: LiveConfigManifest) -> None:
+    require_follow_up_skills("Codex", codex_follow_up_skills(plan), manifest.skills)
 
 
 @contextmanager
@@ -226,9 +224,7 @@ def run_experiment(  # noqa: PLR0913
             raise InputError("Offline fixture mode requires a frozen agent fixture.")
         if retry:
             raise InputError("Explicit retry requires --resume RUN_ID.")
-        _require_workflow_inputs(
-            selected_workflow_plan(store, experiment, enabled=selected.workflow), host
-        )
+        _require_follow_up_inputs(selected_follow_up_plan(store, experiment, selected), host)
         resume = RunStore(store.root).create(identifier)
         print(f"dryheave run reserved: {resume}", file=sys.stderr, flush=True)
     cancelled = cancelled or threading.Event()
@@ -260,7 +256,7 @@ def run_experiment(  # noqa: PLR0913
             manifests = _prepare_live_config(store, execution, experiment, host)
             if AgentKind.CODEX in manifests and execution.options is not None:
                 require_snapshot_skills(
-                    selected_workflow_plan(store, experiment, enabled=execution.options.workflow),
+                    selected_follow_up_plan(store, experiment, execution.options),
                     manifests[AgentKind.CODEX],
                 )
             _run_trials(
@@ -277,17 +273,19 @@ def run_experiment(  # noqa: PLR0913
         return result
 
 
-def selected_workflow_plan(
-    store: ObjectStore, experiment: FrozenExperiment, *, enabled: bool
-) -> WorkflowPlan:
-    return workflow_plan(store, experiment) if enabled else WorkflowPlan({}, ())
+def selected_follow_up_plan(
+    store: ObjectStore, experiment: FrozenExperiment, options: RunOptions
+) -> FollowUpPlan:
+    return (
+        follow_up_plan(store, experiment) if follow_ups_enabled(options) else FollowUpPlan({}, ())
+    )
 
 
-def _require_workflow_inputs(plan: WorkflowPlan, host: HostContext) -> None:
-    require_workflow_support(plan)
-    skills = codex_workflow_skills(plan)
+def _require_follow_up_inputs(plan: FollowUpPlan, host: HostContext) -> None:
+    require_follow_up_support(plan)
+    skills = codex_follow_up_skills(plan)
     if skills:
-        require_workflow_skills(
+        require_follow_up_skills(
             "Codex",
             skills,
             codex_skills(live_source(AgentKind.CODEX, host.environment, host.home).root),

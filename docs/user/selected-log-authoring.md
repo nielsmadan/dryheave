@@ -454,13 +454,13 @@ dryheave run comparison --grade --json
 ```
 
 These model IDs are explicit example choices, not auto-discovered current defaults.
-`experiment setup` freezes no judge or inspector, so it
+`experiment setup` freezes no judge or done-check judge, so it
 accepts only a case whose facts all have verifiers. `run` ignores pilots: it has no
 `--budget-from` or budget flags, uses the default budget (60 turns, 40 simulated user
-replies, 20 inspections) capped by the simulated user's frozen call and time limits, and
-runs the inspection loop only with `--workflow`. To match a bench pilot's setup, pass
+replies, 20 done checks) capped by the simulated user's frozen call and time limits, and
+delivers the case's follow-ups only with `--follow-ups`; done checks run either way. To match a bench pilot's setup, pass
 `--simulated-user-max-calls 40 --simulated-user-call-seconds 180 --simulated-user-total-seconds 3600`
-and run `dryheave run comparison --workflow --grade --json`. Add only explicitly selected `--config`, `--instruction`,
+and run `dryheave run comparison --follow-ups --grade --json`. Add only explicitly selected `--config`, `--instruction`,
 `--skill` and `--plugin` inputs to profile creation. Both profiles retain the same
 selected bytes and runtime references. Haiku has no effort flag; deriving back
 from Sonnet needs `--model claude-haiku-4-5-20251001 --clear-effort`.

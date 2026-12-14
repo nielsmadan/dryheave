@@ -6,17 +6,17 @@ from dryheave.fact_metrics import (
     AttemptFacts,
     Exchange,
     attempt_outcome,
-    corrections,
     criterion_credits,
     derived_budget,
     fact_account,
     mentioned_criteria,
+    nudge_rounds_by_phase,
     reached_phases,
     regressions,
     right_first_time,
     unaided_score,
 )
-from dryheave.judges import FactInspection, FactJudgment, NudgeEvent
+from dryheave.judges import DoneCheck, FactJudgment, NudgeEvent
 from dryheave.result_models import CriterionResult
 from dryheave.runner_models import RunBudget
 
@@ -66,9 +66,9 @@ def results(**verdicts):
     }
 
 
-def inspection(identifier, digest, **verdicts):
-    return FactInspection(
-        inspection_id=identifier,
+def done_check(identifier, digest, **verdicts):
+    return DoneCheck(
+        done_check_id=identifier,
         turn=1,
         snapshot_digest=digest,
         input_digest=identifier,
@@ -80,7 +80,7 @@ def inspection(identifier, digest, **verdicts):
     )
 
 
-def nudge(*identifiers, phase="fix", cause="fix_request", accepted=True):
+def nudge(*identifiers, phase="fix", cause="simulated_user", accepted=True):
     return NudgeEvent(
         call_id="s-1",
         phase=phase,
@@ -141,14 +141,14 @@ def test_a_nudged_criterion_scores_a_quarter_however_many_nudges_it_took():
         AttemptFacts(
             case=CASE,
             results=results(comma="met", name="met", readme="met"),
-            inspections=(),
+            done_checks=(),
             nudges=(nudge("comma"), nudge("comma", cause="fallback"), nudge("comma")),
             exchanges=(Exchange(nudged=True, criterion_ids=("comma",)),),
-            workflow=False,
+            with_done_checks=False,
         )
     )
     by_id = {item.criterion_id: item for item in account.facts}
-    assert (by_id["comma"].credit, by_id["comma"].raised) == ("nudged", 3)
+    assert (by_id["comma"].credit, by_id["comma"].nudges) == ("nudged", 3)
     assert account.unaided_score == pytest.approx((0.25 + 1 + 1) / 3)
 
 
@@ -157,10 +157,10 @@ def test_a_nudge_the_terminal_never_accepted_still_counts_as_nudged():
         AttemptFacts(
             case=CASE,
             results=results(comma="met", name="met", readme="met"),
-            inspections=(),
+            done_checks=(),
             nudges=(nudge("comma", accepted=False),),
             exchanges=(Exchange(nudged=True, criterion_ids=("comma",)),),
-            workflow=False,
+            with_done_checks=False,
         )
     )
     by_id = {item.criterion_id: item for item in account.facts}
@@ -172,30 +172,30 @@ def test_unaided_score_is_none_without_a_scored_fact():
     assert unaided_score({"a": "unreached", "b": "unreached"}) is None
 
 
-def test_reached_phases_follow_the_furthest_blocking_phase_and_all_without_workflow():
+def test_reached_phases_follow_the_furthest_blocking_phase_and_all_without_done_checks():
     first = {"comma": "unmet", "readme": "unmet"}
     later = {"comma": "met", "name": "met", "readme": "unmet"}
-    assert reached_phases(CASE, (), workflow=True) == ("fix",)
-    assert reached_phases(CASE, (first,), workflow=True) == ("fix",)
-    assert reached_phases(CASE, (first, later), workflow=True) == ("fix", "docs")
-    assert reached_phases(CASE, (later, first), workflow=True) == ("fix", "docs")
-    assert reached_phases(CASE, (first,), workflow=False) == ("fix", "docs")
+    assert reached_phases(CASE, (), with_done_checks=True) == ("fix",)
+    assert reached_phases(CASE, (first,), with_done_checks=True) == ("fix",)
+    assert reached_phases(CASE, (first, later), with_done_checks=True) == ("fix", "docs")
+    assert reached_phases(CASE, (later, first), with_done_checks=True) == ("fix", "docs")
+    assert reached_phases(CASE, (first,), with_done_checks=False) == ("fix", "docs")
 
 
 def test_regressions_count_met_to_unmet_only_when_the_snapshot_changed():
-    inspections = (
-        inspection("i-1", "d1", comma="met", name="met"),
-        inspection("i-2", "d1", comma="unmet", name="met"),
-        inspection("i-3", "d2", comma="unmet", name="unmet"),
-        inspection("i-4", "d3", comma="met", name="met"),
-        inspection("i-5", "d4", comma="unmet", name="unclear"),
+    checks = (
+        done_check("i-1", "d1", comma="met", name="met"),
+        done_check("i-2", "d1", comma="unmet", name="met"),
+        done_check("i-3", "d2", comma="unmet", name="unmet"),
+        done_check("i-4", "d3", comma="met", name="met"),
+        done_check("i-5", "d4", comma="unmet", name="unclear"),
     )
-    assert regressions(inspections) == {"name": 1, "comma": 1}
+    assert regressions(checks) == {"name": 1, "comma": 1}
 
 
-def test_right_first_time_skips_unavailable_inspections():
-    unavailable = FactInspection(
-        inspection_id="i-0",
+def test_right_first_time_skips_unavailable_done_checks():
+    unavailable = DoneCheck(
+        done_check_id="i-0",
         turn=1,
         snapshot_digest=None,
         input_digest=None,
@@ -203,18 +203,21 @@ def test_right_first_time_skips_unavailable_inspections():
         error="deadline_exhausted",
     )
     assert right_first_time(()) == {}
-    assert right_first_time((unavailable, inspection("i-1", "d1", comma="unmet"))) == {
+    assert right_first_time((unavailable, done_check("i-1", "d1", comma="unmet"))) == {
         "comma": "unmet"
     }
 
 
-def test_corrections_group_rounds_and_nudged_criteria_by_phase():
+def test_nudge_rounds_group_rounds_and_nudged_criteria_by_phase():
     nudges = (
         nudge("comma", "name"),
         nudge("comma", cause="fallback"),
         nudge("readme", phase="docs"),
     )
-    assert [(item.phase, item.rounds, item.raised) for item in corrections(CASE, nudges)] == [
+    assert [
+        (item.phase, item.rounds, item.criterion_ids)
+        for item in nudge_rounds_by_phase(CASE, nudges)
+    ] == [
         ("fix", 2, ("comma", "name")),
         ("docs", 1, ("readme",)),
     ]
@@ -225,15 +228,15 @@ def test_fact_account_combines_credits_rounds_and_right_first_time():
         AttemptFacts(
             case=CASE,
             results=results(comma="met", name="met", tone="met", style="met", readme="unmet"),
-            inspections=(inspection("i-1", "d1", comma="unmet", name="met", readme="unmet"),),
+            done_checks=(done_check("i-1", "d1", comma="unmet", name="met", readme="unmet"),),
             nudges=(nudge("comma"),),
             exchanges=(Exchange(nudged=False, criterion_ids=("name",)), Exchange(True, ("comma",))),
-            workflow=True,
+            with_done_checks=True,
         )
     )
     assert account.reached_phases == ("fix",)
     assert account.unreached_phases == ("docs",)
-    assert (account.user_replies, account.fix_rounds) == (1, 1)
+    assert (account.user_replies, account.nudge_rounds) == (1, 1)
     assert account.unaided_score == pytest.approx((0.25 + 0.75) / 2)
     assert [item["credit"] for item in account.model_dump(mode="json")["facts"]] == [
         "nudged",
@@ -243,7 +246,7 @@ def test_fact_account_combines_credits_rounds_and_right_first_time():
         "unreached",
     ]
     by_id = {item.criterion_id: item for item in account.facts}
-    assert (by_id["comma"].credit, by_id["comma"].raised, by_id["comma"].right_first_time) == (
+    assert (by_id["comma"].credit, by_id["comma"].nudges, by_id["comma"].right_first_time) == (
         "nudged",
         1,
         "unmet",
@@ -260,10 +263,10 @@ def test_fact_account_has_no_unaided_score_when_a_scored_fact_has_no_settled_ver
         AttemptFacts(
             case=CASE,
             results=results(**verdicts),
-            inspections=(),
+            done_checks=(),
             nudges=(),
             exchanges=(),
-            workflow=False,
+            with_done_checks=False,
         )
     )
     assert account.unaided_score is None
@@ -271,10 +274,10 @@ def test_fact_account_has_no_unaided_score_when_a_scored_fact_has_no_settled_ver
         AttemptFacts(
             case=CASE,
             results=results(comma="met", name="met", readme="met"),
-            inspections=(),
+            done_checks=(),
             nudges=(),
             exchanges=(),
-            workflow=False,
+            with_done_checks=False,
         )
     )
     assert settled.unaided_score == 1.0
@@ -286,10 +289,10 @@ def test_fact_account_with_every_phase_unreached_has_no_unaided_score():
         AttemptFacts(
             case=case,
             results={},
-            inspections=(),
+            done_checks=(),
             nudges=(),
             exchanges=(),
-            workflow=True,
+            with_done_checks=True,
         )
     )
     assert (account.unaided_score, account.reached_phases) == (None, ("fix",))
@@ -301,7 +304,7 @@ ALL_MET = {"comma": "met", "name": "met", "tone": "met", "readme": "met"}
 @pytest.mark.parametrize(
     ("verdicts", "reached", "stop", "expected"),
     [
-        (ALL_MET, ("fix", "docs"), "workflow_complete", ("pass", "all_met")),
+        (ALL_MET, ("fix", "docs"), "done_check_passed", ("pass", "all_met")),
         ({**ALL_MET, "comma": "unmet"}, ("fix",), "simulated_user_stop", ("fail", "unmet")),
         ({**ALL_MET, "comma": "unmet"}, ("fix",), "turn_budget", ("fail", "budget_exhausted")),
         (
@@ -313,13 +316,13 @@ ALL_MET = {"comma": "met", "name": "met", "tone": "met", "readme": "met"}
         (
             {**ALL_MET, "readme": "unmet"},
             ("fix",),
-            "inspection_budget",
-            ("indeterminate", "phase_unreached"),
+            "done_check_budget",
+            ("fail", "budget_exhausted"),
         ),
         (
             {**ALL_MET, "readme": "unmet"},
             ("fix",),
-            "inspection_unavailable",
+            "done_check_unavailable",
             ("indeterminate", "phase_unreached"),
         ),
         (
@@ -370,13 +373,13 @@ def test_attempt_outcome_rules(verdicts, reached, stop, expected):
 
 def test_an_unmet_nice_to_have_never_fails_the_attempt():
     assert attempt_outcome(
-        CASE, results(**ALL_MET, style="unmet"), ("fix", "docs"), "workflow_complete"
+        CASE, results(**ALL_MET, style="unmet"), ("fix", "docs"), "done_check_passed"
     ) == ("pass", "all_met")
 
 
 def test_derived_budget_adds_half_and_five_and_stays_within_the_run_budget_bounds():
-    assert derived_budget(turns=10, user_replies=3, inspections=0) == RunBudget(
-        max_turns=20, max_user_replies=10, max_inspections=5
+    assert derived_budget(turns=10, user_replies=3, done_checks=0) == RunBudget(
+        max_turns=20, max_user_replies=10, max_done_checks=5
     )
-    assert derived_budget(turns=7, user_replies=70, inspections=999).max_user_replies == 100
-    assert derived_budget(turns=7, user_replies=1, inspections=999).max_inspections == 1000
+    assert derived_budget(turns=7, user_replies=70, done_checks=999).max_user_replies == 100
+    assert derived_budget(turns=7, user_replies=1, done_checks=999).max_done_checks == 1000

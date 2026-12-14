@@ -5,10 +5,11 @@ from pathlib import Path
 import psutil
 
 from dryheave.attempt_layout import ROLES
+from dryheave.done_check_scratch import writers_confirmed_stopped
 from dryheave.drivers.models import CleanupReport, ProcessIdentity
 from dryheave.errors import InputError
+from dryheave.feedback_loop import DONE_CHECK_INTENT_EVENT
 from dryheave.filesystem import directory_names
-from dryheave.inspection_scratch import writers_confirmed_stopped
 from dryheave.journals import RunStore
 from dryheave.models import TrialStage
 from dryheave.process_ownership import ProcessOwner
@@ -17,7 +18,6 @@ from dryheave.role_runtime import reconcile_runtimes
 from dryheave.runner_models import AttemptState
 from dryheave.runner_state import ExecutionJournal
 from dryheave.storage import ObjectStore
-from dryheave.workflow import INSPECTION_INTENT_EVENT
 
 ACTIVE_STAGES = {
     TrialStage.RESERVED,
@@ -34,10 +34,10 @@ def cleanup_resolved(report: CleanupReport | None) -> bool:
     )
 
 
-def _inspection_scratch_paths(execution: ExecutionJournal, attempt_id: str) -> tuple[Path, ...]:
+def _done_check_scratch_paths(execution: ExecutionJournal, attempt_id: str) -> tuple[Path, ...]:
     paths: list[Path] = []
     for event in execution.journal.events:
-        if event.attempt_id != attempt_id or event.event != INSPECTION_INTENT_EVENT:
+        if event.attempt_id != attempt_id or event.event != DONE_CHECK_INTENT_EVENT:
             continue
         value = event.data.get("private", ())
         if isinstance(value, list):
@@ -45,11 +45,11 @@ def _inspection_scratch_paths(execution: ExecutionJournal, attempt_id: str) -> t
     return tuple(paths)
 
 
-def reconcile_inspection_scratch(
+def reconcile_done_check_scratch(
     execution: ExecutionJournal, state: AttemptState
 ) -> tuple[str, ...]:
     errors: list[str] = []
-    for private in _inspection_scratch_paths(execution, state.attempt_id):
+    for private in _done_check_scratch_paths(execution, state.attempt_id):
         if not private.exists():
             continue
         reconcile_runtimes(private / "runtime")
@@ -57,9 +57,9 @@ def reconcile_inspection_scratch(
             try:
                 shutil.rmtree(private)
             except OSError:
-                errors.append(f"inspection_scratch_cleanup_failed: {private}")
+                errors.append(f"done_check_scratch_cleanup_failed: {private}")
         else:
-            errors.append(f"inspection_scratch_unresolved: {private}")
+            errors.append(f"done_check_scratch_unresolved: {private}")
     return tuple(errors)
 
 
@@ -87,7 +87,7 @@ def reconcile_attempt(
         and cleanup_resolved(previous)
     ):
         reconcile_runtimes(execution.attempt_root(state) / ROLES)
-        scratch_errors = reconcile_inspection_scratch(execution, state)
+        scratch_errors = reconcile_done_check_scratch(execution, state)
         if not scratch_errors:
             return previous
         updated = previous.model_copy(
@@ -135,7 +135,7 @@ def reconcile_attempt(
     )
     if cleanup_resolved(cleanup):
         reconcile_runtimes(execution.attempt_root(state) / ROLES)
-        scratch_errors = reconcile_inspection_scratch(execution, state)
+        scratch_errors = reconcile_done_check_scratch(execution, state)
         if scratch_errors:
             cleanup = cleanup.model_copy(
                 update={"errors": tuple(dict.fromkeys((*cleanup.errors, *scratch_errors)))}

@@ -5,35 +5,35 @@ from dryheave.case_file import CaseFile
 from dryheave.cases import FrozenCase, follow_ups, phase_criteria
 from dryheave.errors import DryheaveError, IntegrityError, NotFoundError
 from dryheave.experiment_models import FrozenExperiment
-from dryheave.judges import FactInspection, NudgeEvent
+from dryheave.feedback_loop import (
+    DONE_CHECK_EVENT,
+    DONE_CHECK_INTENT_EVENT,
+    NUDGE_EVENT,
+    blocking_phase,
+    nudged_criteria,
+)
+from dryheave.judges import DoneCheck, NudgeEvent
 from dryheave.models import JournalEvent, ObjectKind
 from dryheave.result_models import Grading
 from dryheave.role_models import RoleCall, SimulatedUserDecision
 from dryheave.runner_models import (
     CapturedAttempt,
+    FeedbackEvent,
+    FeedbackRecord,
     QuarantinedCapture,
-    WorkflowEvent,
-    WorkflowStepRecord,
 )
 from dryheave.runner_state import ExecutionJournal
 from dryheave.serialization import canonical_json, parse_model
 from dryheave.storage import ObjectStore
 from dryheave.transcript_models import (
     Author,
+    CheckedCriterion,
     ConversationLine,
     GapFact,
     Gaps,
-    InspectedFact,
     ReviewLanes,
     SceneEntry,
     SimulatedUserPurpose,
-)
-from dryheave.workflow import (
-    FACT_INSPECTION_EVENT,
-    INSPECTION_INTENT_EVENT,
-    NUDGE_EVENT,
-    blocking_phase,
-    nudged_criteria,
 )
 
 INTERACTION_EVENT = "interaction"
@@ -41,10 +41,10 @@ SUBMISSION_EVENT = "submission-intent"
 ROLE_INTENT_EVENT = "role-intent"
 ROLE_RESULT_EVENT = "role-result"
 FALLBACK_EVENT = "simulated-user-fallback"
-WORKFLOW_STEP_EVENT = "workflow-step"
+FEEDBACK_EVENT = "feedback"
 NO_JOURNAL_NOTE = (
     "No run journal is available here, so behind-the-scenes entries come from the capture: "
-    "inspections carry no per-criterion verdicts and simulated user calls carry no turn."
+    "done checks carry no per-criterion verdicts and simulated user calls carry no turn."
 )
 
 
@@ -74,7 +74,7 @@ class AttemptRefs:
 
 
 def _simulated_user(
-    call: RoleCall, turn: int | None, purpose: SimulatedUserPurpose | None, fix: tuple[str, ...]
+    call: RoleCall, turn: int | None, purpose: SimulatedUserPurpose | None, handed: tuple[str, ...]
 ) -> SceneEntry:
     decision = call.decision
     return SceneEntry(
@@ -87,7 +87,7 @@ def _simulated_user(
         text=_decision_text(decision),
         reason=decision.reason if decision else None,
         cited=decision.criterion_ids if decision else (),
-        handed=fix if purpose == "fix_request" else (),
+        handed=handed if purpose == "nudge" else (),
         rejection=call.error if call.status == "failed" else None,
     )
 
@@ -103,28 +103,28 @@ def _decision_text(decision: SimulatedUserDecision | None) -> str | None:
     return decision.text or None
 
 
-def _inspection(inspection: FactInspection, turn: int) -> SceneEntry:
+def _done_check_scene(check: DoneCheck, turn: int) -> SceneEntry:
     return SceneEntry(
-        kind="inspection",
+        kind="done_check",
         turn=turn,
-        inspection_id=inspection.inspection_id,
-        status=inspection.status,
-        detail=inspection.error,
+        done_check_id=check.done_check_id,
+        status=check.status,
+        detail=check.error,
         facts=tuple(
-            InspectedFact(
+            CheckedCriterion(
                 criterion_id=item.criterion_id,
                 verdict=item.verdict,
                 observation=item.observation,
                 evidence=item.evidence,
             )
-            for item in inspection.judgments
+            for item in check.judgments
         ),
     )
 
 
-def _correction(event: NudgeEvent) -> SceneEntry:
+def _nudge_scene(event: NudgeEvent) -> SceneEntry:
     return SceneEntry(
-        kind="correction",
+        kind="nudge",
         turn=event.turn,
         call_id=event.call_id,
         phase=event.phase,
@@ -143,8 +143,8 @@ class _Lanes:
     scenes: list[SceneEntry] = field(default_factory=list)
     turn: int = 0
     delivering: bool = False
-    fix: tuple[str, tuple[str, ...]] | None = None
-    raises: dict[str, tuple[str, tuple[str, ...]]] = field(default_factory=dict)
+    nudging: tuple[str, tuple[str, ...]] | None = None
+    nudgeable: dict[str, tuple[str, tuple[str, ...]]] = field(default_factory=dict)
     sources: list[tuple[Author, str | None, str]] = field(default_factory=list)
 
     def submission(self, _event: JournalEvent) -> None:
@@ -167,7 +167,7 @@ class _Lanes:
         if isinstance(text, str) and text:
             self.lines.append(ConversationLine(turn=self.turn, role="assistant", text=text))
         self.delivering = False
-        self.fix = None
+        self.nudging = None
         self.sources = []
 
     def _author(self, prompt: str) -> tuple[Author, str | None]:
@@ -197,24 +197,26 @@ class _Lanes:
         purpose: SimulatedUserPurpose = (
             ("screen" if decision and decision.screen_kind else "dialog")
             if self.delivering
-            else "fix_request"
-            if self.fix is not None
+            else "nudge"
+            if self.nudging is not None
             else "reply"
         )
         self.scenes.append(
-            _simulated_user(call, self.turn, purpose, self.fix[1] if self.fix is not None else ())
+            _simulated_user(
+                call, self.turn, purpose, self.nudging[1] if self.nudging is not None else ()
+            )
         )
         if (
             call.status == "completed"
             and decision is not None
             and decision.action == "reply"
-            and purpose in {"reply", "fix_request"}
+            and purpose in {"reply", "nudge"}
         ):
             self.sources.append(("simulated_user", call.call_id, decision.text))
 
     def fallback(self, event: JournalEvent) -> None:
         decision = parse_model(canonical_json(event.data), SimulatedUserDecision)
-        phase, handed = self.fix if self.fix is not None else (None, ())
+        phase, handed = self.nudging if self.nudging is not None else (None, ())
         self.scenes.append(
             SceneEntry(
                 kind="fallback",
@@ -228,48 +230,50 @@ class _Lanes:
         self.sources.append(("fallback", None, decision.text))
 
     def intent(self, event: JournalEvent) -> None:
-        identifier = event.data.get("inspection_id")
+        identifier = event.data.get("done_check_id")
         if isinstance(identifier, str) and identifier not in self.resolved:
             self.scenes.append(
                 SceneEntry(
-                    kind="inspection",
+                    kind="done_check",
                     turn=self.turn,
-                    inspection_id=identifier,
+                    done_check_id=identifier,
                     status="unknown",
-                    detail="The inspection started but recorded no result.",
+                    detail="The done check started but recorded no result.",
                 )
             )
 
-    def inspection(self, event: JournalEvent) -> None:
-        inspection = parse_model(canonical_json(event.data), FactInspection)
-        self.scenes.append(_inspection(inspection, self.turn))
-        if self.case is None or inspection.status != "completed":
+    def done_check(self, event: JournalEvent) -> None:
+        check = parse_model(canonical_json(event.data), DoneCheck)
+        self.scenes.append(_done_check_scene(check, self.turn))
+        if self.case is None or check.status != "completed":
             return
-        verdicts = {item.criterion_id: item.verdict for item in inspection.judgments}
+        verdicts = {item.criterion_id: item.verdict for item in check.judgments}
         phase = blocking_phase(self.case, verdicts)
         if phase is not None:
-            self.raises[inspection.inspection_id] = (
+            self.nudgeable[check.done_check_id] = (
                 phase,
                 tuple(item.criterion.id for item in nudged_criteria(self.case, phase, verdicts)),
             )
 
-    def step(self, event: JournalEvent) -> None:
-        record = parse_model(canonical_json(event.data), WorkflowStepRecord).event
-        if record.kind == "inspect" and record.outcome != "fix_requested" and record.call_ids:
+    def feedback(self, event: JournalEvent) -> None:
+        record = parse_model(canonical_json(event.data), FeedbackRecord).event
+        if record.kind == "done_check" and record.outcome != "nudged" and record.call_ids:
             self._attach_calls(record)
-        if record.kind == "inspect" and record.follow_up_id in self.raises:
-            self.fix = self.raises[record.follow_up_id] if record.outcome == "failed" else None
-        elif record.kind == "prompt" and record.outcome == "sent":
-            self.scenes.append(_prompt_step(record, self.case, record.turn))
+        if record.kind == "done_check" and record.follow_up_id in self.nudgeable:
+            self.nudging = (
+                self.nudgeable[record.follow_up_id] if record.outcome == "failed" else None
+            )
+        elif record.kind == "follow_up" and record.outcome == "sent":
+            self.scenes.append(_follow_up_scene(record, self.case, record.turn))
             self._attribute(record)
 
-    def _attach_calls(self, record: WorkflowEvent) -> None:
+    def _attach_calls(self, record: FeedbackEvent) -> None:
         position = next(
             (
                 index
                 for index in range(len(self.scenes) - 1, -1, -1)
-                if self.scenes[index].kind == "inspection"
-                and self.scenes[index].inspection_id == record.follow_up_id
+                if self.scenes[index].kind == "done_check"
+                and self.scenes[index].done_check_id == record.follow_up_id
             ),
             None,
         )
@@ -278,7 +282,7 @@ class _Lanes:
                 update={"call_ids": record.call_ids}
             )
 
-    def _attribute(self, record: WorkflowEvent) -> None:
+    def _attribute(self, record: FeedbackEvent) -> None:
         position = next(
             (
                 index
@@ -291,16 +295,16 @@ class _Lanes:
         )
         if position is not None:
             self.lines[position] = self.lines[position].model_copy(
-                update={"author": "workflow", "origin": record.follow_up_id}
+                update={"author": "follow_up", "origin": record.follow_up_id}
             )
 
-    def correction(self, event: JournalEvent) -> None:
-        scene = _correction(parse_model(canonical_json(event.data), NudgeEvent))
+    def nudge(self, event: JournalEvent) -> None:
+        scene = _nudge_scene(parse_model(canonical_json(event.data), NudgeEvent))
         known = next(
             (
                 index
                 for index, item in enumerate(self.scenes)
-                if item.kind == "correction" and item.call_id == scene.call_id
+                if item.kind == "nudge" and item.call_id == scene.call_id
             ),
             None,
         )
@@ -310,7 +314,7 @@ class _Lanes:
             self.scenes[known] = scene
 
 
-def _prompt_step(record: WorkflowEvent, case: CaseFile | None, turn: int | None) -> SceneEntry:
+def _follow_up_scene(record: FeedbackEvent, case: CaseFile | None, turn: int | None) -> SceneEntry:
     declared = next(
         (
             step.prompt
@@ -320,7 +324,7 @@ def _prompt_step(record: WorkflowEvent, case: CaseFile | None, turn: int | None)
         None,
     )
     return SceneEntry(
-        kind="prompt_step",
+        kind="follow_up",
         turn=turn,
         text=record.delivered_text or declared,
         detail=record.follow_up_id,
@@ -333,8 +337,8 @@ def _journal_lanes(
     resolved = frozenset(
         identifier
         for event in events
-        if event.event == FACT_INSPECTION_EVENT
-        and isinstance(identifier := event.data.get("inspection_id"), str)
+        if event.event == DONE_CHECK_EVENT
+        and isinstance(identifier := event.data.get("done_check_id"), str)
     )
     answered = frozenset(
         identifier
@@ -349,10 +353,10 @@ def _journal_lanes(
         ROLE_INTENT_EVENT: lanes.simulated_user_intent,
         ROLE_RESULT_EVENT: lanes.role,
         FALLBACK_EVENT: lanes.fallback,
-        INSPECTION_INTENT_EVENT: lanes.intent,
-        FACT_INSPECTION_EVENT: lanes.inspection,
-        WORKFLOW_STEP_EVENT: lanes.step,
-        NUDGE_EVENT: lanes.correction,
+        DONE_CHECK_INTENT_EVENT: lanes.intent,
+        DONE_CHECK_EVENT: lanes.done_check,
+        FEEDBACK_EVENT: lanes.feedback,
+        NUDGE_EVENT: lanes.nudge,
     }
     for event in events:
         handler = handlers.get(event.event)
@@ -389,24 +393,24 @@ def _capture_conversation(capture: CapturedAttempt) -> tuple[ConversationLine, .
     return tuple(lines)
 
 
-def _workflow_scene(
-    record: WorkflowEvent, case: CaseFile | None, calls: Mapping[str, RoleCall]
+def _feedback_scene(
+    record: FeedbackEvent, case: CaseFile | None, calls: Mapping[str, RoleCall]
 ) -> SceneEntry | None:
-    if record.kind == "prompt" and record.outcome == "sent":
-        return _prompt_step(record, case, record.turn)
-    if record.kind == "inspect" and record.outcome == "fix_requested":
+    if record.kind == "follow_up" and record.outcome == "sent":
+        return _follow_up_scene(record, case, record.turn)
+    if record.kind == "done_check" and record.outcome == "nudged":
         return SceneEntry(
-            kind="correction",
+            kind="nudge",
             turn=record.turn,
             call_id=next((item for item in reversed(record.call_ids) if item in calls), None),
             phase=record.follow_up_id,
             handed=record.failed_criteria,
         )
-    if record.kind == "inspect":
+    if record.kind == "done_check":
         return SceneEntry(
-            kind="inspection",
+            kind="done_check",
             turn=record.turn,
-            inspection_id=record.follow_up_id,
+            done_check_id=record.follow_up_id,
             call_ids=record.call_ids,
             status=record.outcome,
             handed=record.failed_criteria,
@@ -417,13 +421,13 @@ def _workflow_scene(
 def _capture_scenes(capture: CapturedAttempt, case: CaseFile | None) -> tuple[SceneEntry, ...]:
     calls = {call.call_id: call for call in capture.role_calls if call.role == "simulated_user"}
     simulated_users = tuple(_simulated_user(call, None, None, ()) for call in calls.values())
-    workflow = capture.workflow.events if capture.workflow is not None else ()
+    feedback = capture.feedback.events if capture.feedback is not None else ()
     return (
         *simulated_users,
         *(
             scene
-            for record in workflow
-            if (scene := _workflow_scene(record, case, calls)) is not None
+            for record in feedback
+            if (scene := _feedback_scene(record, case, calls)) is not None
         ),
     )
 
@@ -544,8 +548,8 @@ def _simulated_user_lines(entry: SceneEntry) -> list[str]:
     return rendered
 
 
-def _inspection_lines(entry: SceneEntry) -> list[str]:
-    head = f"{_when(entry.turn)}inspection {entry.inspection_id}: {entry.status}"
+def _done_check_lines(entry: SceneEntry) -> list[str]:
+    head = f"{_when(entry.turn)}done check {entry.done_check_id}: {entry.status}"
     rendered = [head + (f" ({entry.detail})" if entry.detail else "")]
     if entry.call_ids:
         rendered.append(f"      calls: {_ids(entry.call_ids)}")
@@ -561,27 +565,27 @@ def _inspection_lines(entry: SceneEntry) -> list[str]:
 def _scene_lines(entry: SceneEntry) -> list[str]:
     if entry.kind == "simulated_user":
         return _simulated_user_lines(entry)
-    if entry.kind == "inspection":
-        return _inspection_lines(entry)
-    if entry.kind == "correction":
+    if entry.kind == "done_check":
+        return _done_check_lines(entry)
+    if entry.kind == "nudge":
         cause = f"; cause {entry.detail}" if entry.detail else ""
         cited = f"; simulated user cited {_ids(entry.cited)}" if entry.cited else ""
         return [
             (
-                f"{_when(entry.turn)}correction in phase {entry.phase} via {entry.call_id}: "
-                f"raised {_ids(entry.handed)}{cause}{cited}"
+                f"{_when(entry.turn)}nudge in phase {entry.phase} via {entry.call_id}: "
+                f"nudged {_ids(entry.handed)}{cause}{cited}"
             )
         ]
     if entry.kind == "fallback":
         return [
             (
-                f"{_when(entry.turn)}fallback fix reply for phase {entry.phase}: "
-                f"raised {_ids(entry.handed)}"
+                f"{_when(entry.turn)}fallback nudge reply for phase {entry.phase}: "
+                f"nudged {_ids(entry.handed)}"
             ),
             *_indented(entry.text or "", 8),
         ]
-    if entry.kind == "prompt_step":
-        return [f"{_when(entry.turn)}workflow prompt {entry.detail}:", *_indented(entry.text or "")]
+    if entry.kind == "follow_up":
+        return [f"{_when(entry.turn)}follow-up {entry.detail}:", *_indented(entry.text or "")]
     return [f"  stopped: {entry.detail}"]
 
 

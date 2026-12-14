@@ -39,7 +39,7 @@ Work in an initialized workspace; commands find the store themselves.
      the simulated user may share goes in `[user] background` and is never graded.
    - `user_knows`: what the user knows, in plain prose (required for `must`). The
      simulated user sees it and voices it in its own words.
-   - `pass_if`: the precise pass condition, for the inspector and judge only. Write
+   - `pass_if`: the precise pass condition, for the done-check judge and final judge only. Write
      what a person using the result would observe, never a file, type or symbol
      the agent has not mentioned. The simulated user and the agent never see it.
    - `verifier`, instead of `pass_if`: a hidden script whose result decides the
@@ -123,12 +123,12 @@ Work in an initialized workspace; commands find the store themselves.
     `pilot` and one repetition, using the generous default budget:
     `dryheave bench NAME --variant pilot=claude-haiku-4-5 --judge JUDGE_MODEL --simulated-user SIMULATED_USER_MODEL --repetitions 1 --json`
     (for Sonnet, `--variant pilot=claude-sonnet-4-6@low`). Remember the `--judge`,
-    `--simulated-user`, `--inspector` and `--no-workflow` settings you chose: the benchmark
+    `--simulated-user`, `--done-check-judge` and `--no-follow-ups` settings you chose: the benchmark
     must use the same ones. This spends
     money and needs the credential bench reports as missing; tell the user before
     running. Save `data.run_id` as PILOT_RUN. Offer the checkpoint for `bench`.
 12. Review the pilot. Read `data.results.pilot.attempts[]` for `outcome`,
-    `outcome_reason`, `unaided_score`, `corrections` and `stop_reason`, and the
+    `outcome_reason`, `unaided_score`, `nudge_rounds` and `stop_reason`, and the
     per-fact `facts` tallies. Then read `dryheave transcript PILOT_RUN` (three lanes:
     the conversation the agent saw, what happened behind the scenes, and the gaps
     left at the end) or `dryheave view PILOT_RUN --open` and the Review card in
@@ -144,9 +144,9 @@ Work in an initialized workspace; commands find the store themselves.
       again.
     - A fact is wrong, missing or mis-phased: edit the draft, validate, red/green check,
       freeze (which moves the alias), then pilot again.
-    - The inspector misjudged a fact: fix that fact's `check`, red/green check and freeze
+    - The done-check judge misjudged a fact: fix that fact's `check`, red/green check and freeze
       the new case, then `dryheave replay PILOT_RUN --attempt ATTEMPT_ID --call j-ID --case NEW_CASE_ID`
-      re-sends that inspection with the new check. Re-grade the final verdicts with
+      re-sends that done check with the new check. Re-grade the final verdicts with
       `dryheave grade PILOT_RUN --regrade --case NEW_CASE_ID` when the final grading had it
       wrong.
     Any change to the case makes a new case ID, so the benchmark then needs a fresh
@@ -159,13 +159,13 @@ Work in an initialized workspace; commands find the store themselves.
     model when the facts look right and the agent simply could not do the task.
     `--budget-from` accepts only a passed pilot.
 15. Freeze: the case that passed the pilot is the one to benchmark; do not edit it
-    afterwards (a different case, simulated user, judge, inspector or workflow no longer
-    matches the pilot). Benchmark with the pilot as the budget source and floor:
+    afterwards (a different case, simulated user, judge, done-check judge or follow-up setting no
+    longer matches the pilot). Benchmark with the pilot as the budget source and floor:
     `dryheave bench NAME --variant base=MODEL --variant changed=MODEL --judge JUDGE_MODEL --simulated-user SIMULATED_USER_MODEL --budget-from PILOT_RUN --json`.
-    It derives ceil(used x 1.5) + 5 turns, simulated user replies and inspections from the
+    It derives ceil(used x 1.5) + 5 turns, simulated user replies and done checks from the
     pilot, prints the budget before starting, and shows the pilot in the summary as a
     floor variant. Do not pass `--max-turns`, `--max-user-replies` or
-    `--max-inspections` with it. Continue with `dryheave-results`.
+    `--max-done-checks` with it. Continue with `dryheave-results`.
 16. For profiles, copy the public examples with `dryheave example write --target FRESH_DIRECTORY`
     and follow its `real-workflow.md` to select actual config, instructions and skill
     resources explicitly, then `profile capture NAME --spec capture.json --json`. Derive
@@ -211,7 +211,7 @@ project's conventions, and add one metrics script reporting `tests_passed`.
   do not clear flags merely to make validation pass.
 - Validation rejects a phase without a requirement, a fact naming an undeclared
   phase, a context fact carrying a phase, check or verifier, a requirement without
-  a check or verifier, or a workflow step out of phase order: fix the declaration.
+  a check or verifier, or a follow-up out of phase order: fix the declaration.
 - Snapshot rejects shallow history, alternates or unsupported entries: supply an
   independently prepared complete supported source; never repair the original
   repository as an implicit authoring step.
@@ -220,7 +220,7 @@ project's conventions, and add one metrics script reporting `tests_passed`.
 - `bench` refuses a case with judge-graded facts or rubrics when no `--judge` was
   given: pass `--judge MODEL[@EFFORT]`.
 - `bench --budget-from` refuses a pilot that did not pass, has more than one
-  attempt, or used a different case, simulated user, judge, inspector or workflow setting: pilot
+  attempt, or used a different case, simulated user, judge, done-check judge or follow-up setting: pilot
   again with the exact options the benchmark will use.
 - Preflight reports ambient sources or auth/permission uncertainty: retain those
   fidelity limits. `--strict` refuses them; it cannot prove full host isolation.
