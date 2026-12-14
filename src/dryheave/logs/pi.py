@@ -295,8 +295,8 @@ def parse(path: Path, limits: ImportLimits | None = None) -> Session:
         warnings.append(Diagnostic(code="missing_metadata", message="No session header found."))
     warnings.append(
         Diagnostic(
-            code="baseline_unknown",
-            message="Pi logs record no Git metadata, so no historical baseline SHA is established.",
+            code="starting_commit_unknown",
+            message="Pi logs record no Git metadata, so no historical starting-commit SHA is established.",
         )
     )
     version = header.get("version")

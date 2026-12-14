@@ -111,9 +111,9 @@ the selected agent version and retain its exact generated argv.
 ## Prepare a native run
 
 Freeze selected settings/instructions/skill resources with `profile capture`,
-inspect the saved profile, then preflight. Pin the subject executable/version,
+inspect the saved profile, then preflight. Pin the agent executable/version,
 model, effort, native arguments, trust/permission choices and launcher explicitly.
-Do the same for user stand-in and optional judge recipes. See the
+Do the same for simulated user and optional judge recipes. See the
 [packaged real workflow](../../src/dryheave/resources/examples/real-workflow.md).
 
 ```sh
@@ -128,8 +128,8 @@ The absolute runtime root plus `/` and a 10-character attempt child must fit
 70 bytes for Unix sockets. Select a shorter explicit root when doctor reports
 `too-long`; Dryheave never silently relocates it. Every attempt creates fresh
 repository/profile/runtime directories. Preserve the foreground runner until it
-returns; the transport controller owns its terminal and known writers. Unknown
-UI, permission, auth and trust dialogs can stop as `needs_input`. The stand-in
+returns; the transport owns its terminal and known writers. Unknown
+UI, permission, auth and trust dialogs can stop as `needs_input`. The simulated user
 cannot approve them. Do not resend a prompt after ambiguous native delivery.
 
 Normal HOME is preserved by default for browser/device/native tool configuration.
@@ -141,10 +141,10 @@ sources/auth/permission observations. An isolated HOME is an explicit policy
 with recorded tool/auth consequences, not a complete host sandbox.
 
 Historical snapshots isolate repository objects and retain selected reachable
-ancestry. They do not prevent the subject, stand-in, judge or verifier from
-accessing the host, network, original sources, browser or devices. Audit checks
+ancestry. They do not prevent the agent, simulated user, judge or verifier from
+accessing the host, network, original sources, browser or devices. Cheat checks
 retain observed suspicious access and corruption separately from task quality;
-missing telemetry makes coverage partial. Do not present native audit as access
+missing telemetry makes coverage partial. Do not present native cheat check as access
 prevention or complete proof of clean execution.
 
 ## Authentication and spending
@@ -159,7 +159,7 @@ gives its `CODEX_AUTH_FILE` reference one. It binds `auth.json` under
 `$CODEX_HOME` or `~/.codex` (your own Codex login) when its variable is unset,
 and accepts a `~/` value. A relative or `~user/` value, or a file that does not
 exist, is refused at launch. References from `--auth-file-env` and
-`--stand-in-auth-file-env` carry no default, whatever the variable is called:
+`--simulated-user-auth-file-env` carry no default, whatever the variable is called:
 the variable must hold an absolute path, so they never fall back to your login.
 Normal token refresh can write through the link to its original source, so
 `acknowledge_source_writes: true` is mandatory in the frozen recipe. Cleanup
@@ -174,21 +174,21 @@ authentication mechanism for the selected native version. Consult
 Explicit shell launchers preserve their declared semantics, but startup files,
 wrapper definitions, permissions and auth availability remain unverified effects.
 
-The subject, adaptive stand-in and optional judge are separate roles that may
+The agent, adaptive simulated user and optional judge are separate roles that may
 each incur charges. Reports retain unknown usage and all-attempt spend, including
-failed launches, interruptions, retries and audit exclusions. A saved dated price
+failed launches, interruptions, retries and cheat-check exclusions. A saved dated price
 table gives an estimate under that version/currency; it is not a current market
 quote. Known subtotals do not imply complete totals. Offline fixture/no-call roles
 can establish zero model spending; absent native telemetry cannot.
 
 ## Compatibility evidence
 
-Friendly setup also has a version-gated Claude 2.1.278 print-mode stand-in and
+Friendly setup also has a version-gated Claude 2.1.278 print-mode simulated user and
 judge adapter. It uses `--tools ''`, `--strict-mcp-config` with an empty server
 set, empty setting sources, explicit disabled hooks/plugins and
 `--no-session-persistence`. It never uses `--bare` (which disables OAuth), a
 permission bypass, or an API-billing fallback. Only the
-`CLAUDE_CODE_OAUTH_TOKEN` environment reference is accepted for that controller;
+`CLAUDE_CODE_OAUTH_TOKEN` environment reference is accepted for that role;
 its value is neither inspected nor saved. Managed policy remains unverified.
 Runtime config/tmp/work directories are separate from evidence, and owned
 processes must stop before publication. Codex 0.154.0 separately uses its
@@ -214,7 +214,7 @@ The 2026-09-10 Terra low/high trials on Codex 0.154.0 each accepted the initial
 task and scripted clarification answer, retaining model/effort and usage evidence.
 Both then requested design approval after loading an automatically supplied
 Superpowers plugin. The scripted user stopped there, and the unchanged task code
-failed calibrated hidden checks. Successful live task completion remains
+failed red/green-checked hidden checks. Successful live task completion remains
 unverified. The [Terra QA record](../tests/qa-cli/runs/2026-09-10-terra.md) preserves
 these observations and the two earlier scanner failures in that run.
 
@@ -232,6 +232,6 @@ Never treat a transport-only smoke or synthetic offline pass as a native agent p
 
 Frozen inputs, exact argv and observed/requested versions support repeatable
 comparisons. Live model services, browser/device/network state, host tools and
-unobserved descendants can still vary. Compare matched cases, scoring, stand-in,
+unobserved descendants can still vary. Compare matched cases, scoring, simulated user,
 repetition, seed and mode; report sample count/spread without inferring significance
 from a pair of trials.

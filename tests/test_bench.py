@@ -5,18 +5,26 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from conftest import codex_manifest, judged_case_benchmark, live_codex_home
+from conftest import (
+    add_criteria,
+    codex_manifest,
+    judged_case_benchmark,
+    live_codex_home,
+    put_changed,
+    with_follow_ups,
+    with_rubrics,
+)
 from dryheave.bench import (
     CODEX_SANDBOX_ARGUMENTS,
     JUDGE_BUDGET,
-    STAND_IN_BUDGET,
+    SIMULATED_USER_BUDGET,
     RoleChoice,
     VariantChoice,
     attempt_progress_lines,
     bench_draft,
     capture_variants,
     check_case,
-    claude_role,
+    claude_role_recipe,
     parse_role,
     parse_variant,
     resumable_run,
@@ -25,7 +33,6 @@ from dryheave.bench import (
     summary_live_config,
     variant_recipe,
 )
-from dryheave.cases import PromptStep
 from dryheave.cli import main
 from dryheave.drivers.base import DeliveryUncertain
 from dryheave.errors import InputError
@@ -47,9 +54,8 @@ from dryheave.report_models import (
     RunReport,
 )
 from dryheave.result_models import (
-    Assessment,
     CriterionResult,
-    FactResult,
+    Grading,
     RoleMetrics,
     UsageCharge,
 )
@@ -364,25 +370,25 @@ def test_a_refused_snapshot_check_removes_its_config_copy(tmp_path):
 
 
 def test_role_command_timeout_follows_the_per_call_budget():
-    judge = claude_role(RoleChoice("claude-opus-5-5", "high"), "claude", JUDGE_BUDGET)
+    judge = claude_role_recipe(RoleChoice("claude-opus-5-5", "high"), "claude", JUDGE_BUDGET)
     assert judge.command is not None
     assert judge.command.timeout_seconds == JUDGE_BUDGET.call_seconds == 300
     assert judge.version is None
-    stand_in = claude_role(
+    simulated_user = claude_role_recipe(
         RoleChoice("claude-sonnet-4-6", "low"),
         "claude",
-        STAND_IN_BUDGET,
+        SIMULATED_USER_BUDGET,
         conversation_policy="design-approval",
     )
-    assert stand_in.conversation_policy == "design-approval"
-    assert (stand_in.budget.max_calls, stand_in.budget.total_seconds) == (100, 3600)
-    assert stand_in.command.timeout_seconds == 180
+    assert simulated_user.conversation_policy == "design-approval"
+    assert (simulated_user.budget.max_calls, simulated_user.budget.total_seconds) == (100, 3600)
+    assert simulated_user.command.timeout_seconds == 180
 
 
 def test_run_budget_names_an_out_of_range_figure():
-    assert run_budget(max_turns=60, stand_in_replies=40, max_inspections=20) == RunBudget()
+    assert run_budget(max_turns=60, max_user_replies=40, max_inspections=20) == RunBudget()
     with pytest.raises(InputError, match=r"Invalid run budget: .*greater than or equal to 1"):
-        run_budget(max_turns=0, stand_in_replies=40, max_inspections=20)
+        run_budget(max_turns=0, max_user_replies=40, max_inspections=20)
 
 
 def test_check_case_refuses_judge_criteria_without_judge(store, graded_benchmark, tmp_path):
@@ -396,38 +402,17 @@ def test_check_case_refuses_judge_criteria_without_judge(store, graded_benchmark
 def test_check_case_refuses_a_judged_fact_or_judge_criterion_without_judge(
     store, graded_benchmark, kind
 ):
-    from dryheave.cases import RubricCriterion, TaskFact, load_frozen_case
-
     case_id = graded_benchmark.cases[0]
-    case = load_frozen_case(store, case_id)
-    update = (
-        {
-            "allowed_facts": (
-                *case.allowed_facts,
-                TaskFact(
-                    fact_id="asked",
-                    phase="fix",
-                    text="Ask which punctuation to use.",
-                    check="The agent asked which punctuation to use before editing.",
-                    curator_authored=True,
-                ),
-            )
-        }
+    asked = {
+        "id": "asked",
+        "must": True,
+        "user_knows": "Ask which punctuation to use.",
+        "pass_if": "The agent asked which punctuation to use before editing.",
+    }
+    changed = (
+        put_changed(store, case_id, lambda case: add_criteria(case, "fix", asked))
         if kind == "judged-fact"
-        else {
-            "criteria": (
-                *case.criteria,
-                RubricCriterion(
-                    criterion_id="quality", rubric="The greeting keeps its public interface."
-                ),
-            )
-        }
-    )
-    changed = store.put(
-        ObjectKind.CASE,
-        case.model_copy(update=update),
-        files=store.read_blobs(case_id),
-        references=(case.persona_id, case.repository_id),
+        else with_rubrics(store, case_id, {"quality": "The greeting keeps its public interface."})
     )
     assert check_case(store, case_id, judged=False) == case_id
     with pytest.raises(InputError, match="--judge"):
@@ -444,7 +429,7 @@ def test_bench_experiment_is_content_addressed_and_resumable(store, benchmark):
         return bench_draft(
             case_id,
             profiles,
-            stand_in=benchmark.stand_in,
+            simulated_user=benchmark.simulated_user,
             judge=None,
             repetitions=2,
             seed=17,
@@ -481,7 +466,12 @@ def test_bench_resumes_only_a_run_with_the_same_workflow_setting_and_budget(stor
     identifier = create_experiment(
         store,
         bench_draft(
-            case_id, profiles, stand_in=benchmark.stand_in, judge=None, repetitions=1, seed=1
+            case_id,
+            profiles,
+            simulated_user=benchmark.simulated_user,
+            judge=None,
+            repetitions=1,
+            seed=1,
         ),
     )
     runs = RunStore(store.root)
@@ -501,7 +491,7 @@ def test_bench_resumes_only_a_run_with_the_same_workflow_setting_and_budget(stor
             store, identifier, workflow=workflow, budget=budget, pilot_run=pilot_run
         )
 
-    tight = RunBudget(max_turns=12, stand_in_replies=8, max_inspections=5)
+    tight = RunBudget(max_turns=12, max_user_replies=8, max_inspections=5)
     with_workflow = frozen_run(True)
     assert resumable(False) is None
     assert resumable(True).run_id == with_workflow
@@ -519,25 +509,29 @@ def test_bench_resumes_only_a_run_with_the_same_workflow_setting_and_budget(stor
     assert resumable(True, tight).run_id == tightened
 
 
-def criterion(identifier, outcome):
-    return CriterionResult.model_construct(criterion_id=identifier, outcome=outcome)
+def criterion(identifier, outcome, verdict=None):
+    return CriterionResult.model_construct(
+        criterion_id=identifier, outcome=outcome, verdict=verdict
+    )
 
 
 def test_summary_counts_outcomes_per_variant_and_criterion():
     workflow_topline = AttemptTopline.model_construct(
-        first_inspection="passed", corrections=1, independence=0.75, workflow="2/2"
+        right_first_time="passed", corrections=1, unaided_score=0.75, workflow="2/2"
     )
 
     def attempt(identifier, variant, outcomes, topline=None):
         return AttemptReport.model_construct(
             attempt_id=identifier,
             variant=variant,
-            result=Assessment.model_construct(
+            result=Grading.model_construct(
                 outcome="pass",
                 outcome_reason="all_met",
-                exclusion_reasons=(),
-                criteria=tuple(criterion(name, value) for name, value in outcomes),
-                facts=(FactResult.model_construct(fact_id="comma", verdict="met"),),
+                not_counted_reasons=(),
+                criteria=(
+                    *(criterion(name, value) for name, value in outcomes),
+                    criterion("comma", "pass", "met"),
+                ),
             ),
             topline=topline,
         )
@@ -552,6 +546,7 @@ def test_summary_counts_outcomes_per_variant_and_criterion():
     )
     summary = summarize(report, {"a1": "completed", "a2": "completed", "a3": "needs_input"})
     assert summary["haiku"]["criteria"] == {
+        "comma": {"pass": 2},
         "correctness": {"fail": 1, "pass": 1},
         "tests": {"pass": 2},
     }
@@ -562,10 +557,10 @@ def test_summary_counts_outcomes_per_variant_and_criterion():
         "stop_reason": "completed",
         "outcome": "pass",
         "outcome_reason": "all_met",
-        "independence": 0.75,
+        "unaided_score": 0.75,
         "corrections": 1,
         "exclusions": [],
-        "first_inspection": "passed",
+        "right_first_time": "passed",
         "workflow": "2/2",
     }
     assert summary["haiku"]["attempts"][1]["workflow"] is None
@@ -576,10 +571,10 @@ def test_summary_counts_outcomes_per_variant_and_criterion():
                 "stop_reason": "needs_input",
                 "outcome": None,
                 "outcome_reason": None,
-                "independence": None,
+                "unaided_score": None,
                 "corrections": None,
                 "exclusions": [],
-                "first_inspection": None,
+                "right_first_time": None,
                 "workflow": None,
             }
         ],
@@ -597,7 +592,7 @@ def test_summary_includes_cost_tokens_metrics_and_the_pilot_floor():
 
     role_records = (
         UsageCharge.model_construct(
-            identity="subject",
+            identity="agent",
             usage=None,
             cost=0.5,
             price_version="anthropic-2026-10-07",
@@ -610,15 +605,15 @@ def test_summary_includes_cost_tokens_metrics_and_the_pilot_floor():
         trial_id="t1",
         variant="haiku",
         current_exclusions=(),
-        roles=(RoleMetrics.model_construct(role="subject", records=role_records),),
-        result=Assessment.model_construct(
-            outcome="pass", eligible=True, exclusion_reasons=(), criteria=(), facts=()
+        roles=(RoleMetrics.model_construct(role="agent", records=role_records),),
+        result=Grading.model_construct(
+            outcome="pass", counted=True, not_counted_reasons=(), criteria=(), facts=()
         ),
     )
     group = GroupMetrics.model_construct(
         variant="haiku",
         costs=whole(0.5),
-        cost_by_role={"subject": whole(0.5)},
+        cost_by_role={"agent": whole(0.5)},
         accepted_turns=whole(3),
         durations=whole(42.0),
         cache_read_tokens=whole(10),
@@ -644,12 +639,12 @@ def test_summary_includes_cost_tokens_metrics_and_the_pilot_floor():
     measures = summary["haiku"]["measures"]
     assert measures["price_versions"] == ["anthropic-2026-10-07"]
     assert measures["metrics"][0]["label"] == "Tests passed"
-    assert measures["cost_by_role"]["subject"]["mean"] == 0.5
+    assert measures["cost_by_role"]["agent"]["mean"] == 0.5
     pilot = summary["pilot (n=1)"]
     assert (pilot["floor"], pilot["run_id"], pilot["budget"]) == (
         True,
         "f" * 32,
-        {"max_turns": 60, "stand_in_replies": 40, "max_inspections": 20},
+        {"max_turns": 60, "max_user_replies": 40, "max_inspections": 20},
     )
 
 
@@ -1003,21 +998,19 @@ def test_bench_workflow_derives_slash_commands_and_codex_skills_from_the_experim
     store, benchmark, workflow
 ):
     from dryheave.bench import bench_workflow, slash_commands
-    from dryheave.cases import load_frozen_case
     from dryheave.runner import codex_workflow_skills
 
     case_id = store.resolve(benchmark.cases[0])
-    case = load_frozen_case(store, case_id)
-    steps = (
-        PromptStep(step_id="review", prompt="/code-review --quick", after_phase="fix"),
-        PromptStep(step_id="docs", prompt="Update the docs.", after_phase="fix"),
-        PromptStep(step_id="notes", prompt=" \n/release-notes", after_phase="fix"),
-    )
-    changed = store.put(
-        ObjectKind.CASE,
-        case.model_copy(update={"workflow": steps}),
-        files=store.read_blobs(case_id),
-        references=(case.persona_id, case.repository_id),
+    changed = put_changed(
+        store,
+        case_id,
+        lambda case: with_follow_ups(
+            case,
+            "fix",
+            {"prompt": "/code-review --quick"},
+            {"prompt": "Update the docs."},
+            {"prompt": " \n/release-notes"},
+        ),
     )
     profiles = capture_variants(
         store,
@@ -1030,7 +1023,12 @@ def test_bench_workflow_derives_slash_commands_and_codex_skills_from_the_experim
     experiment_id = create_experiment(
         store,
         bench_draft(
-            changed, profiles, stand_in=benchmark.stand_in, judge=None, repetitions=1, seed=0
+            changed,
+            profiles,
+            simulated_user=benchmark.simulated_user,
+            judge=None,
+            repetitions=1,
+            seed=0,
         ),
     )
     plan = bench_workflow(store, experiment_id, workflow=workflow)
@@ -1043,7 +1041,7 @@ def test_bench_workflow_derives_slash_commands_and_codex_skills_from_the_experim
 
 def test_attempt_progress_lines_name_stop_reason_and_workflow_fields():
     workflow_topline = AttemptTopline.model_construct(
-        first_inspection="failed",
+        right_first_time="failed",
         corrections=2,
         workflow="1/2",
         outcome="fail",
@@ -1062,7 +1060,7 @@ def test_attempt_progress_lines_name_stop_reason_and_workflow_fields():
     assert lines == (
         (
             "attempt a1 stopped (workflow_complete); outcome fail (budget_exhausted); "
-            "workflow 1/2; corrections 2; first check failed"
+            "workflow 1/2; corrections 2; right first time failed"
         ),
         "attempt a2 stopped (needs_input)",
     )
@@ -1073,11 +1071,11 @@ def test_bench_draft_sets_the_inspector_scoring_recipe(store, benchmark):
     profiles = capture_variants(
         store, (parse_variant("sonnet=claude-sonnet-4-6@low"),), EXECUTABLES
     )
-    inspector = claude_role(RoleChoice("claude-haiku-4-5", None), "claude", JUDGE_BUDGET)
+    inspector = claude_role_recipe(RoleChoice("claude-haiku-4-5", None), "claude", JUDGE_BUDGET)
     draft = bench_draft(
         case_id,
         profiles,
-        stand_in=benchmark.stand_in,
+        simulated_user=benchmark.simulated_user,
         judge=None,
         inspector=inspector,
         repetitions=1,
@@ -1087,28 +1085,28 @@ def test_bench_draft_sets_the_inspector_scoring_recipe(store, benchmark):
 
 
 @pytest.mark.integration
-def test_budget_from_a_passed_pilot_adds_half_and_five_to_what_it_used(store, assessed):
+def test_budget_from_a_passed_pilot_adds_half_and_five_to_what_it_used(store, graded_run):
     from dryheave.bench import pilot_budget
     from dryheave.runner import load_capture
 
-    capture = load_capture(store, assessed.attempts[0].capture_id)
-    derived = pilot_budget(store, assessed.run_id)
-    replies = sum(call.role == "stand_in" for call in capture.controller_calls)
-    assert (derived.turns, derived.stand_in_replies, derived.inspections) == (
+    capture = load_capture(store, graded_run.attempts[0].capture_id)
+    derived = pilot_budget(store, graded_run.run_id)
+    replies = sum(call.role == "simulated_user" for call in capture.role_calls)
+    assert (derived.turns, derived.user_replies, derived.inspections) == (
         capture.accepted_turns,
         replies,
         0,
     )
     assert derived.budget == RunBudget(
         max_turns=-(-capture.accepted_turns * 3 // 2) + 5,
-        stand_in_replies=-(-replies * 3 // 2) + 5,
+        max_user_replies=-(-replies * 3 // 2) + 5,
         max_inspections=5,
     )
 
 
 @pytest.mark.integration
 def test_budget_from_refuses_a_passed_but_excluded_pilot_and_names_the_exclusion(
-    store, assessed, monkeypatch
+    store, graded_run, monkeypatch
 ):
     from dryheave import bench
     from dryheave.reports import report_run
@@ -1120,10 +1118,10 @@ def test_budget_from_refuses_a_passed_but_excluded_pilot_and_names_the_exclusion
         )
         return report.model_copy(update={"attempts": (attempt,)})
 
-    assert report_run(store, assessed.run_id).attempts[0].result.outcome == "pass"
+    assert report_run(store, graded_run.run_id).attempts[0].result.outcome == "pass"
     monkeypatch.setattr(bench, "report_run", excluded)
     with pytest.raises(InputError, match=r"passed but is excluded \(contamination_suspected\)"):
-        bench.pilot_budget(store, assessed.run_id)
+        bench.pilot_budget(store, graded_run.run_id)
 
 
 @pytest.mark.integration
@@ -1133,8 +1131,8 @@ def test_budget_from_refuses_a_failed_pilot_and_names_a_stronger_re_pilot(
     import json
 
     from conftest import HOST, workflow_benchmark
-    from dryheave.assessments import assess_run
     from dryheave.bench import pilot_budget
+    from dryheave.grading import grade_run
     from dryheave.runner import run_experiment
     from dryheave.runner_models import RunOptions
 
@@ -1146,7 +1144,7 @@ def test_budget_from_refuses_a_failed_pilot_and_names_a_stronger_re_pilot(
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    assess_run(store, summary.run_id)
+    grade_run(store, summary.run_id)
     with pytest.raises(
         InputError, match=r"did not pass \(outcome fail \(unmet\)\).*stronger model"
     ):
@@ -1154,7 +1152,7 @@ def test_budget_from_refuses_a_failed_pilot_and_names_a_stronger_re_pilot(
 
 
 @pytest.mark.integration
-def test_budget_from_an_unassessed_pilot_says_to_assess_it_first(store, graded_benchmark):
+def test_budget_from_an_ungraded_pilot_says_to_grade_it_first(store, graded_benchmark):
     from conftest import HOST
     from dryheave.bench import pilot_budget
     from dryheave.runner import run_experiment
@@ -1166,12 +1164,12 @@ def test_budget_from_an_unassessed_pilot_says_to_assess_it_first(store, graded_b
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    with pytest.raises(InputError, match=r"no finished assessment; run `dryheave assess "):
+    with pytest.raises(InputError, match=r"no finished grading; run `dryheave grade "):
         pilot_budget(store, summary.run_id)
 
 
 @pytest.mark.integration
-def test_a_pilot_must_share_case_stand_in_scoring_and_workflow_with_the_benchmark(
+def test_a_pilot_must_share_case_simulated_user_scoring_and_workflow_with_the_benchmark(
     store, graded_benchmark
 ):
     from conftest import HOST
@@ -1184,7 +1182,7 @@ def test_a_pilot_must_share_case_stand_in_scoring_and_workflow_with_the_benchmar
         store, experiment_id, options=RunOptions(mode="offline-fixture"), host=HOST
     )
     check_pilot_matches(store, summary.run_id, experiment_id, workflow=False)
-    with pytest.raises(InputError, match="different case, stand-in, scoring or workflow"):
+    with pytest.raises(InputError, match="different case, simulated user, scoring or workflow"):
         check_pilot_matches(store, summary.run_id, experiment_id, workflow=True)
 
 

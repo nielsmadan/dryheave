@@ -13,18 +13,18 @@ from dryheave.models import ObjectKind, StrictModel
 from dryheave.storage import ObjectStore
 
 
-class Persona(StrictModel):
-    instructions: str
+class Note(StrictModel):
+    text: str
 
 
 store = ObjectStore(Path(".dryheave"))
 identifier = store.put(
-    ObjectKind.PERSONA,
-    Persona(instructions="Ask for missing requirements."),
+    ObjectKind.CAPTURE,
+    Note(text="Ask for missing requirements."),
     files={"examples.txt": b"Can you clarify the input format?"},
 )
-restored = store.load(identifier, Persona, kind=ObjectKind.PERSONA)
-store.set_alias("everyday", identifier)
+restored = store.load(identifier, Note, kind=ObjectKind.CAPTURE)
+store.set_alias("capture/everyday", identifier)
 ```
 
 `put(kind, payload, files=..., references=...)` accepts a StrictModel payload and
@@ -33,9 +33,9 @@ use `load(reference, Model, kind=...)` to validate them again when loading.
 `get(reference, kind=...)` returns the strict generic envelope. `read_blob` returns
 verified bytes by logical filename. `read_blobs(reference, names=None)` verifies
 the closure once per scoped batch, then hashes the actual returned bytes. It does
-not cache verification across subject execution. `read_evidence` verifies an
+not cache verification across agent execution. `read_evidence` verifies an
 object’s own manifest/blob map and returns an explicit `dependency_error` if its
-closure cannot validate; only audit/report code consumes this evidence boundary.
+closure cannot validate; only cheat-check/report code consumes this evidence boundary.
 It does not authorize normal loading or grading of invalid dependencies. `verify(id)` checks the entire object closure.
 It streams blob content and retains only hashes, so a closure check never
 allocates blob bytes. `resolve` only resolves a name; it does not itself prove
@@ -83,13 +83,42 @@ Store reads do not create a missing store. New files/directories use 0600/0700.
 
 ## Store format marker
 
-`<store>/format.json` holds `{"format": 2}` and is written by `ensure_store_format`
+`<store>/format.json` holds `{"format": 3}` and is written by `ensure_store_format`
 when a store is created: on the first object put, workspace init, run-store
 creation and bundle-import staging. Opening a store that has objects or runs but no
-matching marker fails with one `InputError` that names the problem and the
-fallback, running the old CLI from commit `626c1b1`. Format 2 is a clean break: there
-are no readers or migrations for earlier schemas, and every persisted model keeps
-unknown fields and versions as errors.
+format 3 marker fails with one `InputError` saying it was made by an older Dryheave,
+naming the paths to remove to start fresh, and naming the commit whose CLI still
+reads it: `LAST_FORMAT_2_COMMIT` for a format 2 store, `626c1b1` for an unmarked or
+older one. `dryheave.toml`, `.dryheave-workspace.json` (both schema 3) and result
+bundles (schema 2) check their version before validating anything else and refuse an
+older one with the same message. There are no readers or migrations for earlier
+schemas, and every persisted model keeps unknown fields and versions as errors.
+
+## Frozen cases
+
+A `CASE` object's payload is `FrozenCase` schema 3: the parsed `case.toml`
+(`CaseFile`), `source.json` (`CaseSource`), the resolved `voice_id`, an optional
+`red_green_id` and `files`, the sorted case-folder paths stored as blobs at the
+same paths (`graders/...`, `solution.patch`, the starting-changes patch). Every path
+the case file names must be in `files`. The manifest references the repository and
+the voice (plus `red_green_id` when set), sorted; `load_frozen_case` refuses any
+other reference closure or blob list. The source session is recorded in
+`source.session` but is not a reference, so exporting a case does not carry the full
+source transcript (see [results](results.md)). Consumers read the frozen `CaseFile`
+directly; `cases.load_case` adds rubric text and saved-file exclusions from its
+blobs, and `cases.follow_ups` derives follow-up ids (`<phase>-follow-up-N`).
+
+## Voices
+
+A `VOICE` object's payload is `voices.Voice` schema 1: `name`, `instructions`,
+`disclosure_policy`, `unknown_answer_policy`, exact user `examples`,
+`reviewed_agent_safe`, the `set_id` of the log set it was drawn from (absent for a
+hand-written voice) and the curator's `safety_review`. It has no blobs and no
+references. `freeze_voice` stores it and points the alias `voice/NAME` at it; a
+different voice under a taken name is refused unless the caller replaces the
+alias. The workspace catalog keeps only name → `voice_id` with the computed
+evidence and triage. A case's `voice` resolves through the catalog name, then the
+`voice/NAME` alias, or a voice ID, so freezing works without the workspace.
 
 ## Runs and recovery
 
@@ -133,16 +162,25 @@ prefix uses `inspect`, whose optional `limit=` lowers the read ceiling below
 before parsing it; `report_run(..., journal_limit=...)` passes the same ceiling
 down.
 
+Each attempt lives in `runs/<run-id>/attempts/<attempt-id>/`, with folder names
+defined once in `attempt_layout.py`: `workspace` (the agent's repository), `setup`
+(setup command artifacts), `agent-home` (the agent's materialized config and home),
+`terminal` and `recovery-terminal` (terminal driver artifacts), `simulated-user`
+(simulated user call artifacts), `roles` (owned role runtimes, reconciled on
+recovery), `grading` (verifier, rubric and judge files; a regrade uses
+`regrades/<regrade_id>/grading`) and `scratch`. A capture keeps `setup`, `terminal`,
+`simulated-user` and `recovery-terminal` under `evidence/<name>/`.
+
 `compaction.compact_run` holds the run lock, requires every attempt to be finished
-and assessed with its capture (or quarantine) and assessment verifying, refuses
+and graded with its capture (or quarantine) and grading verifying, refuses
 before deleting anything when `attempts/` or an attempt directory is a symlink,
-then deletes each attempt's `workspace`, `assessment` and `regrades` directories
+then deletes each attempt's `workspace`, `grading` and `regrades` directories
 plus every `plugins`, `skills` and `cache` directory found at any depth inside
-`profile` (never following symlinks) and every `auth.json` and `.credentials.json` there,
+`agent-home` (never following symlinks) and every `auth.json` and `.credentials.json` there,
 whether a regular file or a link (a link is unlinked and its target left alone),
 and appends a `compacted` event listing them with the bytes freed. The rest of
-`profile` — session logs, file history and backups — is kept. Nothing it deletes
-is read after assessment: reports and the viewer use the journal and stored
+`agent-home` — session logs, file history and backups — is kept. Nothing it deletes
+is read after grading: reports and the viewer use the journal and stored
 objects, and a regrade rematerializes its grading workspace from the stored
 capture.
 `compaction.prune_checks` deletes `checks/<id>` directories (the evidence a failed
@@ -151,7 +189,7 @@ check still in progress is never touched.
 
 `RunStore.open` holds an exclusive stable run lock for its entire context and
 rejects a conflicting supplied experiment. All writes use the yielded journal.
-`ObjectStore.native_lock` additionally serializes native subject execution across
+`ObjectStore.native_lock` additionally serializes native agent execution across
 all runs in that store. Acquire the run lock first, then the native lock. Locks
 are non-reentrant and fail immediately with `lock_busy`; no stale lockfile deletion
 is needed, since OS locks release when the owner exits.
@@ -178,7 +216,7 @@ Event snapshots returned to callers are copied so mutation cannot alter the
 in-memory sequence used for later hash chaining.
 `sequence` exposes the durable event count without copying events.
 `events_since(sequence)` returns defensive copies of the subsequent events and
-rejects cursors outside the current prefix. Assessment indexes use that suffix
+rejects cursors outside the current prefix. Grading indexes use that suffix
 to observe appends while preserving the read-only report's original prefix.
 
 Process ownership is journaled as `owned-processes` attempt events whose data is
@@ -186,7 +224,7 @@ Process ownership is journaled as `owned-processes` attempt events whose data is
 has not recorded before, so the event count grows with publications rather than
 with observed processes. `ProcessOwner.publish` hands every unpublished identity
 to its callback as one batch. A forced publication, used when a command's direct
-child is claimed, when the terminal reports its launch, before every stand-in
+child is claimed, when the terminal reports its launch, before every simulated user
 call, and before and after cleanup, is written before the caller continues.
 Polling publications are throttled to one
 batch per second, so an attempt's ownership events stay bounded by its duration
@@ -205,7 +243,7 @@ attempt-state event. Run-list rows whose journal exceeds the row budget take the
 attempt counts from that checkpoint, overlaid with later `attempt-state` events in
 the prefix, and report the sequence the counts are exact through.
 
-Assessment events (`criterion-intent`, `criterion-result`, `fact-judge-intent`,
+Grading events (`criterion-intent`, `criterion-result`, `fact-judge-intent`,
 `fact-grade`, `rubric-intent`, `metrics-intent`, `metrics-result`, `judge-intent`,
 `judge-result`) written by a
 regrade add a `regrade_id` key to their data. `ExecutionJournal` indexes them by
@@ -213,18 +251,18 @@ attempt, regrade scope and name; an unscoped journal never returns regrade event
 and a scoped one returns only its own regrade's events with that key removed.
 Cleanup and ownership events are never scoped. Run-level `regrade-start`
 (`regrade_id`, optional replacement `case_id`) and `regrade-finished` events
-bracket a pass; an attempt-level `regrade-assessed` event records each new
-`assessment_id` so a resumed pass skips attempts it already finished. Each
-assessment a regrade produces also records that pass's `regrade_id` on itself, so
+bracket a pass; an attempt-level `regrade-graded` event records each new
+`grading_id` so a resumed pass skips attempts it already finished. Each
+grading a regrade produces also records that pass's `regrade_id` on itself, so
 a resumed pass still recognizes an attempt as done from the attempt's current
-assessment alone when the process died after saving it but before the
-`regrade-assessed` event was appended, instead of chaining a second assessment
+grading alone when the process died after saving it but before the
+`regrade-graded` event was appended, instead of chaining a second grading
 onto the first.
 
 These checks detect corruption and serialize cooperating processes. They are not
 a security sandbox: a native process with filesystem access can still alter data,
 reach source repositories or access other host resources. Journal hashes are not
-signatures. Immutable input checks and native audit remain separate concerns.
+signatures. Immutable input checks and native cheat check remain separate concerns.
 
 ### Live config snapshots
 
@@ -260,7 +298,7 @@ Codex snapshot into an attempt, materialization moves each
 `[hooks.state."<source>/…"]` table in the copied `config.toml` to the copy's path
 with its `trusted_hash` unchanged. Hooks trusted live stay trusted and the rest stay
 untrusted. Trust written as anything other than one table per entry is refused,
-since the subject would otherwise stop at Codex's "Hooks need review" dialog.
+since the agent would otherwise stop at Codex's "Hooks need review" dialog.
 
 ## CLI registration and errors
 
@@ -305,17 +343,28 @@ The macOS verification used CPython 3.13.6 and its exposed `os.O_SEARCH`. Linux
 coverage runs in CI using the same tests and `os.O_PATH` fallback. Windows is not
 a supported platform for this persistence implementation.
 
-## Standalone calibrations
+## Red/green records
 
-`ObjectKind.CALIBRATION` has a strict version-2 `CaseCalibration` payload (one
-`CalibratedFact` per graded requirement and optional fact, in case order, plus the
-judge calls) and a manifest reference to its exact frozen case. Its payload `files`
-map must match the retained evidence blobs: verifier executions per fact and side,
-judge call evidence under `judge/<side>/`, and `cleanup.json`. The calibration
-loader checks the facts identity, each fact's kind, source (`verifier` or `judge`)
-and verifier identity, one judge call per calibrated side when the case has judged
-facts, judgments against their calls, baseline/reference results against retained
-output, and resolved cleanup. These records do not create run journals or subject
-captures. Exporting one requires `--include-sensitive calibration-evidence`; import
-verifies the declared sensitive class and the full exact input/evidence closure
-before publishing objects.
+`ObjectKind.RED_GREEN` holds a strict version-1 `RedGreenRecord` payload: the case
+folder name and fingerprint it checked, the repository ID, one `CriterionRedGreen`
+per checked criterion in case order (phase criteria, then after-the-run criteria
+with `pass_if` or a verifier) and the judge calls. Its only manifest reference is
+the repository and its only blob is `cleanup.json`. Raw evidence lives in a
+separate `ObjectKind.RED_GREEN_EVIDENCE` object (a strict version-1
+`RedGreenEvidence` payload with the same case name and fingerprint and a `files`
+map matching its blobs: verifier executions per criterion and side, and judge call
+evidence under `judge/<side>/`). The record names it in its payload `evidence_id`,
+not as a store reference, so the record's closure does not carry it. The store alias `red-green/NAME` points at the
+latest record for a case folder; aliases may carry one lowercase `KIND/` prefix. A
+frozen case names its record in `red_green_id` and references it, so the case's
+closure carries it. `check_red_green` checks a record against a frozen case: the
+fingerprint, each criterion's id, phase, `must` and source (`verifier` or `judge`),
+one judge call per checked side when the case has judged criteria, judgments
+against their calls, resolved cleanup and, when the evidence object is in the
+store, red/green results against retained output; without it the check reports
+the evidence as omitted. These records do not create run journals or agent
+captures. Case and run bundles include each case's record; the evidence objects
+travel only with `--include-sensitive red-green-evidence`, which is also
+required to export one on its own. Import verifies the declared sensitive class,
+each case's record and the full exact input/evidence closure before publishing
+objects.

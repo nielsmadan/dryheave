@@ -5,7 +5,6 @@ from threading import Event
 
 from pydantic import JsonValue
 
-from dryheave.assessments import assess_run
 from dryheave.commands import CommandRegistry
 from dryheave.errors import DryheaveError, InputError
 from dryheave.experiment_setup import register_experiment_setup
@@ -15,6 +14,7 @@ from dryheave.experiments import (
     read_experiment,
     validate_experiment,
 )
+from dryheave.grading import grade_run
 from dryheave.host import HostContext
 from dryheave.native_recovery import cleanup_resolved
 from dryheave.runner import cancellation_signals, load_capture, run_experiment, run_status
@@ -59,7 +59,7 @@ def _run(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
             or args.runtime_root
             or args.tui_test
             or args.strict
-            or args.assess
+            or args.grade
             or args.workflow
         ):
             raise InputError("Run status cannot be combined with execution options.")
@@ -102,37 +102,37 @@ def _run(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
             cancelled=cancelled,
             host=HostContext(os.environ, Path.home()),
         )
-        if not args.assess:
+        if not args.grade:
             return summary.model_dump(mode="json")
-        assessments = assess_captured_run(store, summary, cancelled)
+        grading_ids = grade_captured_run(store, summary, cancelled)
         return run_status(store, summary.run_id).model_dump(mode="json") | {
-            "assessments": list(assessments)
+            "grading_ids": list(grading_ids)
         }
 
 
-def assess_captured_run(
+def grade_captured_run(
     store: ObjectStore, summary: RunSummary, cancelled: Event
 ) -> tuple[str, ...]:
     run_id = summary.run_id
     try:
         if cancelled.is_set():
-            raise InputError("Capture was interrupted; assessment was not started.")
+            raise InputError("Capture was interrupted; grading was not started.")
         if (
             summary.input_error
             or summary.unstarted_trials
             or any(state.capture_id is None or state.capture_error for state in summary.attempts)
         ):
-            raise InputError("Capture is incomplete; reconcile execution before assessment.")
+            raise InputError("Capture is incomplete; reconcile execution before grading.")
         for state in summary.attempts:
             if state.capture_id is not None and not cleanup_resolved(
                 load_capture(store, state.capture_id).cleanup
             ):
-                raise InputError("Owned cleanup is unresolved; assessment was not started.")
-        return assess_run(store, run_id, cancelled=cancelled)
+                raise InputError("Owned cleanup is unresolved; grading was not started.")
+        return grade_run(store, run_id, cancelled=cancelled)
     except (DryheaveError, OSError, KeyboardInterrupt) as error:
         raise InputError(
-            f"Run {run_id} retains its evidence. {str(error) or 'Assessment interrupted.'} "
-            f"Use dryheave run --resume {run_id} to reconcile execution, or dryheave assess {run_id} for separate assessment."
+            f"Run {run_id} retains its evidence. {str(error) or 'Grading interrupted.'} "
+            f"Use dryheave run --resume {run_id} to reconcile execution, or dryheave grade {run_id} for separate grading."
         ) from error
 
 
@@ -172,18 +172,18 @@ def register_runner(registry: CommandRegistry) -> None:
         "--workflow",
         action="store_true",
         help="Inspect the facts at each done point, raise unmet requirements and send the "
-        "case's prompt steps; without it the run stops at the stand-in's first stop.",
+        "case's prompt steps; without it the run stops at the simulated user's first stop.",
     )
     run.add_argument("--runtime-root", type=Path)
     run.add_argument("--tui-test", type=Path)
     run.add_argument(
-        "--assess",
+        "--grade",
         action="store_true",
-        help="After capture and owned cleanup, run frozen assessment; may invoke configured judges.",
+        help="After capture and owned cleanup, run frozen grading; may invoke configured judges.",
     )
     registry.handler(run, _run)
     capture = registry.add(
-        "capture", help_text="Inspect immutable final files and pending-assessment evidence."
+        "capture", help_text="Inspect immutable final files and pending-grading evidence."
     )
     capture.add_argument("reference")
     registry.handler(capture, _capture)

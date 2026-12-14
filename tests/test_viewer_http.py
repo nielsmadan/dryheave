@@ -14,12 +14,12 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from conftest import HOST, HOSTILE, judged_case_benchmark
+from conftest import HOST, HOSTILE, case_folder, judged_case_benchmark
 from dryheave import journals, viewer_http
-from dryheave.calibrations import calibrate_case
 from dryheave.constants import VERSION
 from dryheave.errors import ConflictError
 from dryheave.experiments import create_experiment
+from dryheave.red_green import freeze_case, run_red_green
 from dryheave.runner import run_experiment
 from dryheave.runner_models import RunOptions
 from dryheave.storage import ObjectStore
@@ -29,10 +29,10 @@ from dryheave.viewer_models import ViewerTarget
 
 
 @pytest.fixture
-def served(store, assessed):
+def served(store, graded_run):
     server = ViewerServer(ViewerService(store))
     server.start()
-    yield server, assessed
+    yield server, graded_run
     server.stop()
 
 
@@ -117,7 +117,7 @@ def test_api_runs_report_and_progress(served):
     response, body = _get(server, f"/api/runs/{summary.run_id}")
     report = json.loads(body)
     assert report["run_id"] == summary.run_id
-    assert report["groups"][0]["eligible"] == 1
+    assert report["groups"][0]["counted"] == 1
     response, body = _get(server, f"/api/runs/{summary.run_id}/progress")
     progress = json.loads(body)
     assert progress["attempts"][0]["stage"] == "finished"
@@ -135,14 +135,18 @@ def test_api_runs_report_and_progress(served):
 
 @pytest.mark.integration
 def test_labels_route_serves_the_alias_index_for_immutable_ids(served, store):
-    server, assessed = served
+    server, graded_run = served
     response, body = _get(server, "/api/labels")
     assert response.status == 200
-    assert assessed.experiment_id not in json.loads(body)["labels"]
-    store.set_alias("nightly", assessed.experiment_id)
+    assert graded_run.experiment_id not in json.loads(body)["labels"]
+    store.set_alias("nightly", graded_run.experiment_id)
     response, body = _get(server, "/api/labels")
     assert response.status == 200
-    assert json.loads(body)["labels"][assessed.experiment_id] == ["nightly"]
+    assert json.loads(body)["labels"][graded_run.experiment_id] == ["nightly"]
+    store.set_alias("red-green/greeting", graded_run.experiment_id)
+    response, body = _get(server, "/api/labels")
+    assert response.status == 200
+    assert json.loads(body)["labels"][graded_run.experiment_id] == ["nightly", "red-green/greeting"]
     response, body = _get(server, "/api/labels/extra")
     assert response.status == 404
     assert json.loads(body)["error"]["code"] == "not_found"
@@ -220,15 +224,15 @@ def test_host_origin_and_method_validation(served):
 
 
 @pytest.mark.integration
-def test_lifecycle_port_reuse_and_clean_shutdown(store, assessed):
-    service = ViewerService(store, target=ViewerTarget(kind="run", id=assessed.run_id))
+def test_lifecycle_port_reuse_and_clean_shutdown(store, graded_run):
+    service = ViewerService(store, target=ViewerTarget(kind="run", id=graded_run.run_id))
     server = ViewerServer(service)
     with pytest.raises(ConflictError, match="not running"):
         server.stop()
     server.start()
     port = _port(server)
     response, body = _get(server, "/api/target")
-    assert json.loads(body) == {"target": {"kind": "run", "id": assessed.run_id}}
+    assert json.loads(body) == {"target": {"kind": "run", "id": graded_run.run_id}}
     server.stop()
     with pytest.raises((ConnectionRefusedError, OSError)):
         socket.create_connection(("127.0.0.1", port), timeout=2)
@@ -241,7 +245,7 @@ def test_lifecycle_port_reuse_and_clean_shutdown(store, assessed):
 
 
 @pytest.mark.integration
-def test_concurrent_requests_are_bounded(store, assessed, monkeypatch):
+def test_concurrent_requests_are_bounded(store, graded_run, monkeypatch):
     service = ViewerService(store)
     server = ViewerServer(service, limits=ServerLimits(max_concurrent=2, slot_seconds=10))
     running = 0
@@ -280,7 +284,7 @@ def test_concurrent_requests_are_bounded(store, assessed, monkeypatch):
 
 
 @pytest.mark.integration
-def test_accepted_socket_times_out_when_idle(store, assessed):
+def test_accepted_socket_times_out_when_idle(store, graded_run):
     server = ViewerServer(ViewerService(store), limits=ServerLimits(socket_timeout=0.2))
     server.start()
     try:
@@ -295,7 +299,7 @@ def test_accepted_socket_times_out_when_idle(store, assessed):
 
 
 @pytest.mark.integration
-def test_oversized_responses_fail_explicitly(store, assessed, monkeypatch):
+def test_oversized_responses_fail_explicitly(store, graded_run, monkeypatch):
     monkeypatch.setattr(viewer_http, "MAX_RESPONSE_BYTES", 10)
     server = ViewerServer(ViewerService(store))
     server.start()
@@ -355,12 +359,12 @@ def test_unknown_methods_are_validated_before_they_are_refused(served):
 
 
 @pytest.mark.integration
-def test_error_messages_never_disclose_store_paths(store, assessed, monkeypatch):
+def test_error_messages_never_disclose_store_paths(store, graded_run, monkeypatch):
     monkeypatch.setattr(journals, "MAX_JOURNAL_BYTES", 1)
     server = ViewerServer(ViewerService(store))
     server.start()
     try:
-        response, body = _get(server, f"/api/runs/{assessed.run_id}/progress")
+        response, body = _get(server, f"/api/runs/{graded_run.run_id}/progress")
         assert response.status == 400
         envelope = json.loads(body)["error"]
         assert envelope["code"] == "limit_exceeded"
@@ -481,7 +485,7 @@ def test_case_route_serves_the_frozen_case_and_404s_for_unknown_ids(
         payload = json.loads(body)
         assert payload["case_id"] == case_id
         assert payload["title"]
-        assert payload["reference_patch"] is True
+        assert payload["solution_patch"] is True
         rubrics = {item["criterion_id"]: item for item in payload["rubrics"]}
         assert rubrics["quality"]["origin"] == "case"
         assert rubrics["code-quality"]["origin"] == "default"
@@ -531,52 +535,41 @@ def test_review_route_serves_the_three_lanes(served):
         "inspection_id": None,
         "call_ids": [],
         "facts": [],
-        "detail": "stand_in_stop",
+        "detail": "simulated_user_stop",
     }
-    assert lanes["gaps"]["assessed"] is True
+    assert lanes["gaps"]["graded"] is True
     response, _ = _get(server, f"/api/runs/{summary.run_id}/attempts/a-unknown/review")
     assert response.status == 404
 
 
 @pytest.mark.integration
-def test_calibration_routes_serve_run_and_case_scopes(store, graded_benchmark):
-    case_id = store.resolve(graded_benchmark.cases[0])
-    calibration_id = calibrate_case(store, case_id)
+def test_red_green_routes_serve_run_and_case_scopes(store, graded_benchmark, tmp_path):
+    folder = case_folder(store, graded_benchmark.cases[0], tmp_path / "cases" / "graded")
+    red_green_id = run_red_green(store, folder, {})
+    case_id = freeze_case(store, folder, {}, name="graded")
     summary = run_experiment(
         store,
-        create_experiment(store, graded_benchmark),
+        create_experiment(store, graded_benchmark.model_copy(update={"cases": (case_id,)})),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
     server = ViewerServer(ViewerService(store))
     server.start()
     try:
-        response, body = _get(server, f"/api/runs/{summary.run_id}/calibrations")
+        response, body = _get(server, f"/api/runs/{summary.run_id}/red-green")
         assert response.status == 200
         run_view = json.loads(body)
-        assert [item["calibration_id"] for item in run_view["calibrations"][case_id]] == [
-            calibration_id
-        ]
-        assert run_view["scan"]["complete"] is True
-        assert run_view["scan"]["next_cursor"] is None
-        response, body = _get(server, f"/api/cases/{case_id}/calibrations")
+        assert [item["red_green_id"] for item in run_view["red_green"][case_id]] == [red_green_id]
+        assert run_view["unreadable_cases"] == []
+        response, body = _get(server, f"/api/cases/{case_id}/red-green")
         assert response.status == 200
-        case_view = json.loads(body)
-        assert case_view["case_id"] == case_id
-        assert [item["calibration_id"] for item in case_view["calibrations"]] == [calibration_id]
-        assert case_view["calibrations"][0]["verification"] == "verified"
-        response, body = _get(server, f"/api/cases/{case_id}/calibrations?limit=1")
-        page = json.loads(body)
-        assert page["scan"]["scanned"] == 1
-        assert page["scan"]["complete"] is False
-        assert len(page["scan"]["next_cursor"]) == 64
-        response, body = _get(server, f"/api/cases/{case_id}/calibrations?limit=0")
-        assert response.status == 400
-        assert json.loads(body)["error"]["code"] == "invalid_input"
-        response, body = _get(server, f"/api/cases/{'0' * 64}/calibrations")
-        assert response.status == 200
-        assert json.loads(body)["calibrations"] == []
-        response, body = _get(server, "/api/cases/not-a-case/calibrations")
+        served = json.loads(body)
+        assert served["case_id"] == case_id
+        assert [item["red_green_id"] for item in served["red_green"]] == [red_green_id]
+        assert served["red_green"][0]["verification"] == "verified"
+        response, body = _get(server, f"/api/cases/{'0' * 64}/red-green")
+        assert response.status == 404
+        response, body = _get(server, "/api/cases/not-a-case/red-green")
         assert response.status == 404
     finally:
         server.stop()
@@ -619,7 +612,7 @@ def test_hostile_transcript_bytes_round_trip_verbatim_over_http(store, hostile_r
 
 
 @pytest.mark.integration
-def test_saturated_handler_slots_answer_503_with_security_headers(store, assessed, monkeypatch):
+def test_saturated_handler_slots_answer_503_with_security_headers(store, graded_run, monkeypatch):
     service = ViewerService(store)
     entered = threading.Event()
     release = threading.Event()
@@ -657,7 +650,7 @@ def test_saturated_handler_slots_answer_503_with_security_headers(store, assesse
 
 
 @pytest.mark.integration
-def test_connection_cap_refuses_without_blocking_the_accept_loop(store, assessed):
+def test_connection_cap_refuses_without_blocking_the_accept_loop(store, graded_run):
     server = ViewerServer(
         ViewerService(store),
         limits=ServerLimits(max_connections=1, slot_seconds=30, socket_timeout=10),
@@ -681,7 +674,7 @@ def test_connection_cap_refuses_without_blocking_the_accept_loop(store, assessed
 
 
 @pytest.mark.integration
-def test_a_trickling_refused_client_does_not_stall_the_accept_loop(store, assessed):
+def test_a_trickling_refused_client_does_not_stall_the_accept_loop(store, graded_run):
     server = ViewerServer(
         ViewerService(store),
         limits=ServerLimits(
@@ -742,7 +735,7 @@ def test_error_messages_scrub_store_paths_holding_spaces_and_quotes(tmp_path, mo
 
 
 @pytest.mark.integration
-def test_serve_reports_handlers_that_outlive_the_shutdown_timeout(store, assessed, monkeypatch):
+def test_serve_reports_handlers_that_outlive_the_shutdown_timeout(store, graded_run, monkeypatch):
     service = ViewerService(store)
     entered = threading.Event()
     release = threading.Event()
@@ -784,7 +777,7 @@ def test_serve_reports_handlers_that_outlive_the_shutdown_timeout(store, assesse
 
 
 @pytest.mark.integration
-def test_stop_reports_handlers_that_outlive_the_shutdown_timeout(store, assessed, monkeypatch):
+def test_stop_reports_handlers_that_outlive_the_shutdown_timeout(store, graded_run, monkeypatch):
     service = ViewerService(store)
     entered = threading.Event()
     release = threading.Event()
@@ -813,7 +806,7 @@ def test_stop_reports_handlers_that_outlive_the_shutdown_timeout(store, assessed
 
 
 @pytest.mark.integration
-def test_a_full_slot_table_does_not_stall_the_accept_loop(store, assessed, monkeypatch):
+def test_a_full_slot_table_does_not_stall_the_accept_loop(store, graded_run, monkeypatch):
     service = ViewerService(store)
     entered = threading.Event()
     release = threading.Event()

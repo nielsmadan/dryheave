@@ -21,38 +21,48 @@ from dryheave.errors import (
     NotFoundError,
 )
 from dryheave.filesystem import atomic_write, ensure_directory, regular_fd
-from dryheave.models import Manifest, Name, ObjectId, ObjectKind, StrictModel
-from dryheave.personas import load_frozen_persona
+from dryheave.models import AliasName, Manifest, ObjectId, ObjectKind, StrictModel
+from dryheave.red_green import load_red_green
 from dryheave.report_models import RunReport
 from dryheave.reports import report_run
-from dryheave.serialization import canonical_json, parse_model
-from dryheave.storage import ObjectStore, ensure_store_format, validated_alias
+from dryheave.serialization import canonical_json, parse_json, parse_model
+from dryheave.storage import (
+    LAST_FORMAT_2_COMMIT,
+    ObjectStore,
+    ensure_store_format,
+    older_dryheave,
+    validated_alias,
+)
 from dryheave.tar_bounds import preflight_tar
+from dryheave.voices import load_frozen_voice
 
 MAX_BUNDLE_BYTES = 1024 * 1024 * 1024
 MAX_BUNDLE_FILES = 200000
-SENSITIVE_CLASSES = ("captures", "assessment-evidence", "source-sessions", "calibration-evidence")
+SENSITIVE_CLASSES = ("captures", "grading-evidence", "source-sessions", "red-green-evidence")
 RAW_CLASSES = {
     "raw terminal/native logs and screens": "captures",
     "final files and patches": "captures",
     "raw Git metadata": "captures",
-    "stand-in requests and responses": "captures",
-    "judge requests and responses": "assessment-evidence",
-    "verifier stdout/stderr": "assessment-evidence",
+    "simulated user requests and responses": "captures",
+    "judge requests and responses": "grading-evidence",
+    "verifier stdout/stderr": "grading-evidence",
     "full source transcripts": "source-sessions",
-    "standalone calibration verifier outputs": "calibration-evidence",
+    "red/green verifier and judge outputs": "red-green-evidence",
 }
 OMITTED_RAW = tuple(RAW_CLASSES)
 
 
+BUNDLE_SCHEMA_VERSION = 2
+
+
 class BundleManifest(StrictModel):
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
     kind: Literal["dryheave-bundle"] = "dryheave-bundle"
     roots: tuple[ObjectId, ...]
     objects: tuple[ObjectId, ...]
     included: tuple[str, ...]
     omitted: tuple[str, ...]
-    aliases: dict[Name, ObjectId] = Field(default_factory=dict)
+    aliases: dict[AliasName, ObjectId] = Field(default_factory=dict)
 
 
 def _portable(report: RunReport, roots: list[str], omissions: tuple[str, ...]) -> RunReport:
@@ -77,8 +87,8 @@ def _portable(report: RunReport, roots: list[str], omissions: tuple[str, ...]) -
 def _selected_results(
     report: RunReport, roots: list[str], sensitive: tuple[str, ...], omitted: list[str]
 ) -> set[str]:
-    complete = set(sensitive) & {"captures", "assessment-evidence"}
-    for category in ("captures", "assessment-evidence"):
+    complete = set(sensitive) & {"captures", "grading-evidence"}
+    for category in ("captures", "grading-evidence"):
         if category not in sensitive:
             continue
         if not report.attempts:
@@ -121,8 +131,8 @@ def _roots(
             ObjectKind.CAPTURE: "captures",
             ObjectKind.QUARANTINE: "captures",
             ObjectKind.SESSION: "source-sessions",
-            ObjectKind.ASSESSMENT_EVIDENCE: "assessment-evidence",
-            ObjectKind.CALIBRATION: "calibration-evidence",
+            ObjectKind.GRADING_EVIDENCE: "grading-evidence",
+            ObjectKind.RED_GREEN_EVIDENCE: "red-green-evidence",
         }.get(manifest.kind)
         if required and required not in sensitive:
             raise InputError(f"Raw {required} export requires --include-sensitive {required}.")
@@ -137,6 +147,17 @@ def _roots(
             omitted.extend(f"source-sessions unavailable: {identifier}" for identifier in missing)
         elif not available:
             omitted.append("source-sessions unavailable in selected input closure")
+    if "red-green-evidence" in sensitive:
+        available, missing = _retained_red_green_evidence(store, roots)
+        complete.discard("red-green-evidence")
+        if available and not missing:
+            complete.add("red-green-evidence")
+        if missing:
+            omitted.extend(
+                f"red-green-evidence unavailable: {identifier}" for identifier in missing
+            )
+        elif not available:
+            omitted.append("red-green-evidence unavailable in selected input closure")
     omitted = [item for item in omitted if RAW_CLASSES.get(item) not in complete]
     if report is not None:
         roots.insert(
@@ -159,15 +180,10 @@ def _source_sessions(store: ObjectStore, roots: list[str]) -> tuple[int, tuple[s
         if manifest.kind == ObjectKind.SESSION:
             sessions.add(identifier)
         elif manifest.kind == ObjectKind.CASE:
-            case = load_frozen_case(store, identifier)
-            sessions.add(case.source_session_id)
-            sessions.update(item.session_id for item in case.evidence)
-            sessions.update(
-                item.session_id for fact in case.allowed_facts for item in fact.evidence
-            )
-        elif manifest.kind == ObjectKind.PERSONA:
-            persona = load_frozen_persona(store, identifier)
-            sessions.update(item.session_id for item in persona.examples)
+            sessions.add(load_frozen_case(store, identifier).source.session)
+        elif manifest.kind == ObjectKind.VOICE:
+            voice = load_frozen_voice(store, identifier)
+            sessions.update(item.session_id for item in voice.examples)
     missing = []
     for session_id in sorted(sessions):
         try:
@@ -179,6 +195,34 @@ def _source_sessions(store: ObjectStore, roots: list[str]) -> tuple[int, tuple[s
         else:
             roots.append(session_id)
     return len(sessions) - len(missing), tuple(missing)
+
+
+def _retained_red_green_evidence(
+    store: ObjectStore, roots: list[str]
+) -> tuple[int, tuple[str, ...]]:
+    pending = list(roots)
+    seen = set()
+    evidence = set()
+    while pending:
+        identifier = pending.pop()
+        if identifier in seen:
+            continue
+        seen.add(identifier)
+        manifest = store.get(identifier)
+        pending.extend(manifest.references)
+        if manifest.kind == ObjectKind.RED_GREEN_EVIDENCE:
+            evidence.add(identifier)
+        elif manifest.kind == ObjectKind.RED_GREEN:
+            evidence.add(load_red_green(store, identifier).evidence_id)
+    missing = []
+    for evidence_id in sorted(evidence):
+        try:
+            store.get(evidence_id, kind=ObjectKind.RED_GREEN_EVIDENCE)
+        except NotFoundError:
+            missing.append(evidence_id)
+        else:
+            roots.append(evidence_id)
+    return len(evidence) - len(missing), tuple(missing)
 
 
 def _objects(store: ObjectStore, roots: list[str]) -> dict[str, tuple[Manifest, dict[str, bytes]]]:
@@ -226,9 +270,9 @@ def export_bundle(
         raise InputError("Exported aliases must target objects in the selected closure.")
     sensitive_kinds = {
         "captures": {ObjectKind.CAPTURE, ObjectKind.QUARANTINE},
-        "assessment-evidence": {ObjectKind.ASSESSMENT_EVIDENCE},
+        "grading-evidence": {ObjectKind.GRADING_EVIDENCE},
         "source-sessions": {ObjectKind.SESSION},
-        "calibration-evidence": {ObjectKind.CALIBRATION},
+        "red-green-evidence": {ObjectKind.RED_GREEN_EVIDENCE},
     }
     exported_kinds = {item.kind for item, _ in objects.values()}
     included = tuple(
@@ -242,7 +286,7 @@ def export_bundle(
         aliases=names,
     )
     for identifier in objects:
-        if objects[identifier][0].kind == ObjectKind.CALIBRATION:
+        if objects[identifier][0].kind == ObjectKind.RED_GREEN:
             validate_bundle_object(store, identifier, manifest.included)
     ensure_directory(destination.parent)
     temporary = destination.parent / (".bundle-" + uuid4().hex)
@@ -278,12 +322,12 @@ def _unpack(source: Path, staging: Path) -> BundleManifest:
         ):
             preflight_tar(stream, max_bytes=MAX_BUNDLE_BYTES, max_files=MAX_BUNDLE_FILES)
             with tarfile.open(fileobj=stream, mode="r:") as archive:
-                return _unpack_members(archive, staging)
+                return _unpack_members(archive, staging, source)
     except tarfile.TarError as error:
         raise IntegrityError("Bundle archive is invalid or truncated.") from error
 
 
-def _unpack_members(archive: tarfile.TarFile, staging: Path) -> BundleManifest:
+def _unpack_members(archive: tarfile.TarFile, staging: Path, source: Path) -> BundleManifest:
     seen = set()
     total = 0
     manifest = None
@@ -301,6 +345,7 @@ def _unpack_members(archive: tarfile.TarFile, staging: Path) -> BundleManifest:
         if len(content) != member.size:
             raise IntegrityError("Bundle entry is truncated.")
         if member.name == "bundle.json":
+            _check_version(content, source)
             manifest = parse_model(content, BundleManifest)
             if canonical_json(manifest) != content:
                 raise IntegrityError("Bundle manifest must be canonical.")
@@ -314,6 +359,18 @@ def _unpack_members(archive: tarfile.TarFile, staging: Path) -> BundleManifest:
         raise IntegrityError("Bundle manifest is missing.")
     _verify_inventory(staging, manifest, seen)
     return manifest
+
+
+def _check_version(content: bytes, source: Path) -> None:
+    version = parse_json(content).get("schema_version")
+    if (
+        isinstance(version, int)
+        and not isinstance(version, bool)
+        and version < BUNDLE_SCHEMA_VERSION
+    ):
+        raise older_dryheave(
+            f"Bundle {source.absolute()}", (source.absolute(),), LAST_FORMAT_2_COMMIT
+        )
 
 
 def _verify_inventory(staging: Path, manifest: BundleManifest, seen: set[str]) -> None:

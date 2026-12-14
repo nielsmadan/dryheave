@@ -1062,10 +1062,10 @@ def test_materialized_copy_rebases_plugins_trusts_workspace_and_removes_servers(
     assert installed["plugins"]["tool@market"][0]["installPath"] == str(
         target / "plugins/cache/market/tool/1.0"
     )
-    subject = json.loads((target / ".claude.json").read_text())
-    assert subject["mcpServers"] == {"context7": {"command": "npx"}}
-    assert subject["projects"] == {str(workspace): {"hasTrustDialogAccepted": True}}
-    assert subject["hasCompletedOnboarding"] is True
+    agent = json.loads((target / ".claude.json").read_text())
+    assert agent["mcpServers"] == {"context7": {"command": "npx"}}
+    assert agent["projects"] == {str(workspace): {"hasTrustDialogAccepted": True}}
+    assert agent["hasCompletedOnboarding"] is True
     assert (target / "CLAUDE.md").read_text() == "Be terse."
 
 

@@ -2,7 +2,7 @@
 
 `drivers/` provides a persistent terminal owner, incremental native-event sources,
 submission transactions, usage attribution and separate cleanup observations.
-It does not acquire run/store locks, launch user stand-ins, snapshot repositories or
+It does not acquire run/store locks, launch simulated users, snapshot repositories or
 grade tasks. The runner must acquire its run lock followed by the store native
 lock and persist attempt/launch identity before constructing a native session.
 
@@ -10,8 +10,8 @@ lock and persist attempt/launch identity before constructing a native session.
 
 - `drivers.tui_test.TuiTestTerminal(executable, runtime, limits=...)` implements
   `drivers.base.Terminal`: `start(plan, environment)`, `state()`, `paste(text)`,
-  `enter()` and `close()`. Always use it in one Python controller and a `with`
-  context for its entire lifetime. A forked controller cannot send further input.
+  `enter()` and `close()`. Always use it in one Python process and a `with`
+  context for its entire lifetime. A forked process cannot send further input.
 - `drivers.log_source.NativeLogSource(log_root, agent, artifacts, limits)` must
   be constructed **before launch**. It excludes existing JSONL files and tracks
   new files by device/inode, byte offset, line and event sequence. `poll()` returns
@@ -64,9 +64,9 @@ profile fidelity or successful task completion.
 Conversation input normalizes CRLF/CR to LF and trims outer whitespace, matching
 the pinned Codex composer. Control bytes and generated native command/skill
 prefixes `/`, `!` and `$` are rejected. The explicit `curated-native-command`
-submission policy allows selected curator commands but grants no stand-in
-authority; it must be recorded by the runner. The stand-in still needs its own
-bounded reply/fact validation in the later controller service.
+submission policy allows selected curator commands but grants no simulated user
+authority; it must be recorded by the runner. The simulated user still needs its own
+bounded reply/fact validation in the later role service.
 
 The transport sends bracketed paste via `type -- TEXT`, then the driver polls
 the composer before pressing Enter. Short multiline content must match the
@@ -105,7 +105,7 @@ completions cannot establish success. The driver requires a new accepted user
 event with matching normalized text and a started/completed lifecycle pair for
 the same root turn. Queued user events may precede their own `task_started`.
 Cancellation is distinct from completion. A completed assistant turn ending in
-`?` is surfaced as an ordinary question heuristic for the controller; semantic
+`?` is surfaced as an ordinary question heuristic for the simulated user; semantic
 task completion belongs to the runner. Codex has no background-task tracking:
 the driver takes `task_complete` as the end of the turn and does not wait for
 subagents the turn started, so a Codex `$code-review` step that spawns subagents
@@ -189,7 +189,7 @@ evidence.
 Native Codex logs omit approval, request-user-input and MCP elicitation dialogs.
 Pinned terminal anchors therefore distinguish `approval`, `structured_input` and
 `unsupported` observations; auth/trust/hooks/permission dialogs never become
-ordinary stand-in questions. Approval and unsupported states stop for caller
+ordinary simulated user questions. Approval and unsupported states stop for caller
 policy; Codex `structured_input` and unrecognized dialogs can instead be answered
 through the screen seam below. Unknown UI or missing completion
 reaches a bounded visible blocker/timeout. Terminal exit code `0` means exited,
@@ -198,12 +198,12 @@ never still running. Terminal readiness/silence is not model completion.
 Codex's startup trust screen is pinned to both its older anchor ("Do you trust
 the contents of this directory?") and 0.162.1's ("Trust this folder?", with
 "Trust and continue" / "Open restricted" options); both are `approval`
-observations the user stand-in never answers.
+observations the simulated user never answers.
 
 Claude 2.1.296 startup prompts ("Accessing workspace:" folder trust and "Allow
 external CLAUDE.md file imports?") render unnumbered `❯` option lists with an
 "Enter to confirm · Esc to cancel" footer. They are `approval` observations, so a
-run stops with `needs_input` before any stand-in call. Any other unnumbered
+run stops with `needs_input` before any simulated user call. Any other unnumbered
 Claude list with that footer is `unsupported`, never a composer.
 
 ## Claude question dialogs
@@ -305,9 +305,9 @@ from the previous turn's screen.
 
 `act(ScreenAction, shown, target)` applies one action: a key (`Up`, `Down`, `Space`,
 `Enter`, `1`-`9`) or one bounded line of text typed with `paste`. It re-reads the
-screen and sends nothing when the screen no longer qualifies, when the subject has
+screen and sends nothing when the screen no longer qualifies, when the agent has
 exited (an `exited` observation, or the completed turn), or when the normalised
-screen differs from `shown`, the text the stand-in judged; the stale case records
+screen differs from `shown`, the text the simulated user judged; the stale case records
 a `screen-stale` artifact and returns the new screen's classification so the
 caller can ask again. Before `Enter`, `Space` or a digit, `escalation()` reads the
 option the key would choose (the highlighted row and its continuation lines, the
@@ -321,12 +321,12 @@ artifact is recorded and the result is an `approval` observation with
 `SCREEN_ACTION_REFUSED`. This guard is independent of `permission_like` and is a
 backstop: its vocabulary does not cover every mode or permission option (one-shot
 "Yes" rows, for example), so the
-allow-list is what keeps those prompts away from the stand-in. After a
+allow-list is what keeps those prompts away from the simulated user. After a
 sent action it waits up to `command_seconds` for the screen to change and then
 read the same on two polls, records `screen-intent` (screen before, action) and
 `screen-result` (changed flag, screen after; both the last 8000 characters)
 artifacts, counts the action in `screen_actions`, and returns the classification
-of the new screen: `exited` when the subject has exited, the dialog observation
+of the new screen: `exited` when the agent has exited, the dialog observation
 while one is shown, an `unsupported` `UNRECOGNIZED` observation while the screen
 keeps the footer it had when it qualified (Codex's free-text question stops parsing
 once text is typed), otherwise `reconcile()` without waiting, so the caller can
@@ -336,7 +336,7 @@ and the monotonic `until` for the screen to differ or the turn to end, with the 
 classification; reaching `until` on an unchanged screen returns `unsupported` with
 `SCREEN_WAIT_EXPIRED`. A lost key acknowledgement returns `unsupported` with the
 screen state unknown. `exit_observation(screen)` gives the completed turn or an
-`exited` observation for an exited subject.
+`exited` observation for an exited agent.
 
 ## Transport protocol and cleanup
 
@@ -375,7 +375,7 @@ children are retained independently before this happens. Only owned identities
 are signaled; terminal close verifies the recorded daemon creation time before
 addressing its session. Reused/reaped PIDs are never signaled as old processes.
 
-The controller closes its owned terminal, then terminates/escalates retained
+The owning process closes its owned terminal, then terminates/escalates retained
 writers and checks survivors. The bounded command helper owns and reaps its
 direct subprocesses and drains their pipes; process tracking deliberately does
 not compete with `Popen.wait()` to reap those children. The driver drains remaining
@@ -385,10 +385,10 @@ survives parent exit, plus deterministic PID mismatch and limit failures.
 
 `CleanupReport` separates terminal closure, known-writer stop confirmation, log
 drain, survivors and errors from turn completion. Any cleanup failure must make
-comparison/grading ineligible. Native coverage is always `partial-native`:
+comparison/grading not counted. Native coverage is always `partial-native`:
 descendants that detach between scans can remain unobserved. SIGINT/exception
 unwinding and cancellation must exit the session context; the runner owns SIGTERM
-handling and recovery journals. An uncatchable controller crash cannot promise
+handling and recovery journals. An uncatchable owner crash cannot promise
 cleanup and must be reconciled as interrupted by the runner.
 
 ## Opaque runtime auth binding
@@ -399,7 +399,7 @@ only their named path variables, and creates the acknowledged `auth.json` symlin
 inside the owned config root. It never reads, copies, inventories or logs credential
 bytes. Login validity is intentionally unverified. A missing variable is refused
 with its name. The binding does not add the source path variable to the
-subject's environment, though a live profile's inherited environment still
+agent's environment, though a live profile's inherited environment still
 carries it when the operator set it. A reference with `default_source: "codex-home"`, whatever its variable is
 named, resolves through `runtime_file_source(reference, inherited)`: the
 variable's value, or `auth.json` under the Codex home when it is unset. The

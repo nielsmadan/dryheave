@@ -4,10 +4,9 @@ import { test } from "node:test";
 import {
   attemptFacets,
   filterAttempts,
-  filterCalibrations,
+  filterRedGreen,
   filterRuns,
   matchesQuery,
-  mergeCalibrations,
   moveSelection,
   pageBounds,
   resolveSelection,
@@ -16,7 +15,7 @@ import {
 const attempts = [
   {
     attempt_id: "a1",
-    eligibility: "eligible",
+    counting: "counted",
     trial_id: "t1",
     variant: "haiku",
     stage: "finished",
@@ -26,35 +25,35 @@ const attempts = [
     result: {
       outcome: "pass",
       outcome_reason: "all_met",
-      eligible: true,
-      exclusion_reasons: [],
+      counted: true,
+      not_counted_reasons: [],
       case_id: "c".repeat(64),
       stop_reason: "completed",
-      subject_observation: "completed",
+      agent_observation: "completed",
     },
   },
   {
     attempt_id: "a2",
-    eligibility: "excluded",
+    counting: "excluded",
     trial_id: "t1",
     variant: "sonnet",
     stage: "finished",
     mode: "native",
     raw_evidence: "unavailable",
-    current_exclusions: ["unscorable"],
+    current_exclusions: ["not_scored"],
     result: {
       outcome: "indeterminate",
       outcome_reason: "unclear",
-      eligible: false,
-      exclusion_reasons: ["unscorable"],
+      counted: false,
+      not_counted_reasons: ["not_scored"],
       case_id: "d".repeat(64),
       stop_reason: "budget",
-      subject_observation: null,
+      agent_observation: null,
     },
   },
   {
     attempt_id: "a3",
-    eligibility: "unassessed",
+    counting: "unchecked",
     trial_id: "t2",
     variant: null,
     stage: "preparing",
@@ -94,118 +93,27 @@ test("filterRuns matches run id, mode and truncation", () => {
   assert.equal(filterRuns(rows, "").length, 3);
 });
 
-test("filterAttempts selects an audited but ungraded attempt by its reported eligibility", () => {
+test("filterAttempts selects a cheat-checked but ungraded attempt by its reported counting", () => {
   assert.deepEqual(
     filterAttempts(
       [
         ...attempts,
         {
           attempt_id: "a4",
-          eligibility: "ungraded",
+          counting: "ungraded",
           trial_id: "t3",
           variant: null,
           stage: "grading",
           mode: "native",
           raw_evidence: "available",
           current_exclusions: [],
-          result: { phase: "audited", eligible: false, exclusion_reasons: [] },
+          result: { phase: "checked", counted: false, not_counted_reasons: [] },
         },
       ],
-      { eligibility: "ungraded" },
+      { counting: "ungraded" },
     ).map((item) => item.attempt_id),
     ["a4"],
   );
-});
-
-test("mergeCalibrations accumulates a continued run scan", () => {
-  const first = {
-    run_id: "a".repeat(32),
-    experiment_id: "e".repeat(64),
-    input_error: null,
-    calibrations: { ["c".repeat(64)]: [{ calibration_id: "1".repeat(64) }] },
-    scan: {
-      complete: false,
-      scanned: 2,
-      unreadable: 1,
-      attempted: 2,
-      verified: 1,
-      next_cursor: "9".repeat(64),
-    },
-  };
-  const second = {
-    run_id: "a".repeat(32),
-    experiment_id: "e".repeat(64),
-    input_error: null,
-    calibrations: {
-      ["c".repeat(64)]: [{ calibration_id: "2".repeat(64) }],
-      ["d".repeat(64)]: [{ calibration_id: "3".repeat(64) }],
-    },
-    scan: {
-      complete: true,
-      scanned: 3,
-      unreadable: 0,
-      attempted: 3,
-      verified: 2,
-      next_cursor: null,
-    },
-  };
-  const merged = mergeCalibrations(first, second);
-  assert.deepEqual(merged.calibrations["c".repeat(64)].map((entry) => entry.calibration_id), [
-    "1".repeat(64),
-    "2".repeat(64),
-  ]);
-  assert.deepEqual(merged.calibrations["d".repeat(64)].map((entry) => entry.calibration_id), [
-    "3".repeat(64),
-  ]);
-  assert.deepEqual(merged.scan, {
-    complete: true,
-    scanned: 5,
-    unreadable: 1,
-    attempted: 5,
-    verified: 3,
-    next_cursor: null,
-  });
-  assert.equal(merged.run_id, "a".repeat(32));
-});
-
-test("mergeCalibrations accumulates a continued case scan and keeps a first page", () => {
-  const merged = mergeCalibrations(
-    {
-      case_id: "c".repeat(64),
-      calibrations: [{ calibration_id: "1".repeat(64) }],
-      scan: {
-        complete: false,
-        scanned: 1,
-        unreadable: 0,
-        attempted: 1,
-        verified: 1,
-        next_cursor: "8".repeat(64),
-      },
-    },
-    {
-      case_id: "c".repeat(64),
-      calibrations: [{ calibration_id: "2".repeat(64) }],
-      scan: {
-        complete: false,
-        scanned: 1,
-        unreadable: 2,
-        attempted: 1,
-        verified: 0,
-        next_cursor: "9".repeat(64),
-      },
-    },
-  );
-  assert.deepEqual(
-    merged.calibrations.map((entry) => entry.calibration_id),
-    ["1".repeat(64), "2".repeat(64)],
-  );
-  assert.equal(merged.scan.scanned, 2);
-  assert.equal(merged.scan.unreadable, 2);
-  assert.equal(merged.scan.attempted, 2);
-  assert.equal(merged.scan.verified, 1);
-  assert.equal(merged.scan.next_cursor, "9".repeat(64));
-  const page = { calibrations: [], scan: { complete: true, scanned: 0 } };
-  assert.equal(mergeCalibrations(null, page), page);
 });
 
 test("attemptFacets lists variants including the unnamed one", () => {
@@ -214,7 +122,7 @@ test("attemptFacets lists variants including the unnamed one", () => {
   assert.deepEqual(facets.stages, ["finished", "preparing"]);
 });
 
-test("filterAttempts narrows by variant, stage and eligibility", () => {
+test("filterAttempts narrows by variant, stage and counting", () => {
   assert.deepEqual(
     filterAttempts(attempts, { variant: "haiku" }).map((item) => item.attempt_id),
     ["a1"],
@@ -228,11 +136,11 @@ test("filterAttempts narrows by variant, stage and eligibility", () => {
     ["a1", "a2"],
   );
   assert.deepEqual(
-    filterAttempts(attempts, { eligibility: "unassessed" }).map((item) => item.attempt_id),
+    filterAttempts(attempts, { counting: "unchecked" }).map((item) => item.attempt_id),
     ["a3"],
   );
   assert.deepEqual(
-    filterAttempts(attempts, { variant: "haiku", eligibility: "excluded" }),
+    filterAttempts(attempts, { variant: "haiku", counting: "excluded" }),
     [],
   );
   assert.equal(filterAttempts(attempts, {}).length, 3);
@@ -240,7 +148,7 @@ test("filterAttempts narrows by variant, stage and eligibility", () => {
 
 test("filterAttempts searches exclusion reasons and case ids", () => {
   assert.deepEqual(
-    filterAttempts(attempts, { query: "unscorable" }).map((item) => item.attempt_id),
+    filterAttempts(attempts, { query: "not_scored" }).map((item) => item.attempt_id),
     ["a2"],
   );
   assert.deepEqual(
@@ -253,18 +161,18 @@ test("filterAttempts searches exclusion reasons and case ids", () => {
   );
 });
 
-test("filterCalibrations matches verification and omissions", () => {
+test("filterRedGreen matches verification and omissions", () => {
   const entries = [
     {
-      calibration_id: "1".repeat(64),
+      red_green_id: "1".repeat(64),
       case_id: "c".repeat(64),
       verification: "verified",
-      status: "demonstrated",
+      status: "passed",
       reason_code: null,
       omissions: [],
     },
     {
-      calibration_id: "2".repeat(64),
+      red_green_id: "2".repeat(64),
       case_id: "c".repeat(64),
       verification: "failed",
       status: null,
@@ -273,14 +181,14 @@ test("filterCalibrations matches verification and omissions", () => {
     },
   ];
   assert.deepEqual(
-    filterCalibrations(entries, "failed").map((entry) => entry.calibration_id),
+    filterRedGreen(entries, "failed").map((entry) => entry.red_green_id),
     ["2".repeat(64)],
   );
   assert.deepEqual(
-    filterCalibrations(entries, "stdout").map((entry) => entry.calibration_id),
+    filterRedGreen(entries, "stdout").map((entry) => entry.red_green_id),
     ["2".repeat(64)],
   );
-  assert.equal(filterCalibrations(entries, "").length, 2);
+  assert.equal(filterRedGreen(entries, "").length, 2);
 });
 
 test("resolveSelection keeps a present selection and falls back to the first", () => {

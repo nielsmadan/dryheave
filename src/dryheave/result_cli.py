@@ -8,24 +8,24 @@ from pathlib import Path
 
 from pydantic import JsonValue
 
-from dryheave.assessments import assess_run, regrade_run, review_assessment
 from dryheave.bundles import SENSITIVE_CLASSES, export_bundle, import_bundle
 from dryheave.commands import CommandRegistry
 from dryheave.errors import CancelledError, InputError
 from dryheave.filesystem import atomic_write
+from dryheave.grading import grade_run, regrade_run, review_cheat_finding
 from dryheave.report_export import write_report_html
 from dryheave.report_models import RunReport, RunSetup
 from dryheave.reports import compare_runs, report_run, run_setups
-from dryheave.result_models import AuditReview
+from dryheave.result_models import CheatReview
 from dryheave.storage import ObjectStore
 from dryheave.workspace_git import checkpoint
 from dryheave.workspaces import Workspace
 
-REPORT_SENSITIVE_CLASSES = ("assessment-evidence",)
+REPORT_SENSITIVE_CLASSES = ("grading-evidence",)
 MAX_REPORT_REFERENCES = 16
 
 
-def _assess(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
+def _grade_command(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
     if args.case is not None and not args.regrade:
         raise InputError("--case requires --regrade.")
     regrade: dict[str, JsonValue] = {}
@@ -34,19 +34,19 @@ def _assess(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue
             regrade_id, identifiers = regrade_run(store, args.run_id, case=args.case)
             regrade = {"regrade_id": regrade_id}
         else:
-            identifiers = assess_run(store, args.run_id)
+            identifiers = grade_run(store, args.run_id)
     except KeyboardInterrupt as error:
         options = (
             ("--regrade", *(("--case", args.case) if args.case else ())) if args.regrade else ()
         )
         resume = shlex.join(
-            ("dryheave", "--store", str(store.root), "assess", args.run_id, *options)
+            ("dryheave", "--store", str(store.root), "grade", args.run_id, *options)
         )
         raise CancelledError(
-            f"Assessment interrupted; captured output and grading progress are retained. Resume with: {resume}"
+            f"Grading interrupted; captured output and grading progress are retained. Resume with: {resume}"
         ) from error
     return {
-        "assessment_ids": list(identifiers),
+        "grading_ids": list(identifiers),
         **regrade,
         "report": report_run(store, args.run_id).model_dump(mode="json"),
     }
@@ -106,7 +106,7 @@ def _report(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue
     setups: tuple[RunSetup | None, ...] = (
         run_setups(store, reports) if len(reports) > 1 else (None,)
     )
-    include_reasoning = "assessment-evidence" in args.include_sensitive
+    include_reasoning = "grading-evidence" in args.include_sensitive
     message = f"report: {report_stem(reports)}"
     if args.html is not None:
         path = write_report_html(
@@ -140,17 +140,17 @@ def _compare(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValu
     ).model_dump(mode="json")
 
 
-def _review(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
-    review = AuditReview(
+def _cheat_review(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
+    review = CheatReview(
         finding_id=args.finding,
         decision=args.decision,
         reviewer=args.reviewer,
         reason=args.reason,
         reviewed_at=datetime.now(UTC),
     )
-    identifier = review_assessment(store, args.run_id, args.attempt, review)
+    identifier = review_cheat_finding(store, args.run_id, args.attempt, review)
     return {
-        "assessment_id": identifier,
+        "grading_id": identifier,
         "report": report_run(store, args.run_id).model_dump(mode="json"),
     }
 
@@ -172,21 +172,21 @@ def _import(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue
 
 
 def register_results(registry: CommandRegistry) -> None:
-    assess = registry.add(
-        "assess",
-        help_text="Audit stopped attempts, run hidden checks and optional judge, and retain finished results.",
+    grade = registry.add(
+        "grade",
+        help_text="Cheat-check stopped attempts, run hidden checks and optional judge, and retain finished results.",
     )
-    assess.add_argument("run_id")
-    assess.add_argument(
+    grade.add_argument("run_id")
+    grade.add_argument(
         "--regrade",
         action="store_true",
-        help="Grade every captured attempt again, including finished ones, as a new chained assessment.",
+        help="Grade every captured attempt again, including finished ones, as a new chained grading.",
     )
-    assess.add_argument(
+    grade.add_argument(
         "--case",
         help="With --regrade, grade against this replacement case (same repository and initial prompt).",
     )
-    registry.handler(assess, _assess)
+    registry.handler(grade, _grade_command)
     report = registry.add(
         "report",
         help_text="Read durable run progress or an imported portable report without taking the writer lock.",
@@ -211,7 +211,7 @@ def register_results(registry: CommandRegistry) -> None:
         choices=REPORT_SENSITIVE_CLASSES,
         action="append",
         default=[],
-        help="With --html, include judge reasoning only when 'assessment-evidence' is given.",
+        help="With --html, include judge reasoning only when 'grading-evidence' is given.",
     )
     registry.handler(report, _report)
     compare = registry.add(
@@ -223,7 +223,7 @@ def register_results(registry: CommandRegistry) -> None:
     compare.add_argument("--after-variant")
     registry.handler(compare, _compare)
     review = registry.add(
-        "review", help_text="Append an explicit review of a suspected access finding."
+        "cheat-review", help_text="Append an explicit review of a suspected cheat-check finding."
     )
     review.add_argument("run_id")
     review.add_argument("--attempt", required=True)
@@ -231,7 +231,7 @@ def register_results(registry: CommandRegistry) -> None:
     review.add_argument("--decision", choices=["dismiss", "uphold"], required=True)
     review.add_argument("--reviewer", required=True)
     review.add_argument("--reason", required=True)
-    registry.handler(review, _review)
+    registry.handler(review, _cheat_review)
     export = registry.add(
         "export",
         help_text="Write a verified portable bundle with explicit sensitive artifact selection.",

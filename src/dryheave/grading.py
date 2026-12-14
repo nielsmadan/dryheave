@@ -1,332 +1,1265 @@
 import os
-import shutil
-import sys
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
+from typing import Literal
+from uuid import uuid4
 
-import psutil
+from pydantic import Field, JsonValue
 
-from dryheave.capture_models import WorkspaceCapture
-from dryheave.cases import FrozenCase, TaskFact, fact_verifier
-from dryheave.controller_watch import ControllerWatch
+from dryheave.attempt_layout import GRADING, ROLES
+from dryheave.case_file import CaseFile
+from dryheave.case_metrics import run_metrics
+from dryheave.cases import (
+    GradedCriterion,
+    LoadedCase,
+    SavedFilesLimits,
+    criterion_verifier,
+    judged_criteria,
+    load_case,
+    needs_judge,
+    phase_criteria,
+    verifier_criteria,
+)
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import ProcessIdentity
-from dryheave.errors import DryheaveError, InputError, IntegrityError
-from dryheave.filesystem import atomic_write, ensure_directory, read_bytes
-from dryheave.final_capture import materialize_files
-from dryheave.models import CommandSpec
-from dryheave.process_ownership import ProcessOwner
-from dryheave.processes import CommandControl, run_command
-from dryheave.repositories import Git, SnapshotLimits, materialize_repository
-from dryheave.result_models import Calibration, CheckExecution, CriterionResult, Outcome
-from dryheave.runner_models import CapturedAttempt
-from dryheave.serialization import canonical_json, digest
+from dryheave.errors import DryheaveError, InputError
+from dryheave.experiment_models import ScoringConfig
+from dryheave.experiments import load_experiment, load_role
+from dryheave.fact_metrics import (
+    AttemptFacts,
+    Exchange,
+    attempt_outcome,
+    attempt_reached,
+    fact_account,
+)
+from dryheave.grading_inputs import (
+    GradingInputs,
+    load_grading_inputs,
+    role_metrics,
+    saved_judge_calls,
+)
+from dryheave.grading_recovery import reconcile_grading
+from dryheave.inspection import snapshot_digest, verifier_judgment
+from dryheave.integrity import (
+    cheat_check_capture,
+    exclusions,
+    invalid_cheat_check,
+    load_grading,
+)
+from dryheave.journals import RunStore
+from dryheave.judges import (
+    FactInspection,
+    FactJudgment,
+    FinalJudgeInput,
+    NudgeEvent,
+    fact_judge_recipe,
+    final_projection,
+    invoke_final_judge,
+    invoke_judge,
+    judge_criterion,
+    judge_projection,
+)
+from dryheave.models import JournalEvent, ObjectKind, StrictModel, TrialStage
+from dryheave.native_recovery import reconcile_store_ownership
+from dryheave.result_models import (
+    FACT_EVIDENCE_CHARACTERS,
+    MAX_OTHER_PROBLEMS,
+    CheatReview,
+    CriterionResult,
+    FactAccount,
+    FinalInspection,
+    Grading,
+    GradingEvidence,
+    InspectionVerdict,
+    MetricsResult,
+    RegradeRecord,
+    WorkflowOutcome,
+    verifier_verdict,
+)
+from dryheave.role_calls import CallContext
+from dryheave.role_models import RoleCall, RoleRecipe
+from dryheave.rubrics import (
+    DEFAULT_RUBRIC_SET,
+    graded_criteria,
+    grading_identity,
+    uses_default_rubrics,
+)
+from dryheave.runner import cancellation_signals, load_capture
+from dryheave.runner_models import AttemptState, CapturedAttempt, WorkflowProgress
+from dryheave.runner_state import ExecutionJournal
+from dryheave.saved_files import IgnoreSelection, SavedFilesBuilder
+from dryheave.serialization import canonical_json, digest, parse_model
 from dryheave.storage import ObjectStore
+from dryheave.verifiers import GradingContext, grade_verifier
+from dryheave.workflow import (
+    InspectionRecord,
+    inspection_records,
+    inspection_verdict,
+    nudge_events,
+)
+
+REGRADE_STAGES = frozenset(
+    {TrialStage.CAPTURED, TrialStage.CHECKED, TrialStage.GRADING, TrialStage.FINISHED}
+)
+FACT_JUDGE_INTENT_EVENT = "fact-judge-intent"
+FACT_GRADE_EVENT = "fact-grade"
+RUBRIC_INTENT_EVENT = "rubric-intent"
 
 
-@dataclass
-class VerifierContext:
-    store: ObjectStore
-    case: FrozenCase
-    blobs: dict[str, bytes]
+class FactGrade(StrictModel):
+    criteria: tuple[CriterionResult, ...] = ()
+    other_problems: tuple[str, ...] = Field(default=(), max_length=MAX_OTHER_PROBLEMS)
+
+
+@dataclass(frozen=True)
+class GradedCase:
+    case_id: str
+    case: LoadedCase
+
+
+@dataclass(frozen=True)
+class JournalFacts:
+    inspections: tuple[FactInspection, ...]
+    records: tuple[InspectionRecord, ...]
+    nudges: tuple[NudgeEvent, ...]
+
+
+@dataclass(frozen=True)
+class JudgeRuntime:
+    execution: ExecutionJournal
+    state: AttemptState
     root: Path
-    original_workspace: Path | None
-    on_identities: Callable[[tuple[ProcessIdentity, ...]], None]
     cancelled: Event
 
 
-@dataclass
-class GradingContext(VerifierContext):
-    capture: CapturedAttempt
+def _has_judge(scoring: ScoringConfig | None) -> bool:
+    judge = scoring.judge if scoring else None
+    return judge is not None and judge.budget.max_calls > 0
 
 
-def trusted_command(
-    spec: CommandSpec, relative: str, hidden: Path, forbidden: tuple[Path, ...]
-) -> CommandSpec:
-    entrypoint = str(hidden / relative)
-    argv = tuple(argument.replace("{verifier}", str(hidden)) for argument in spec.argv)
-    index = argv.index(entrypoint)
-    if index > 0 and not Path(argv[0]).is_absolute() and "/" in argv[0]:
-        raise InputError(
-            "Verifier executable must be an absolute trusted path or a system executable name."
-        )
-    path = os.pathsep.join((str(Path(sys.executable).parent), os.defpath))
-    executable = entrypoint if index == 0 else shutil.which(argv[0], path=path)
-    if executable is None:
-        raise InputError("Trusted verifier executable is unavailable.")
-    resolved = Path(executable).resolve(strict=True)
-    if any(resolved.is_relative_to(root.resolve()) for root in forbidden):
-        raise InputError("Verifier executable resolves into subject-owned content.")
-    if index > 0 and any(
-        argument not in {"-I", "-B", "-E", "-s", "-S", "-u", "-bb"} for argument in argv[1:index]
+def _judged(inputs: GradingInputs) -> bool:
+    return _has_judge(inputs.scoring)
+
+
+def _journal_facts(execution: ExecutionJournal, attempt_id: str) -> JournalFacts:
+    events = execution.journal.events
+    records = inspection_records(events, attempt_id)
+    return JournalFacts(
+        inspections=tuple(record.result for record in records if record.result is not None),
+        records=records,
+        nudges=nudge_events(events, attempt_id),
+    )
+
+
+def _workflow_assist_call_ids(progress: WorkflowProgress | None) -> frozenset[str]:
+    if progress is None:
+        return frozenset()
+    return frozenset(
+        call_id
+        for event in progress.events
+        if event.kind == "inspect" and event.outcome == "fix_requested"
+        for call_id in event.call_ids
+    )
+
+
+def _workflow_enabled(execution: ExecutionJournal) -> bool:
+    return execution.options is not None and execution.options.workflow
+
+
+def _capture_case(store: ObjectStore, inputs: GradingInputs) -> LoadedCase | None:
+    capture = inputs.capture
+    if capture is None:
+        return None
+    if (
+        inputs.case is not None
+        and inputs.trial is not None
+        and inputs.trial.case_id == capture.case_id
     ):
-        raise InputError(
-            "Verifier must directly invoke its trusted hidden entrypoint; wrappers and inline programs are unsupported."
-        )
-    if index == 0:
-        resolved.chmod(0o700)
-    return spec.model_copy(update={"argv": (str(resolved), *argv[1:])})
-
-
-def _environment(command: CommandSpec) -> dict[str, str]:
-    environment = {
-        "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.defpath)),
-        "LANG": "C.UTF-8",
-        "LC_ALL": "C",
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    for reference in command.environment:
-        if reference.name not in os.environ:
-            raise InputError(
-                "Required verifier environment reference is unavailable: " + reference.name
-            )
-        environment[reference.name] = os.environ[reference.name]
-    return environment
-
-
-def execute_check(
-    fact: TaskFact,
-    workspace: Path,
-    hidden: Path,
-    artifacts: ArtifactWriter,
-    context: VerifierContext,
-    deadline: float | None = None,
-) -> CheckExecution:
-    verifier = fact_verifier(fact)
-    started = time.monotonic()
-    owner = ProcessOwner()
-    watch = ControllerWatch(
-        artifacts.root,
-        context.cancelled,
-        max_bytes=artifacts.max_bytes,
-        output_bytes=verifier.command.max_output_bytes,
-    )
-
-    def own(pid: int) -> None:
-        owner.add(psutil.Process(pid))
-        publish(force=True)
-
-    def publish(*, force: bool = False) -> None:
-        owner.publish(context.on_identities, force=force)
-
+        return inputs.case
     try:
-        if context.cancelled.is_set():
-            raise KeyboardInterrupt
-        forbidden = (
-            workspace,
-            *((context.original_workspace,) if context.original_workspace else ()),
-        )
-        command = trusted_command(verifier.command, verifier.entrypoint, hidden, forbidden)
-        artifacts.record("command", command)
-        executable = Path(command.argv[0])
-        artifacts.record(
-            "executable", {"sha256": digest(read_bytes(executable, limit=256 * 1024 * 1024))}
-        )
-        launched = time.monotonic()
-        result = run_command(
-            command,
-            workspace,
-            environment=_environment(command),
-            on_start=own,
-            control=CommandControl(cancelled=watch.cancelled, deadline=deadline, on_poll=publish),
-        )
-        artifacts.append("stdout.bin", result.stdout)
-        artifacts.append("stderr.bin", result.stderr)
-        expected = (
-            verifier.expected_failure_stdout or verifier.expected_stdout
-            if result.returncode > 0
-            else verifier.expected_stdout
-        )
-        marker = expected.encode() in result.stdout
-        cut_short = (
-            result.outcome == "timeout"
-            and deadline is not None
-            and deadline <= launched + command.timeout_seconds
-        )
-        outcome: Outcome = (
-            "error"
-            if result.outcome != "exited" or result.returncode < 0 or not marker
-            else "fail"
-            if result.returncode
-            else "pass"
-        )
-        execution = CheckExecution(
-            outcome=outcome,
-            execution_observed=marker,
-            returncode=result.returncode,
-            process_outcome=result.outcome,
-            elapsed_seconds=time.monotonic() - started,
-            stdout_sha256=digest(result.stdout),
-            stderr_sha256=digest(result.stderr),
-            error="deadline_exhausted"
-            if cut_short
-            else "expected_execution_evidence_missing"
-            if not marker
-            else None,
-        )
-    except (DryheaveError, OSError, ValueError) as error:
-        artifacts.record("error", {"type": type(error).__name__, "message": str(error)})
-        execution = CheckExecution(
-            outcome="error", error=type(error).__name__, elapsed_seconds=time.monotonic() - started
-        )
-    finally:
-        owner.flush(context.on_identities)
-        cleanup = owner.stop(timeout=3, terminal_closed=True)
-        watch.close()
-        publish(force=True)
-        artifacts.record("cleanup", cleanup)
-    if not cleanup.known_writers_stopped or cleanup.errors or watch.error:
-        execution = execution.model_copy(
-            update={"outcome": "error", "error": "verifier_cleanup_failed"}
-        )
-    artifacts.record("execution", execution)
-    if context.cancelled.is_set():
-        raise KeyboardInterrupt
-    return execution
-
-
-def hidden_inputs(context: VerifierContext, root: Path) -> Path:
-    hidden = root / "hidden"
-    if not hidden.exists():
-        for name, blob in context.case.hidden_files.items():
-            atomic_write(hidden / name, context.blobs[blob], replace=False)
-    for name, blob in context.case.hidden_files.items():
-        if read_bytes(hidden / name, limit=256 * 1024 * 1024) != context.blobs[blob]:
-            raise IntegrityError("Materialized hidden verifier input changed.")
-    return hidden
-
-
-def check_path(fact: TaskFact, kind: str) -> Path:
-    suite = fact_verifier(fact).suite_id
-    return Path("suites" if suite else "facts") / (suite or fact.fact_id) / kind
-
-
-def evidence_writer(fact: TaskFact, root: Path) -> ArtifactWriter:
-    return ArtifactWriter(
-        root / (fact.fact_id + "-evidence"),
-        max(65536, 8 * fact_verifier(fact).command.max_output_bytes),
-    )
-
-
-def check_copy(context: VerifierContext, fact: TaskFact, kind: str) -> CheckExecution:
-    root = context.root / check_path(fact, kind)
-    ensure_directory(root)
-    artifacts = evidence_writer(fact, root)
-
-    def materialize(workspace: Path) -> None:
-        if not workspace.exists():
-            materialize_check(context, kind, workspace)
-
-    return _run_copy(context, fact, root, artifacts, materialize, None)
-
-
-def check_snapshot(
-    context: VerifierContext,
-    fact: TaskFact,
-    snapshot: WorkspaceCapture,
-    deadline: float,
-) -> tuple[CheckExecution, Path]:
-    root = context.root / "facts" / fact.fact_id / "final"
-    if root.exists():
-        raise InputError("Snapshot verification requires a fresh directory.")
-    ensure_directory(root)
-    artifacts = evidence_writer(fact, root)
-
-    def materialize(workspace: Path) -> None:
-        materialize_files(
-            workspace, snapshot.files, context.blobs, directories=snapshot.directories
-        )
-
-    return _run_copy(context, fact, root, artifacts, materialize, deadline), artifacts.root
-
-
-def _run_copy(
-    context: VerifierContext,
-    fact: TaskFact,
-    root: Path,
-    artifacts: ArtifactWriter,
-    materialize: Callable[[Path], None],
-    deadline: float | None,
-) -> CheckExecution:
-    try:
-        workspace = root / "workspace"
-        materialize(workspace)
-        hidden = hidden_inputs(context, root)
-        execution = execute_check(fact, workspace, hidden, artifacts, context, deadline)
-    except (DryheaveError, OSError) as error:
-        artifacts.record("error", {"type": type(error).__name__, "message": str(error)})
-        execution = CheckExecution(outcome="error", error=type(error).__name__)
-    try:
-        hidden_inputs(context, root)
+        return load_case(store, capture.case_id)
     except (DryheaveError, OSError):
-        if execution.error != "verifier_cleanup_failed":
-            execution = execution.model_copy(
-                update={"outcome": "error", "error": "hidden_verifier_changed"}
-            )
-    atomic_write(artifacts.root / "result.json", canonical_json(execution), replace=False)
-    return execution
+        return None
 
 
-def materialize_check(context: VerifierContext, kind: str, workspace: Path) -> None:
-    if kind == "final":
-        if not isinstance(context, GradingContext):
-            raise InputError("Final grading requires a captured workspace.")
-        materialize_files(
-            workspace,
-            context.capture.workspace.files,
-            context.blobs,
-            directories=context.capture.workspace.directories,
+def simulated_user_exchanges(
+    capture: CapturedAttempt, nudges: tuple[NudgeEvent, ...]
+) -> tuple[Exchange, ...]:
+    assisted = _workflow_assist_call_ids(capture.workflow)
+    nudged = {event.call_id: event for event in nudges}
+    calls = tuple(call for call in capture.role_calls if call.role == "simulated_user")
+    known = {call.call_id for call in calls}
+    exchanges = tuple(
+        Exchange(nudged=True, criterion_ids=nudged[call.call_id].criterion_ids)
+        if call.call_id in nudged
+        else Exchange(
+            nudged=False, criterion_ids=call.decision.criterion_ids if call.decision else ()
         )
-    else:
-        materialize_repository(context.store, context.case.repository_id, workspace)
-        if kind == "reference":
-            patch_name = context.case.reference_patch_file
-            if patch_name is None:
-                raise InputError("Reference calibration requires a frozen reference patch.")
-            Git(workspace, SnapshotLimits()).run(
-                "apply",
-                "--binary",
-                "--whitespace=nowarn",
-                "-",
-                input_bytes=context.blobs[patch_name],
-            )
-
-
-def grade_fact(context: GradingContext, fact: TaskFact) -> CriterionResult:
-    try:
-        final = check_copy(context, fact, "final")
-    except (DryheaveError, OSError) as error:
-        final = CheckExecution(outcome="error", error=type(error).__name__)
-    baseline = reference = None
-    try:
-        baseline = check_copy(context, fact, "baseline")
-        if context.case.reference_patch_file:
-            reference = check_copy(context, fact, "reference")
-    except (DryheaveError, OSError) as error:
-        reference = CheckExecution(outcome="error", error=type(error).__name__)
-    demonstrated = (
-        baseline is not None
-        and baseline.outcome == "fail"
-        and reference is not None
-        and reference.outcome == "pass"
+        for call in calls
+        if call.call_id in nudged
+        or (
+            call.status == "completed"
+            and call.decision is not None
+            and call.decision.action == "reply"
+            and call.decision.screen_kind is None
+            and call.call_id not in assisted
+        )
     )
-    ineffective = baseline is not None and baseline.outcome == "pass"
-    return CriterionResult(
-        criterion_id=fact.fact_id,
-        kind="deterministic",
-        required=fact.kind == "requirement",
-        outcome=final.outcome,
-        execution=final,
-        calibration=Calibration(
-            status="demonstrated"
-            if demonstrated
-            else "ineffective"
-            if ineffective
-            else "unavailable",
-            baseline=baseline,
-            reference=reference,
+    return (
+        *exchanges,
+        *(
+            Exchange(nudged=True, criterion_ids=event.criterion_ids)
+            for event in nudges
+            if event.call_id not in known
         ),
     )
+
+
+def _attempt_facts(
+    case: LoadedCase,
+    capture: CapturedAttempt,
+    journal: JournalFacts,
+    results: tuple[CriterionResult, ...],
+    *,
+    workflow: bool,
+) -> AttemptFacts:
+    return AttemptFacts(
+        case=case.frozen.case,
+        results={item.criterion_id: item for item in results},
+        inspections=journal.inspections,
+        nudges=journal.nudges,
+        exchanges=simulated_user_exchanges(capture, journal.nudges),
+        workflow=workflow,
+    )
+
+
+def _fact_account(
+    case: LoadedCase | None,
+    capture: CapturedAttempt | None,
+    journal: JournalFacts,
+    results: tuple[CriterionResult, ...],
+    *,
+    workflow: bool,
+) -> FactAccount | None:
+    if case is None or capture is None:
+        return None
+    return fact_account(_attempt_facts(case, capture, journal, results, workflow=workflow))
+
+
+def _inspection_verdict(
+    case: CaseFile, record: InspectionRecord, position: int
+) -> Literal["passed", "failed", "unavailable", "unknown"]:
+    return "unknown" if record.result is None else inspection_verdict(case, position, record.result)
+
+
+def workflow_outcome(
+    case: CaseFile | None,
+    progress: WorkflowProgress | None,
+    stop_reason: str,
+    journal: JournalFacts,
+    *,
+    enabled: bool,
+) -> WorkflowOutcome | None:
+    if not enabled or case is None or progress is None:
+        return None
+    sent = tuple(event.turn for event in progress.events if event.kind == "prompt")
+    verdicts = tuple(
+        _inspection_verdict(case, record, sum(turn < record.turn for turn in sent))
+        for record in journal.records
+    )
+    settled = tuple(verdict for verdict in verdicts if verdict != "unknown")
+    first: InspectionVerdict = settled[0] if settled else "none"
+    final: FinalInspection = verdicts[-1] if verdicts else "none"
+    return WorkflowOutcome(
+        steps=len(progress.steps),
+        completed_steps=progress.position,
+        inspections=len(settled),
+        fix_requests=sum(event.cause == "fix_request" for event in journal.nudges),
+        fallbacks=sum(event.cause == "fallback" for event in journal.nudges),
+        dialogs_answered=sum(
+            event.kind == "dialog" and event.outcome == "answered" for event in progress.events
+        ),
+        right_first_time=first,
+        final_inspection=final,
+        completed=stop_reason == "workflow_complete",
+        inspection_seconds=sum(
+            event.seconds
+            for event in progress.events
+            if event.kind == "inspect" and event.seconds is not None
+        ),
+        events=progress.events,
+    )
+
+
+def _initial(
+    store: ObjectStore,
+    execution: ExecutionJournal,
+    state: AttemptState,
+    inputs: GradingInputs,
+    graded: LoadedCase | None,
+    journal: JournalFacts,
+) -> Grading:
+    capture, trial, experiment = inputs.capture, inputs.trial, inputs.experiment
+    captured = _capture_case(store, inputs)
+    if inputs.error is None and capture is not None and inputs.case is not None:
+        try:
+            cheat_check = cheat_check_capture(
+                store, capture, inputs.case, inputs.files, Path(state.workspace)
+            )
+        except (DryheaveError, OSError, UnicodeError) as error:
+            inputs.error = str(error)
+            cheat_check = invalid_cheat_check(str(error), capture)
+    else:
+        cheat_check = invalid_cheat_check(inputs.error or "Capture unavailable.", capture)
+    return Grading(
+        run_id=execution.journal.metadata.run_id,
+        experiment_id=execution.journal.metadata.experiment_id,
+        trial_id=state.trial_id,
+        attempt_id=state.attempt_id,
+        capture_id=state.capture_id,
+        quarantine_id=state.quarantine_id,
+        case_id=trial.case_id if trial else capture.case_id if capture else None,
+        profile_id=trial.profile_id if trial else capture.profile_id if capture else None,
+        simulated_user_id=experiment.simulated_user_id
+        if experiment
+        else capture.simulated_user_id
+        if capture
+        else None,
+        scoring_id=experiment.scoring_id if experiment else capture.scoring_id if capture else None,
+        criteria_id=grading_identity(graded, judged=_judged(inputs)) if graded else None,
+        rubric_set=DEFAULT_RUBRIC_SET
+        if graded and _judged(inputs) and uses_default_rubrics(graded)
+        else None,
+        variant=trial.variant if trial else None,
+        repetition=trial.repetition if trial else None,
+        seed=trial.seed if trial else None,
+        mode=execution.options.mode if execution.options else "native",
+        created_at=datetime.now(UTC),
+        phase="checked",
+        cheat_check=cheat_check,
+        not_counted_reasons=exclusions(cheat_check),
+        stop_reason=capture.stop_reason if capture else state.stop_reason or "interrupted",
+        agent_observation=capture.last_observation.state
+        if capture and capture.last_observation
+        else None,
+        accepted_turns=capture.accepted_turns if capture else None,
+        agent_seconds=capture.agent_seconds if capture else None,
+        setup_seconds=capture.setup_seconds if capture else None,
+        workflow=workflow_outcome(
+            captured.frozen.case if captured else None,
+            capture.workflow if capture else None,
+            capture.stop_reason if capture else "",
+            journal,
+            enabled=_workflow_enabled(execution),
+        ),
+        roles=role_metrics(inputs, state, ()),
+    )
+
+
+def _saved_results(
+    execution: ExecutionJournal, state: AttemptState
+) -> tuple[dict[str, CriterionResult], tuple[RoleCall, ...]]:
+    results = {}
+    for event in execution.events_for(state.attempt_id, "criterion-result"):
+        result = parse_model(canonical_json(event.data), CriterionResult)
+        results[result.criterion_id] = result
+    return results, saved_judge_calls(execution, state)
+
+
+def _measure(
+    execution: ExecutionJournal, state: AttemptState, case: LoadedCase, context: GradingContext
+) -> tuple[MetricsResult, ...]:
+    saved = {
+        result.metrics_id: result
+        for result in (
+            parse_model(canonical_json(event.data), MetricsResult)
+            for event in execution.events_for(state.attempt_id, "metrics-result")
+        )
+    }
+    intents = {
+        event.data.get("metrics_id")
+        for event in execution.events_for(state.attempt_id, "metrics-intent")
+    }
+    metrics = case.frozen.case.after_the_run.metric
+    for metric in metrics:
+        if context.cancelled.is_set():
+            raise KeyboardInterrupt
+        if metric.id in saved:
+            continue
+        if metric.id in intents:
+            result = MetricsResult(
+                metrics_id=metric.id, outcome="error", error="interrupted_metrics"
+            )
+        else:
+            execution.record(state, "metrics-intent", {"metrics_id": metric.id})
+            result = run_metrics(context, metric, os.environ)
+        saved[metric.id] = result
+        execution.evidence(state, "metrics-result", result)
+    return tuple(saved[metric.id] for metric in metrics)
+
+
+def _save_criterion(
+    execution: ExecutionJournal, state: AttemptState, result: CriterionResult
+) -> None:
+    execution.evidence(state, "criterion-result", result)
+
+
+def _judge_call[T](
+    runtime: JudgeRuntime,
+    recipe: RoleRecipe,
+    index: int,
+    invoke: Callable[[ArtifactWriter, CallContext], tuple[RoleCall, T]],
+) -> tuple[RoleCall, T]:
+    execution, state = runtime.execution, runtime.state
+    call_id = "j-" + uuid4().hex
+    execution.evidence(
+        state, "judge-intent", RoleCall(call_id=call_id, role="judge", status="intent")
+    )
+
+    def own(identities: tuple[ProcessIdentity, ...]) -> None:
+        execution.own(execution.attempts[state.attempt_id], identities)
+
+    context = CallContext(
+        call_id=call_id,
+        index=index,
+        deadline=time.monotonic() + min(recipe.budget.call_seconds, recipe.budget.total_seconds),
+        cancelled=runtime.cancelled,
+        inherited=os.environ,
+        on_identities=own,
+        runtime_root=execution.attempt_root(state) / ROLES / call_id,
+    )
+    call, value = invoke(
+        ArtifactWriter(
+            runtime.root / "judge" / call_id,
+            recipe.budget.max_input_bytes + 8 * recipe.budget.max_output_bytes,
+        ),
+        context,
+    )
+    execution.evidence(state, "judge-result", call)
+    if runtime.cancelled.is_set():
+        raise KeyboardInterrupt
+    return call, value
+
+
+def _roots(state: AttemptState) -> tuple[str, ...]:
+    workspace = str(Path(state.workspace))
+    return tuple(dict.fromkeys((workspace, os.path.realpath(workspace))))
+
+
+def _judge(
+    runtime: JudgeRuntime, inputs: GradingInputs, index: int
+) -> tuple[RoleCall, tuple[CriterionResult, ...]]:
+    if (
+        inputs.case is None
+        or inputs.capture is None
+        or inputs.scoring is None
+        or inputs.scoring.judge is None
+    ):
+        raise InputError("Judge requires verified case, capture and scoring inputs.")
+    recipe = inputs.scoring.judge
+    request = judge_projection(
+        inputs.case,
+        inputs.capture,
+        inputs.files,
+        roots=_roots(runtime.state),
+        limit=recipe.budget.max_input_bytes,
+    )
+
+    def invoke(
+        artifacts: ArtifactWriter, context: CallContext
+    ) -> tuple[RoleCall, tuple[CriterionResult, ...]]:
+        call, results, _ = invoke_judge(recipe, request, artifacts, context)
+        return call, results
+
+    return _judge_call(runtime, recipe, index, invoke)
+
+
+type FinalAnswer = tuple[dict[str, FactJudgment], tuple[str, ...]]
+
+
+def _ask_facts(
+    runtime: JudgeRuntime,
+    inputs: GradingInputs,
+    criteria: tuple[GradedCriterion, ...],
+    index: int,
+) -> tuple[RoleCall, FinalAnswer]:
+    if inputs.case is None or inputs.capture is None or inputs.scoring is None:
+        raise InputError("Criterion grading requires verified case, capture and scoring inputs.")
+    if inputs.scoring.judge is None:
+        raise InputError("Criterion grading requires a judge.")
+    recipe = fact_judge_recipe(inputs.scoring.judge, len(criteria))
+    request: FinalJudgeInput = final_projection(
+        inputs.case.frozen.case,
+        inputs.capture,
+        inputs.files,
+        criteria,
+        roots=_roots(runtime.state),
+        limit=recipe.budget.max_input_bytes,
+    )
+
+    def invoke(artifacts: ArtifactWriter, context: CallContext) -> tuple[RoleCall, FinalAnswer]:
+        call, judgments, other_problems = invoke_final_judge(recipe, request, artifacts, context)
+        settled = (
+            {item.criterion_id: item for item in judgments} if call.status == "completed" else {}
+        )
+        return call, (settled, other_problems)
+
+    return _judge_call(runtime, recipe, index, invoke)
+
+
+def _fact_result(item: GradedCriterion, judgment: FactJudgment) -> CriterionResult:
+    return CriterionResult(
+        criterion_id=item.criterion.id,
+        phase=item.phase,
+        must=item.criterion.must,
+        source="judge",
+        outcome="pass" if judgment.verdict == "met" else "fail",
+        verdict=judgment.verdict,
+        observation=judgment.observation,
+        evidence=judgment.evidence,
+    )
+
+
+def _check_outcome(item: CriterionResult) -> str:
+    return item.outcome if item.execution is None else item.execution.outcome
+
+
+def unchecked_verifiers(criteria: Iterable[CriterionResult]) -> tuple[str, ...]:
+    return tuple(
+        item.criterion_id
+        for item in criteria
+        if item.source == "verifier"
+        and item.must
+        and _check_outcome(item) == "error"
+        and item.red_green != "passed"
+    )
+
+
+def _verifier_result(item: GradedCriterion, result: CriterionResult) -> CriterionResult:
+    if result.execution is None or verifier_verdict(result.execution) is None:
+        return result
+    judgment = verifier_judgment(item, result.execution)
+    return result.model_copy(
+        update={
+            "outcome": "pass" if judgment.verdict == "met" else "fail",
+            "verdict": judgment.verdict,
+            "observation": judgment.observation,
+            "evidence": judgment.evidence,
+        }
+    )
+
+
+def _last_inspection(inspections: tuple[FactInspection, ...]) -> FactInspection | None:
+    return next(
+        (item for item in reversed(inspections) if item.status == "completed"),
+        None,
+    )
+
+
+def _judged_by_id(case: LoadedCase) -> dict[str, object]:
+    return {
+        item.criterion.id: (
+            judge_criterion(item),
+            item.criterion.verifier,
+            case.frozen.case.graders.context,
+        )
+        for item in phase_criteria(case.frozen.case)
+    }
+
+
+def _comparable_inspection(
+    inspection: FactInspection | None, original: LoadedCase | None, graded: LoadedCase | None
+) -> FactInspection | None:
+    if inspection is None or original is None or graded is None:
+        return inspection
+    before = _judged_by_id(original)
+    after = _judged_by_id(graded)
+    kept = tuple(
+        item
+        for item in inspection.judgments
+        if item.criterion_id in before and before[item.criterion_id] == after.get(item.criterion_id)
+    )
+    return inspection.model_copy(update={"judgments": kept})
+
+
+def _disagreements(
+    criteria: tuple[GradedCriterion, ...],
+    judged: Mapping[str, FactJudgment],
+    inspected: Mapping[str, str],
+) -> tuple[GradedCriterion, ...]:
+    settled = {"met", "unmet"}
+    return tuple(
+        item
+        for item in criteria
+        if item.criterion.id in judged
+        and judged[item.criterion.id].verdict in settled
+        and inspected.get(item.criterion.id) in settled
+        and inspected[item.criterion.id] != judged[item.criterion.id].verdict
+    )
+
+
+def _disputed(
+    item: GradedCriterion, judgment: FactJudgment, inspected: str, *, rejudged: bool
+) -> CriterionResult:
+    skipped = "" if rejudged else "re-judge skipped, judge call budget spent; "
+    evidence = (
+        f"{skipped}final judge {judgment.verdict}, last inspection {inspected}: {judgment.evidence}"
+    )
+    return _fact_result(item, judgment).model_copy(
+        update={
+            "outcome": "fail",
+            "verdict": "disputed",
+            "evidence": evidence[:FACT_EVIDENCE_CHARACTERS],
+        }
+    )
+
+
+def _judge_facts(
+    runtime: JudgeRuntime,
+    inputs: GradingInputs,
+    criteria: tuple[GradedCriterion, ...],
+    inspection: FactInspection | None,
+) -> tuple[FactGrade, tuple[RoleCall, ...]]:
+    recipe = inputs.scoring.judge if inputs.scoring else None
+    calls: list[RoleCall] = []
+
+    def ask(subset: tuple[GradedCriterion, ...]) -> FinalAnswer:
+        if recipe is None or len(calls) >= recipe.budget.max_calls:
+            return {}, ()
+        call, answer = _ask_facts(runtime, inputs, subset, len(calls))
+        calls.append(call)
+        return answer
+
+    judged, other_problems = ask(criteria)
+    missing = tuple(item for item in criteria if item.criterion.id not in judged)
+    if missing:
+        more, extra = ask(missing)
+        judged, other_problems = judged | more, (*other_problems, *extra)
+    inspected = (
+        {item.criterion_id: item.verdict for item in inspection.judgments}
+        if inspection is not None
+        and inputs.capture is not None
+        and inspection.snapshot_digest == snapshot_digest(inputs.capture.workspace)
+        else {}
+    )
+    contested = _disagreements(criteria, judged, inspected)
+    contested_ids = {item.criterion.id for item in contested}
+    rejudged = recipe is not None and len(calls) < recipe.budget.max_calls
+    again, extra = ask(contested) if contested else ({}, ())
+    agreed = {
+        identifier: again[identifier]
+        for identifier in contested_ids
+        if identifier in again and again[identifier].verdict == inspected[identifier]
+    }
+    results = tuple(
+        _fact_result(item, agreed.get(item.criterion.id, judged[item.criterion.id]))
+        if item.criterion.id not in contested_ids or item.criterion.id in agreed
+        else _disputed(
+            item,
+            again.get(item.criterion.id, judged[item.criterion.id]),
+            inspected[item.criterion.id],
+            rejudged=rejudged,
+        )
+        for item in criteria
+        if item.criterion.id in judged
+    )
+    return (
+        FactGrade(
+            criteria=results,
+            other_problems=tuple(dict.fromkeys((*other_problems, *extra)))[:MAX_OTHER_PROBLEMS],
+        ),
+        tuple(calls),
+    )
+
+
+def _fact_phase(
+    runtime: JudgeRuntime,
+    inputs: GradingInputs,
+    inspection: FactInspection | None,
+) -> tuple[FactGrade, tuple[RoleCall, ...]]:
+    execution, state = runtime.execution, runtime.state
+    saved = execution.events_for(state.attempt_id, FACT_GRADE_EVENT)
+    if saved:
+        return parse_model(canonical_json(saved[-1].data), FactGrade), ()
+    criteria = judged_criteria(inputs.case.frozen.case) if inputs.case else ()
+    delivered = inputs.capture is not None and inputs.capture.accepted_turns > 0
+    if (
+        not criteria
+        or not delivered
+        or not _judged(inputs)
+        or execution.events_for(state.attempt_id, FACT_JUDGE_INTENT_EVENT)
+    ):
+        grade = FactGrade()
+        calls: tuple[RoleCall, ...] = ()
+    else:
+        execution.record(
+            state,
+            FACT_JUDGE_INTENT_EVENT,
+            {"criteria": [item.criterion.id for item in criteria]},
+        )
+        grade, calls = _judge_facts(runtime, inputs, criteria, inspection)
+    execution.evidence(state, FACT_GRADE_EVENT, grade)
+    return grade, calls
+
+
+def _grade(  # noqa: PLR0913
+    execution: ExecutionJournal,
+    state: AttemptState,
+    inputs: GradingInputs,
+    store: ObjectStore,
+    cancelled: Event,
+    hidden_case_id: str | None,
+    *,
+    inspection: FactInspection | None,
+) -> tuple[FactGrade, tuple[MetricsResult, ...], tuple[RoleCall, ...]]:
+    if inputs.case is None or inputs.capture is None:
+        return FactGrade(), (), ()
+    results, calls = _saved_results(execution, state)
+    root = execution.grading_root(state) / uuid4().hex
+    hidden = store.read_blobs(hidden_case_id or inputs.capture.case_id)
+
+    def own(identities: tuple[ProcessIdentity, ...]) -> None:
+        execution.own(execution.attempts[state.attempt_id], identities)
+
+    context = GradingContext(
+        store,
+        inputs.case,
+        inputs.files | hidden,
+        root,
+        Path(state.workspace),
+        own,
+        cancelled,
+        inputs.capture,
+    )
+    intents = {
+        event.data.get("criterion_id")
+        for event in execution.events_for(state.attempt_id, "criterion-intent")
+    }
+    verified = verifier_criteria(inputs.case.frozen.case)
+    resumed_suites = {
+        criterion_verifier(item).suite
+        for item in verified
+        if criterion_verifier(item).suite
+        and (item.criterion.id in results or item.criterion.id in intents)
+    }
+    for item in verified:
+        identifier = item.criterion.id
+        if cancelled.is_set():
+            raise KeyboardInterrupt
+        if identifier in results:
+            continue
+        if identifier in intents or criterion_verifier(item).suite in resumed_suites:
+            result = CriterionResult(
+                criterion_id=identifier,
+                phase=item.phase,
+                must=item.criterion.must,
+                source="verifier",
+                outcome="error",
+                error="interrupted_verifier",
+            )
+        else:
+            execution.record(state, "criterion-intent", {"criterion_id": identifier})
+            result = grade_verifier(context, item)
+        results[identifier] = result
+        _save_criterion(execution, state, result)
+    metrics = _measure(execution, state, inputs.case, context)
+    runtime = JudgeRuntime(execution, state, root, cancelled)
+    judged, fact_calls = _fact_phase(runtime, inputs, inspection)
+    by_id = {
+        result.criterion_id: result
+        for result in (
+            *(_verifier_result(item, results[item.criterion.id]) for item in verified),
+            *judged.criteria,
+        )
+    }
+    rubrics, rubric_calls = _judge_phase(runtime, inputs, (*calls, *fact_calls))
+    content = inputs.case.frozen.case
+    grade = FactGrade(
+        criteria=(
+            *(by_id[item.id] for _, item in phase_criteria(content) if item.id in by_id),
+            *(
+                by_id[item.id]
+                for item in content.after_the_run.criterion
+                if item.verifier is not None and item.id in by_id
+            ),
+            *(
+                rubrics[item.criterion_id]
+                for item in graded_criteria(inputs.case, judged=_judged(inputs))
+            ),
+        ),
+        other_problems=judged.other_problems,
+    )
+    return grade, metrics, rubric_calls
+
+
+def _judge_phase(
+    runtime: JudgeRuntime, inputs: GradingInputs, calls: tuple[RoleCall, ...]
+) -> tuple[dict[str, CriterionResult], tuple[RoleCall, ...]]:
+    execution, state = runtime.execution, runtime.state
+    saved = {
+        result.criterion_id: result
+        for result in _saved_results(execution, state)[0].values()
+        if result.source == "rubric"
+    }
+    results: dict[str, CriterionResult] = {}
+    if inputs.case is None:
+        return results, calls
+    criteria = graded_criteria(inputs.case, judged=_judged(inputs))
+    rubrics = [item for item in criteria if item.criterion_id not in saved]
+    started = bool(execution.events_for(state.attempt_id, RUBRIC_INTENT_EVENT))
+    recipe = inputs.scoring.judge if inputs.scoring else None
+    delivered = inputs.capture is None or inputs.capture.accepted_turns > 0
+    if (
+        rubrics
+        and not started
+        and delivered
+        and recipe is not None
+        and len(calls) < recipe.budget.max_calls
+    ):
+        execution.record(
+            state, RUBRIC_INTENT_EVENT, {"criteria": [item.criterion_id for item in rubrics]}
+        )
+        started = True
+        call, judgments = _judge(runtime, inputs, len(calls))
+        calls = (*calls, call)
+        for result in judgments:
+            results[result.criterion_id] = result
+            _save_criterion(execution, state, result)
+    for criterion in rubrics:
+        if criterion.criterion_id not in results:
+            result = CriterionResult(
+                criterion_id=criterion.criterion_id,
+                phase=None,
+                must=False,
+                source="rubric",
+                outcome="error" if started else "not_run",
+                error="interrupted_judge"
+                if started
+                else "agent_accepted_no_prompt"
+                if not delivered
+                else "judge_budget_exhausted"
+                if recipe is not None and len(calls) >= recipe.budget.max_calls
+                else "judge_not_available",
+            )
+            results[criterion.criterion_id] = result
+            _save_criterion(execution, state, result)
+    return saved | results, calls
+
+
+def _evidence(
+    store: ObjectStore, execution: ExecutionJournal, state: AttemptState
+) -> tuple[str | None, tuple[str, ...]]:
+    root = execution.grading_root(state)
+    if not root.exists():
+        return None, ()
+    builder = SavedFilesBuilder(
+        SavedFilesLimits(max_bytes=128 * 1024 * 1024, max_files=30000, max_depth=32)
+    )
+
+    def select(paths: dict[str, int]) -> IgnoreSelection:
+        return IgnoreSelection(
+            omitted={path for path in paths if Path(path).name in {"workspace", "hidden"}}
+        )
+
+    for path, mode in builder.walk(root, ignored=select).items():
+        if "-evidence/" in path or "/evidence/" in path or "/judge/" in path:
+            builder.take(root, path, mode, prefix=GRADING)
+    omissions = tuple(item.reason for item in builder.omissions if not item.intentional)
+    model = GradingEvidence(
+        run_id=execution.journal.metadata.run_id,
+        attempt_id=state.attempt_id,
+        files={name: digest(content) for name, content in builder.blobs.items()},
+        omissions=omissions,
+    )
+    return store.put(ObjectKind.GRADING_EVIDENCE, model, files=builder.blobs), omissions
+
+
+def _carried_reviews(store: ObjectStore, previous_id: str | None, initial: Grading) -> Grading:
+    if previous_id is None:
+        return initial
+    findings = {item.finding_id for item in initial.cheat_check.findings}
+    reviews = tuple(
+        item for item in load_grading(store, previous_id).reviews if item.finding_id in findings
+    )
+    return initial.model_copy(
+        update={"reviews": reviews, "not_counted_reasons": exclusions(initial.cheat_check, reviews)}
+    )
+
+
+def _grade_one(
+    store: ObjectStore,
+    execution: ExecutionJournal,
+    state: AttemptState,
+    cancelled: Event,
+    graded: GradedCase | None = None,
+) -> str:
+    inputs = load_grading_inputs(store, execution, state)
+    case = graded.case if graded and inputs.case else inputs.case
+    journal = _journal_facts(execution, state.attempt_id)
+    initial = _initial(store, execution, state, inputs, case, journal)
+    if execution.regrade_id is not None:
+        initial = _carried_reviews(store, state.grading_id, initial)
+    if graded is not None:
+        initial = initial.model_copy(update={"graded_case_id": graded.case_id})
+    grading = replace(inputs, case=case)
+    if state.stage == TrialStage.STOPPING:
+        execution.save(
+            state.model_copy(
+                update={
+                    "stage": TrialStage.CAPTURED,
+                    "capture_error": inputs.error or "capture_unavailable",
+                }
+            )
+        )
+        state = execution.attempts[state.attempt_id]
+    if state.stage == TrialStage.CAPTURED:
+        checked_id = store.put(ObjectKind.RESULT, initial)
+        execution.save(
+            state.model_copy(update={"stage": TrialStage.CHECKED, "grading_id": checked_id})
+        )
+        state = execution.attempts[state.attempt_id]
+    if state.stage == TrialStage.CHECKED:
+        execution.save(state.model_copy(update={"stage": TrialStage.GRADING}))
+        state = execution.attempts[state.attempt_id]
+    grade = FactGrade()
+    metrics: tuple[MetricsResult, ...] = ()
+    calls: tuple[RoleCall, ...] = ()
+    if (
+        initial.cheat_check.input_integrity == "verified"
+        and initial.cheat_check.capture_integrity == "verified"
+        and initial.cheat_check.cleanup == "stopped"
+        and initial.cheat_check.capture_complete
+    ):
+        grade, metrics, calls = _grade(
+            execution,
+            state,
+            grading,
+            store,
+            cancelled,
+            graded.case_id if graded else None,
+            inspection=_comparable_inspection(
+                _last_inspection(journal.inspections), inputs.case, case
+            ),
+        )
+    elif case:
+        grade = FactGrade(
+            criteria=(
+                *(
+                    CriterionResult(
+                        criterion_id=item.criterion.id,
+                        phase=item.phase,
+                        must=item.criterion.must,
+                        source="verifier",
+                        outcome="not_run",
+                        error="cheat_check_exclusion",
+                    )
+                    for item in verifier_criteria(case.frozen.case)
+                ),
+                *(
+                    CriterionResult(
+                        criterion_id=item.criterion_id,
+                        phase=None,
+                        must=False,
+                        source="rubric",
+                        outcome="not_run",
+                        error="cheat_check_exclusion",
+                    )
+                    for item in graded_criteria(case, judged=_judged(inputs))
+                ),
+            )
+        )
+    _, saved_calls = _saved_results(execution, state)
+    calls = calls or saved_calls
+    if inputs.error is None:
+        try:
+            store.verify(initial.experiment_id)
+        except DryheaveError as error:
+            cheat_check = invalid_cheat_check(str(error), inputs.capture)
+            initial = initial.model_copy(
+                update={"cheat_check": cheat_check, "not_counted_reasons": exclusions(cheat_check)}
+            )
+    workflow = _workflow_enabled(execution)
+    account = _fact_account(case, inputs.capture, journal, grade.criteria, workflow=workflow)
+    outcome, reason = (
+        attempt_outcome(
+            case.frozen.case,
+            {item.criterion_id: item for item in grade.criteria},
+            attempt_reached(
+                _attempt_facts(case, inputs.capture, journal, grade.criteria, workflow=workflow)
+            ),
+            initial.stop_reason,
+        )
+        if case is not None and inputs.capture is not None
+        else ("indeterminate", "grading_error")
+    )
+    reasons = initial.not_counted_reasons
+    if outcome == "indeterminate":
+        reasons = (*reasons, "not_scored")
+    if unchecked_verifiers(grade.criteria):
+        reasons = (*reasons, "verifier_unchecked")
+    if any(
+        call.cleanup and (not call.cleanup.known_writers_stopped or call.cleanup.errors)
+        for call in calls
+    ):
+        reasons = (*reasons, "judge_cleanup_unresolved")
+    reconcile_grading(execution, execution.attempts[state.attempt_id])
+    evidence_id, evidence_omissions = _evidence(store, execution, state)
+    if evidence_omissions:
+        reasons = (*reasons, "grading_evidence_incomplete")
+    result = initial.model_copy(
+        update={
+            "phase": "finished",
+            "other_problems": grade.other_problems,
+            "criteria": grade.criteria,
+            "metrics": metrics,
+            "outcome": outcome,
+            "outcome_reason": reason,
+            "fact_account": account,
+            "not_counted_reasons": tuple(dict.fromkeys(reasons)),
+            "counted": not reasons,
+            "roles": role_metrics(inputs, state, calls),
+            "evidence_id": evidence_id,
+            "evidence_complete": not evidence_omissions,
+            "previous_id": state.grading_id,
+            "regrade_id": execution.regrade_id,
+        }
+    )
+    identifier = store.put(ObjectKind.RESULT, result)
+    load_grading(store, identifier)
+    execution.save(
+        execution.attempts[state.attempt_id].model_copy(
+            update={"stage": TrialStage.FINISHED, "grading_id": identifier}
+        )
+    )
+    return identifier
+
+
+def grade_run(
+    store: ObjectStore, run_id: str, *, cancelled: Event | None = None
+) -> tuple[str, ...]:
+    identifiers = []
+    cancelled = cancelled or Event()
+    with (
+        RunStore(store.root).open(run_id) as journal,
+        store.native_lock(),
+        cancellation_signals(cancelled),
+    ):
+        unfinished = _open_regrade(journal.events)
+        if unfinished is not None:
+            raise InputError(
+                f"Regrade {unfinished.regrade_id} is unfinished; resume it before grading with: "
+                + _regrade_command(run_id, unfinished.case_id)
+            )
+        execution = ExecutionJournal(journal)
+        reconcile_store_ownership(store, execution)
+        for state in tuple(execution.attempts.values()):
+            if cancelled.is_set():
+                raise KeyboardInterrupt
+            if state.stage == TrialStage.FINISHED:
+                if state.grading_id:
+                    identifiers.append(state.grading_id)
+                continue
+            if state.stage not in {
+                TrialStage.CAPTURED,
+                TrialStage.CHECKED,
+                TrialStage.GRADING,
+                TrialStage.STOPPING,
+            }:
+                raise InputError(
+                    "Resume execution to reconcile active agent ownership before grading."
+                )
+            if state.stage == TrialStage.GRADING:
+                reconcile_grading(execution, state)
+            try:
+                identifiers.append(_grade_one(store, execution, state, cancelled))
+            finally:
+                current = execution.attempts[state.attempt_id]
+                if current.stage == TrialStage.GRADING:
+                    reconcile_grading(execution, current)
+        result_ids: list[JsonValue] = list(identifiers)
+        journal.write_result({"grading_ids": result_ids})
+    return tuple(identifiers)
+
+
+def _open_regrade(events: tuple[JournalEvent, ...]) -> RegradeRecord | None:
+    started: dict[str, RegradeRecord] = {}
+    for event in events:
+        if event.event in {"regrade-start", "regrade-finished"}:
+            record = parse_model(canonical_json(event.data), RegradeRecord)
+            if event.event == "regrade-start":
+                started[record.regrade_id] = record
+            else:
+                started.pop(record.regrade_id, None)
+    return next(reversed(started.values()), None)
+
+
+def _regraded(events: tuple[JournalEvent, ...], regrade_id: str) -> set[str]:
+    return {
+        event.attempt_id
+        for event in events
+        if event.event == "regrade-graded"
+        and event.attempt_id
+        and event.data.get("regrade_id") == regrade_id
+    }
+
+
+def _regrade_command(run_id: str, case_id: str | None) -> str:
+    return f"dryheave grade {run_id} --regrade" + (f" --case {case_id}" if case_id else "")
+
+
+def _validate_regrade(
+    store: ObjectStore,
+    experiment_id: str,
+    states: tuple[AttemptState, ...],
+    graded: GradedCase | None,
+) -> None:
+    experiment = load_experiment(store, experiment_id)
+    scoring = load_role(store, experiment.scoring_id, ScoringConfig, ObjectKind.SCORING)
+    trials = {item.trial_id: item.case_id for item in experiment.trials}
+    for case_id in sorted({trials[state.trial_id] for state in states if state.trial_id in trials}):
+        original = load_case(store, case_id)
+        if graded is not None and _regrade_key(graded.case) != _regrade_key(original):
+            raise InputError(
+                "A replacement case must share the original case's repository and opening prompt."
+            )
+        if not _has_judge(scoring) and needs_judge(
+            (graded.case if graded else original).frozen.case
+        ):
+            raise InputError(
+                "Regrade needs a judge for the case's judged criteria or rubrics, "
+                "but the experiment's scoring has none."
+            )
+
+
+def _regrade_key(case: LoadedCase) -> tuple[str, str]:
+    return case.frozen.source.repository, case.frozen.case.start.opening_prompt
+
+
+def _regrade_one(
+    store: ObjectStore,
+    execution: ExecutionJournal,
+    state: AttemptState,
+    cancelled: Event,
+    graded: GradedCase | None,
+) -> str:
+    if state.stage == TrialStage.GRADING:
+        reconcile_grading(execution, state)
+    try:
+        return _grade_one(store, execution, state, cancelled, graded)
+    except BaseException:
+        reconcile_grading(execution, execution.attempts[state.attempt_id])
+        raise
+
+
+def regrade_run(
+    store: ObjectStore,
+    run_id: str,
+    *,
+    case: str | None = None,
+    cancelled: Event | None = None,
+) -> tuple[str, tuple[str, ...]]:
+    cancelled = cancelled or Event()
+    case_id = store.resolve(case) if case else None
+    identifiers: list[str] = []
+    with (
+        RunStore(store.root).open(run_id) as journal,
+        store.native_lock(),
+        cancellation_signals(cancelled),
+    ):
+        unfinished = _open_regrade(journal.events)
+        if unfinished is not None and unfinished.case_id != case_id:
+            raise InputError(
+                f"Regrade {unfinished.regrade_id} is unfinished; resume it with: "
+                + _regrade_command(run_id, unfinished.case_id)
+            )
+        regrade_id = unfinished.regrade_id if unfinished else "r-" + uuid4().hex
+        execution = ExecutionJournal(journal, regrade_id=regrade_id)
+        reconcile_store_ownership(store, execution)
+        graded = GradedCase(case_id, load_case(store, case_id)) if case_id else None
+        states = tuple(
+            state
+            for state in execution.attempts.values()
+            if state.capture_id and state.stage in REGRADE_STAGES
+        )
+        _validate_regrade(store, journal.metadata.experiment_id, states, graded)
+        if unfinished is None:
+            record = RegradeRecord(regrade_id=regrade_id, case_id=case_id)
+            journal.append("regrade-start", record.model_dump(mode="json"))
+        done = _regraded(journal.events, regrade_id)
+
+        def mark_regraded(state: AttemptState, grading_id: str) -> None:
+            journal.append(
+                "regrade-graded",
+                RegradeRecord(regrade_id=regrade_id, grading_id=grading_id).model_dump(mode="json"),
+                trial_id=state.trial_id,
+                attempt_id=state.attempt_id,
+            )
+
+        for state in states:
+            if cancelled.is_set():
+                raise KeyboardInterrupt
+            if state.attempt_id in done and state.grading_id:
+                identifiers.append(state.grading_id)
+                continue
+            if state.grading_id and load_grading(store, state.grading_id).regrade_id == regrade_id:
+                mark_regraded(state, state.grading_id)
+                identifiers.append(state.grading_id)
+                continue
+            identifier = _regrade_one(store, execution, state, cancelled, graded)
+            mark_regraded(state, identifier)
+            identifiers.append(identifier)
+        journal.append(
+            "regrade-finished", RegradeRecord(regrade_id=regrade_id).model_dump(mode="json")
+        )
+        result_ids: list[JsonValue] = list(identifiers)
+        journal.write_result({"grading_ids": result_ids, "regrade_id": regrade_id})
+    return regrade_id, tuple(identifiers)
+
+
+def review_cheat_finding(
+    store: ObjectStore, run_id: str, attempt_id: str, review: CheatReview
+) -> str:
+    with RunStore(store.root).open(run_id) as journal:
+        execution = ExecutionJournal(journal)
+        state = execution.attempts.get(attempt_id)
+        if state is None or state.grading_id is None or state.stage != TrialStage.FINISHED:
+            raise InputError("Review requires a finished retained grading.")
+        previous = load_grading(store, state.grading_id)
+        selected = next(
+            (
+                item
+                for item in previous.cheat_check.findings
+                if item.finding_id == review.finding_id
+            ),
+            None,
+        )
+        if selected is None or selected.confidence != "suspected":
+            raise InputError(
+                "Only suspected access findings can receive a review; confirmed corruption cannot be overridden."
+            )
+        store.verify(previous.experiment_id)
+        if previous.capture_id is None:
+            raise InputError("Review requires the exact verified raw capture.")
+        load_capture(store, previous.capture_id)
+        reviews = (*previous.reviews, review)
+        cheat_check_reasons = set(exclusions(previous.cheat_check, previous.reviews))
+        retained = tuple(
+            reason for reason in previous.not_counted_reasons if reason not in cheat_check_reasons
+        )
+        reasons = (*exclusions(previous.cheat_check, reviews), *retained)
+        result = previous.model_copy(
+            update={
+                "reviews": reviews,
+                "not_counted_reasons": reasons,
+                "counted": not reasons,
+                "previous_id": state.grading_id,
+            }
+        )
+        identifier = store.put(ObjectKind.RESULT, result)
+        execution.evidence(state, "cheat-review", review)
+        execution.save(state.model_copy(update={"grading_id": identifier}))
+        return identifier

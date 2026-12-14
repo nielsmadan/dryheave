@@ -1,13 +1,14 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from dryheave.cases import CaseContent, FrozenCase
-from dryheave.controller_models import RoleCall, StandInDecision
+from dryheave.case_file import CaseFile
+from dryheave.cases import FrozenCase, follow_ups, phase_criteria
 from dryheave.errors import DryheaveError, IntegrityError, NotFoundError
 from dryheave.experiment_models import FrozenExperiment
-from dryheave.judges import FactInspection, RaiseEvent
+from dryheave.judges import FactInspection, NudgeEvent
 from dryheave.models import JournalEvent, ObjectKind
-from dryheave.result_models import Assessment
+from dryheave.result_models import Grading
+from dryheave.role_models import RoleCall, SimulatedUserDecision
 from dryheave.runner_models import (
     CapturedAttempt,
     QuarantinedCapture,
@@ -25,25 +26,25 @@ from dryheave.transcript_models import (
     InspectedFact,
     ReviewLanes,
     SceneEntry,
-    StandInPurpose,
+    SimulatedUserPurpose,
 )
 from dryheave.workflow import (
     FACT_INSPECTION_EVENT,
     INSPECTION_INTENT_EVENT,
-    RAISE_EVENT,
+    NUDGE_EVENT,
     blocking_phase,
-    raised_facts,
+    nudged_criteria,
 )
 
 INTERACTION_EVENT = "interaction"
 SUBMISSION_EVENT = "submission-intent"
-CONTROLLER_INTENT_EVENT = "controller-intent"
-CONTROLLER_RESULT_EVENT = "controller-result"
-FALLBACK_EVENT = "stand-in-fallback"
+ROLE_INTENT_EVENT = "role-intent"
+ROLE_RESULT_EVENT = "role-result"
+FALLBACK_EVENT = "simulated-user-fallback"
 WORKFLOW_STEP_EVENT = "workflow-step"
 NO_JOURNAL_NOTE = (
     "No run journal is available here, so behind-the-scenes entries come from the capture: "
-    "inspections carry no per-fact verdicts and stand-in calls carry no turn."
+    "inspections carry no per-criterion verdicts and simulated user calls carry no turn."
 )
 
 
@@ -53,10 +54,10 @@ class AttemptMaterial:
     attempt_id: str
     events: tuple[JournalEvent, ...] | None
     case_id: str | None = None
-    case: CaseContent | None = None
-    graded_case: CaseContent | None = None
+    case: CaseFile | None = None
+    graded_case: CaseFile | None = None
     capture: CapturedAttempt | None = None
-    assessment: Assessment | None = None
+    grading: Grading | None = None
     stop_reason: str | None = None
     notes: tuple[str, ...] = ()
 
@@ -67,17 +68,17 @@ class AttemptRefs:
     attempt_id: str
     capture_id: str | None
     quarantine_id: str | None
-    assessment_id: str | None
+    grading_id: str | None
     case_id: str | None = None
     stop_reason: str | None = None
 
 
-def _stand_in(
-    call: RoleCall, turn: int | None, purpose: StandInPurpose | None, fix: tuple[str, ...]
+def _simulated_user(
+    call: RoleCall, turn: int | None, purpose: SimulatedUserPurpose | None, fix: tuple[str, ...]
 ) -> SceneEntry:
     decision = call.decision
     return SceneEntry(
-        kind="stand_in",
+        kind="simulated_user",
         turn=turn,
         call_id=call.call_id,
         purpose=purpose,
@@ -85,13 +86,13 @@ def _stand_in(
         action=decision.action if decision else None,
         text=_decision_text(decision),
         reason=decision.reason if decision else None,
-        cited=decision.fact_ids if decision else (),
+        cited=decision.criterion_ids if decision else (),
         handed=fix if purpose == "fix_request" else (),
         rejection=call.error if call.status == "failed" else None,
     )
 
 
-def _decision_text(decision: StandInDecision | None) -> str | None:
+def _decision_text(decision: SimulatedUserDecision | None) -> str | None:
     if decision is None:
         return None
     if decision.choices:
@@ -111,7 +112,7 @@ def _inspection(inspection: FactInspection, turn: int) -> SceneEntry:
         detail=inspection.error,
         facts=tuple(
             InspectedFact(
-                fact_id=item.fact_id,
+                criterion_id=item.criterion_id,
                 verdict=item.verdict,
                 observation=item.observation,
                 evidence=item.evidence,
@@ -121,21 +122,21 @@ def _inspection(inspection: FactInspection, turn: int) -> SceneEntry:
     )
 
 
-def _correction(event: RaiseEvent) -> SceneEntry:
+def _correction(event: NudgeEvent) -> SceneEntry:
     return SceneEntry(
         kind="correction",
         turn=event.turn,
         call_id=event.call_id,
         phase=event.phase,
-        handed=event.fact_ids,
+        handed=event.criterion_ids,
         cited=event.cited,
-        detail=event.cause,
+        detail=event.cause if event.accepted else f"{event.cause}, not accepted",
     )
 
 
 @dataclass
 class _Lanes:
-    case: CaseContent | None
+    case: CaseFile | None
     resolved: frozenset[str]
     answered: frozenset[str]
     lines: list[ConversationLine] = field(default_factory=list)
@@ -175,12 +176,12 @@ class _Lanes:
         match = next((item for item in reversed(self.sources) if item[2] == prompt), None)
         return (match[0], match[1]) if match else ("unknown", None)
 
-    def stand_in_intent(self, event: JournalEvent) -> None:
+    def simulated_user_intent(self, event: JournalEvent) -> None:
         identifier = event.data.get("call_id")
         if isinstance(identifier, str) and identifier not in self.answered:
             self.scenes.append(
                 SceneEntry(
-                    kind="stand_in",
+                    kind="simulated_user",
                     turn=self.turn,
                     call_id=identifier,
                     status="unknown",
@@ -188,12 +189,12 @@ class _Lanes:
                 )
             )
 
-    def controller(self, event: JournalEvent) -> None:
+    def role(self, event: JournalEvent) -> None:
         call = parse_model(canonical_json(event.data), RoleCall)
-        if call.role != "stand_in":
+        if call.role != "simulated_user":
             return
         decision = call.decision
-        purpose: StandInPurpose = (
+        purpose: SimulatedUserPurpose = (
             ("screen" if decision and decision.screen_kind else "dialog")
             if self.delivering
             else "fix_request"
@@ -201,7 +202,7 @@ class _Lanes:
             else "reply"
         )
         self.scenes.append(
-            _stand_in(call, self.turn, purpose, self.fix[1] if self.fix is not None else ())
+            _simulated_user(call, self.turn, purpose, self.fix[1] if self.fix is not None else ())
         )
         if (
             call.status == "completed"
@@ -209,10 +210,10 @@ class _Lanes:
             and decision.action == "reply"
             and purpose in {"reply", "fix_request"}
         ):
-            self.sources.append(("stand_in", call.call_id, decision.text))
+            self.sources.append(("simulated_user", call.call_id, decision.text))
 
     def fallback(self, event: JournalEvent) -> None:
-        decision = parse_model(canonical_json(event.data), StandInDecision)
+        decision = parse_model(canonical_json(event.data), SimulatedUserDecision)
         phase, handed = self.fix if self.fix is not None else (None, ())
         self.scenes.append(
             SceneEntry(
@@ -244,20 +245,20 @@ class _Lanes:
         self.scenes.append(_inspection(inspection, self.turn))
         if self.case is None or inspection.status != "completed":
             return
-        verdicts = {item.fact_id: item.verdict for item in inspection.judgments}
+        verdicts = {item.criterion_id: item.verdict for item in inspection.judgments}
         phase = blocking_phase(self.case, verdicts)
         if phase is not None:
             self.raises[inspection.inspection_id] = (
                 phase,
-                tuple(fact.fact_id for fact in raised_facts(self.case, phase, verdicts)),
+                tuple(item.criterion.id for item in nudged_criteria(self.case, phase, verdicts)),
             )
 
     def step(self, event: JournalEvent) -> None:
         record = parse_model(canonical_json(event.data), WorkflowStepRecord).event
         if record.kind == "inspect" and record.outcome != "fix_requested" and record.call_ids:
             self._attach_calls(record)
-        if record.kind == "inspect" and record.step_id in self.raises:
-            self.fix = self.raises[record.step_id] if record.outcome == "failed" else None
+        if record.kind == "inspect" and record.follow_up_id in self.raises:
+            self.fix = self.raises[record.follow_up_id] if record.outcome == "failed" else None
         elif record.kind == "prompt" and record.outcome == "sent":
             self.scenes.append(_prompt_step(record, self.case, record.turn))
             self._attribute(record)
@@ -268,7 +269,7 @@ class _Lanes:
                 index
                 for index in range(len(self.scenes) - 1, -1, -1)
                 if self.scenes[index].kind == "inspection"
-                and self.scenes[index].inspection_id == record.step_id
+                and self.scenes[index].inspection_id == record.follow_up_id
             ),
             None,
         )
@@ -290,28 +291,44 @@ class _Lanes:
         )
         if position is not None:
             self.lines[position] = self.lines[position].model_copy(
-                update={"author": "workflow", "origin": record.step_id}
+                update={"author": "workflow", "origin": record.follow_up_id}
             )
 
     def correction(self, event: JournalEvent) -> None:
-        self.scenes.append(_correction(parse_model(canonical_json(event.data), RaiseEvent)))
+        scene = _correction(parse_model(canonical_json(event.data), NudgeEvent))
+        known = next(
+            (
+                index
+                for index, item in enumerate(self.scenes)
+                if item.kind == "correction" and item.call_id == scene.call_id
+            ),
+            None,
+        )
+        if known is None:
+            self.scenes.append(scene)
+        else:
+            self.scenes[known] = scene
 
 
-def _prompt_step(record: WorkflowEvent, case: CaseContent | None, turn: int | None) -> SceneEntry:
+def _prompt_step(record: WorkflowEvent, case: CaseFile | None, turn: int | None) -> SceneEntry:
     declared = next(
-        (step.prompt for step in (case.workflow if case else ()) if step.step_id == record.step_id),
+        (
+            step.prompt
+            for step in (follow_ups(case) if case else ())
+            if step.follow_up_id == record.follow_up_id
+        ),
         None,
     )
     return SceneEntry(
         kind="prompt_step",
         turn=turn,
         text=record.delivered_text or declared,
-        detail=record.step_id,
+        detail=record.follow_up_id,
     )
 
 
 def _journal_lanes(
-    case: CaseContent | None, events: tuple[JournalEvent, ...]
+    case: CaseFile | None, events: tuple[JournalEvent, ...]
 ) -> tuple[tuple[ConversationLine, ...], tuple[SceneEntry, ...]]:
     resolved = frozenset(
         identifier
@@ -322,20 +339,20 @@ def _journal_lanes(
     answered = frozenset(
         identifier
         for event in events
-        if event.event == CONTROLLER_RESULT_EVENT
+        if event.event == ROLE_RESULT_EVENT
         and isinstance(identifier := event.data.get("call_id"), str)
     )
     lanes = _Lanes(case=case, resolved=resolved, answered=answered)
     handlers: Mapping[str, Callable[[JournalEvent], None]] = {
         SUBMISSION_EVENT: lanes.submission,
         INTERACTION_EVENT: lanes.interaction,
-        CONTROLLER_INTENT_EVENT: lanes.stand_in_intent,
-        CONTROLLER_RESULT_EVENT: lanes.controller,
+        ROLE_INTENT_EVENT: lanes.simulated_user_intent,
+        ROLE_RESULT_EVENT: lanes.role,
         FALLBACK_EVENT: lanes.fallback,
         INSPECTION_INTENT_EVENT: lanes.intent,
         FACT_INSPECTION_EVENT: lanes.inspection,
         WORKFLOW_STEP_EVENT: lanes.step,
-        RAISE_EVENT: lanes.correction,
+        NUDGE_EVENT: lanes.correction,
     }
     for event in events:
         handler = handlers.get(event.event)
@@ -347,8 +364,8 @@ def _journal_lanes(
 def _capture_conversation(capture: CapturedAttempt) -> tuple[ConversationLine, ...]:
     replies = {
         call.decision.text: call.call_id
-        for call in capture.controller_calls
-        if call.role == "stand_in" and call.decision is not None and call.decision.text
+        for call in capture.role_calls
+        if call.role == "simulated_user" and call.decision is not None and call.decision.text
     }
     lines: list[ConversationLine] = []
     turn = 0
@@ -357,7 +374,7 @@ def _capture_conversation(capture: CapturedAttempt) -> tuple[ConversationLine, .
             lines.append(ConversationLine(turn=turn, role="assistant", text=message.text))
             continue
         author: Author = (
-            "initial" if turn == 0 else "stand_in" if message.text in replies else "unknown"
+            "initial" if turn == 0 else "simulated_user" if message.text in replies else "unknown"
         )
         turn += 1
         lines.append(
@@ -366,14 +383,14 @@ def _capture_conversation(capture: CapturedAttempt) -> tuple[ConversationLine, .
                 role="user",
                 text=message.text,
                 author=author,
-                origin=replies.get(message.text) if author == "stand_in" else None,
+                origin=replies.get(message.text) if author == "simulated_user" else None,
             )
         )
     return tuple(lines)
 
 
 def _workflow_scene(
-    record: WorkflowEvent, case: CaseContent | None, calls: Mapping[str, RoleCall]
+    record: WorkflowEvent, case: CaseFile | None, calls: Mapping[str, RoleCall]
 ) -> SceneEntry | None:
     if record.kind == "prompt" and record.outcome == "sent":
         return _prompt_step(record, case, record.turn)
@@ -382,14 +399,14 @@ def _workflow_scene(
             kind="correction",
             turn=record.turn,
             call_id=next((item for item in reversed(record.call_ids) if item in calls), None),
-            phase=record.step_id,
+            phase=record.follow_up_id,
             handed=record.failed_criteria,
         )
     if record.kind == "inspect":
         return SceneEntry(
             kind="inspection",
             turn=record.turn,
-            inspection_id=record.step_id,
+            inspection_id=record.follow_up_id,
             call_ids=record.call_ids,
             status=record.outcome,
             handed=record.failed_criteria,
@@ -397,12 +414,12 @@ def _workflow_scene(
     return None
 
 
-def _capture_scenes(capture: CapturedAttempt, case: CaseContent | None) -> tuple[SceneEntry, ...]:
-    calls = {call.call_id: call for call in capture.controller_calls if call.role == "stand_in"}
-    stand_ins = tuple(_stand_in(call, None, None, ()) for call in calls.values())
+def _capture_scenes(capture: CapturedAttempt, case: CaseFile | None) -> tuple[SceneEntry, ...]:
+    calls = {call.call_id: call for call in capture.role_calls if call.role == "simulated_user"}
+    simulated_users = tuple(_simulated_user(call, None, None, ()) for call in calls.values())
     workflow = capture.workflow.events if capture.workflow is not None else ()
     return (
-        *stand_ins,
+        *simulated_users,
         *(
             scene
             for record in workflow
@@ -411,35 +428,42 @@ def _capture_scenes(capture: CapturedAttempt, case: CaseContent | None) -> tuple
     )
 
 
-def _gaps(assessment: Assessment | None, case: CaseContent | None) -> Gaps:
-    if assessment is None:
-        return Gaps(assessed=False)
-    texts = {fact.fact_id: fact.text for fact in case.allowed_facts} if case else {}
+def _gaps(grading: Grading | None, case: CaseFile | None) -> Gaps:
+    if grading is None:
+        return Gaps(graded=False)
+    texts = (
+        {item.criterion.id: item.criterion.user_knows for item in phase_criteria(case)}
+        if case
+        else {}
+    )
     return Gaps(
-        assessed=True,
+        graded=True,
         facts=tuple(
             GapFact(
-                fact_id=item.fact_id,
-                kind=item.kind,
+                criterion_id=item.criterion_id,
+                must=item.must,
                 phase=item.phase,
                 verdict=item.verdict,
-                text=texts.get(item.fact_id),
+                user_knows=texts.get(item.criterion_id),
                 observation=item.observation,
                 evidence=item.evidence,
                 source=item.source,
             )
-            for item in assessment.facts
-            if item.verdict != "met"
+            for item in grading.criteria
+            if item.verdict is not None
+            and item.verdict != "met"
+            and item.phase is not None
+            and item.source != "rubric"
         ),
-        uncovered=assessment.uncovered,
-        unreached_phases=assessment.fact_account.unreached_phases
-        if assessment.fact_account is not None
+        other_problems=grading.other_problems,
+        unreached_phases=grading.fact_account.unreached_phases
+        if grading.fact_account is not None
         else (),
     )
 
 
 def review_lanes(material: AttemptMaterial) -> ReviewLanes:
-    capture, assessment = material.capture, material.assessment
+    capture, grading = material.capture, material.grading
     notes = list(material.notes)
     if material.events is not None:
         events = tuple(
@@ -462,12 +486,12 @@ def review_lanes(material: AttemptMaterial) -> ReviewLanes:
         run_id=material.run_id,
         attempt_id=material.attempt_id,
         case_id=material.case_id,
-        outcome=assessment.outcome if assessment else None,
-        outcome_reason=assessment.outcome_reason if assessment else None,
+        outcome=grading.outcome if grading else None,
+        outcome_reason=grading.outcome_reason if grading else None,
         stop_reason=stop_reason,
         conversation=conversation,
         behind_the_scenes=scenes,
-        gaps=_gaps(assessment, material.graded_case or material.case),
+        gaps=_gaps(grading, material.graded_case or material.case),
         notes=tuple(notes),
     )
 
@@ -492,21 +516,21 @@ def _conversation_lines(lanes: ReviewLanes) -> list[str]:
     for line in lanes.conversation:
         who = "agent" if line.role == "assistant" else "user"
         if line.author not in {None, "unknown"}:
-            source = (line.author or "").replace("_", "-")
+            source = (line.author or "").replace("_", " ")
             who += f" ({source}{f' {line.origin}' if line.origin else ''})"
         rendered.append(f"  turn {line.turn} · {who}:")
         rendered.extend(_indented(line.text))
     return rendered
 
 
-def _stand_in_lines(entry: SceneEntry) -> list[str]:
+def _simulated_user_lines(entry: SceneEntry) -> list[str]:
     purpose = (entry.purpose or "call").replace("_", " ")
     status = (
         f"rejected ({entry.rejection})"
         if entry.status == "failed"
         else entry.action or entry.status or "unknown"
     )
-    head = f"{_when(entry.turn)}stand-in {purpose} {entry.call_id}: {status}"
+    head = f"{_when(entry.turn)}simulated user {purpose} {entry.call_id}: {status}"
     rendered = [head + (f" ({entry.detail})" if entry.detail else "")]
     if entry.handed:
         rendered.append(f"      handed: {_ids(entry.handed)}")
@@ -528,20 +552,20 @@ def _inspection_lines(entry: SceneEntry) -> list[str]:
     if entry.handed:
         rendered.append(f"      unmet: {_ids(entry.handed)}")
     for fact in entry.facts:
-        rendered.append(f"      {fact.fact_id}: {fact.verdict} — {fact.observation}")
+        rendered.append(f"      {fact.criterion_id}: {fact.verdict} — {fact.observation}")
         if fact.evidence:
             rendered.append(f"        evidence: {fact.evidence}")
     return rendered
 
 
 def _scene_lines(entry: SceneEntry) -> list[str]:
-    if entry.kind == "stand_in":
-        return _stand_in_lines(entry)
+    if entry.kind == "simulated_user":
+        return _simulated_user_lines(entry)
     if entry.kind == "inspection":
         return _inspection_lines(entry)
     if entry.kind == "correction":
         cause = f"; cause {entry.detail}" if entry.detail else ""
-        cited = f"; stand-in cited {_ids(entry.cited)}" if entry.cited else ""
+        cited = f"; simulated user cited {_ids(entry.cited)}" if entry.cited else ""
         return [
             (
                 f"{_when(entry.turn)}correction in phase {entry.phase} via {entry.call_id}: "
@@ -562,29 +586,30 @@ def _scene_lines(entry: SceneEntry) -> list[str]:
 
 
 def _gap_lines(gaps: Gaps) -> list[str]:
-    if not gaps.assessed:
-        return ["  (not assessed yet)"]
+    if not gaps.graded:
+        return ["  (not graded yet)"]
     rendered: list[str] = []
-    for fact in gaps.facts:
+    for gap in gaps.facts:
+        kind = "must" if gap.must else "nice-to-have"
         rendered.append(
-            f"  {fact.fact_id} ({fact.kind}, phase {fact.phase}): {fact.verdict} [{fact.source}]"
+            f"  {gap.criterion_id} ({kind}, phase {gap.phase}): {gap.verdict} [{gap.source}]"
         )
-        if fact.text:
-            rendered.append(f"      wanted: {fact.text}")
-        rendered.append(f"      saw: {fact.observation or '(no observation)'}")
-        if fact.evidence:
-            rendered.append(f"      evidence: {fact.evidence}")
-    if gaps.uncovered:
-        rendered.append("  Problems no fact covers:")
-        rendered.extend(f"    - {item}" for item in gaps.uncovered)
+        if gap.user_knows:
+            rendered.append(f"      wanted: {gap.user_knows}")
+        rendered.append(f"      saw: {gap.observation or '(no observation)'}")
+        if gap.evidence:
+            rendered.append(f"      evidence: {gap.evidence}")
+    if gaps.other_problems:
+        rendered.append("  Other problems:")
+        rendered.extend(f"    - {item}" for item in gaps.other_problems)
     if gaps.unreached_phases:
         rendered.append(f"  Unreached phases: {_ids(gaps.unreached_phases)}")
-    return rendered or ["  (no gaps: every fact was met and nothing uncovered)"]
+    return rendered or ["  (no gaps: every criterion was met and no other problems)"]
 
 
 def render_lanes(lanes: ReviewLanes) -> str:
     outcome = (
-        "not assessed"
+        "not graded"
         if lanes.outcome is None
         else lanes.outcome + (f" ({lanes.outcome_reason})" if lanes.outcome_reason else "")
     )
@@ -626,7 +651,7 @@ def run_refs(store: ObjectStore, execution: ExecutionJournal, attempt_id: str) -
         attempt_id=attempt_id,
         capture_id=state.capture_id,
         quarantine_id=state.quarantine_id,
-        assessment_id=state.assessment_id,
+        grading_id=state.grading_id,
         case_id=case_id,
         stop_reason=state.stop_reason,
     )
@@ -648,17 +673,17 @@ def _capture(store: ObjectStore, refs: AttemptRefs) -> CapturedAttempt | None:
     return capture
 
 
-def _assessment(store: ObjectStore, refs: AttemptRefs) -> Assessment | None:
-    if refs.assessment_id is None:
+def _grading(store: ObjectStore, refs: AttemptRefs) -> Grading | None:
+    if refs.grading_id is None:
         return None
-    assessment = store.read_payload(refs.assessment_id, Assessment, kind=ObjectKind.RESULT)
-    if (assessment.run_id, assessment.attempt_id) != (refs.run_id, refs.attempt_id):
-        raise IntegrityError("Assessment identity differs from the retained attempt.")
-    return assessment
+    grading = store.read_payload(refs.grading_id, Grading, kind=ObjectKind.RESULT)
+    if (grading.run_id, grading.attempt_id) != (refs.run_id, refs.attempt_id):
+        raise IntegrityError("Grading identity differs from the retained attempt.")
+    return grading
 
 
-def _case(store: ObjectStore, case_id: str) -> FrozenCase:
-    return store.read_payload(case_id, FrozenCase, kind=ObjectKind.CASE)
+def _case(store: ObjectStore, case_id: str) -> CaseFile:
+    return store.read_payload(case_id, FrozenCase, kind=ObjectKind.CASE).case
 
 
 def _loaded[T](load: Callable[[], T | None], label: str, notes: list[str]) -> T | None:
@@ -674,15 +699,15 @@ def load_material(
     refs: AttemptRefs,
     events: tuple[JournalEvent, ...] | None,
     *,
-    assessment: Assessment | None = None,
+    grading: Grading | None = None,
 ) -> AttemptMaterial:
     notes: list[str] = []
     capture = _loaded(lambda: _capture(store, refs), "capture", notes)
-    assessment = assessment or _loaded(lambda: _assessment(store, refs), "assessment", notes)
+    grading = grading or _loaded(lambda: _grading(store, refs), "grading", notes)
     case_id = refs.case_id or (capture.case_id if capture else None)
-    case_id = case_id or (assessment.case_id if assessment else None)
+    case_id = case_id or (grading.case_id if grading else None)
     case = _loaded(lambda: _case(store, case_id), "case", notes) if case_id else None
-    graded_id = assessment.graded_case_id if assessment else None
+    graded_id = grading.graded_case_id if grading else None
     graded = (
         _loaded(lambda: _case(store, graded_id), "graded case", notes)
         if graded_id is not None and graded_id != case_id
@@ -696,7 +721,7 @@ def load_material(
         case=case,
         graded_case=graded,
         capture=capture,
-        assessment=assessment,
+        grading=grading,
         stop_reason=refs.stop_reason,
         notes=tuple(notes),
     )

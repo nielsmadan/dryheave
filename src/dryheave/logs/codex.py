@@ -235,7 +235,7 @@ def parse(path: Path, limits: ImportLimits | None = None) -> Session:
     if not mapping(metadata.get("git")).get("commit_hash"):
         warnings.append(
             Diagnostic(
-                code="baseline_unknown",
+                code="starting_commit_unknown",
                 message="No explicit historical commit metadata; curator must supply and verify a SHA.",
             )
         )

@@ -1,5 +1,4 @@
 import argparse
-from collections.abc import Mapping
 from itertools import count
 from pathlib import Path
 from uuid import uuid4
@@ -11,14 +10,13 @@ from dryheave.authoring_catalog import (
     ProblemDecision,
     ProblemRequest,
     TriageEvidence,
-    VoiceDraft,
     VoiceEvidence,
     read_catalog,
     request_for,
     selection_for,
     voice_for,
 )
-from dryheave.cases import judged_facts, load_frozen_case
+from dryheave.case_file import CaseFile, case_root, read_case_folder
 from dryheave.commands import CommandRegistry
 from dryheave.errors import ConflictError
 from dryheave.filesystem import atomic_write, read_bytes
@@ -38,6 +36,7 @@ from dryheave.mining import (
     record_gap,
     record_triage,
     resolve_voice_name,
+    save_voice_without_catalog,
     select_logs,
     session_repository,
     triage_decision,
@@ -46,9 +45,10 @@ from dryheave.mining import (
     voice_evidence,
 )
 from dryheave.models import AgentKind, ObjectKind
-from dryheave.personas import Persona
-from dryheave.serialization import parse_model
+from dryheave.red_green import needs_red_green_judge
+from dryheave.serialization import canonical_json, parse_model
 from dryheave.storage import ObjectStore
+from dryheave.voices import Voice, voice_alias
 from dryheave.workspace_git import case_alias, case_paths, checkpoint
 from dryheave.workspaces import Workspace, initialized_workspace
 
@@ -259,7 +259,7 @@ def _record(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue
         ),
         rationale=args.rationale,
         boundary_rationale=args.boundary_rationale,
-        baseline_rationale=args.baseline_rationale,
+        starting_rationale=args.starting_rationale,
         dirty_state=args.dirty_state,
         dirty_state_rationale=args.dirty_state_rationale,
         micro_bug_rationale=args.micro_bug_rationale,
@@ -292,11 +292,24 @@ def _gap(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValue]:
     )
 
 
-def calibrate_next(store: ObjectStore, identifier: str, aliased: Mapping[str, JsonValue]) -> str:
-    alias = aliased.get("alias")
-    reference = alias if isinstance(alias, str) else identifier
-    judge = " --judge MODEL[@EFFORT]" if judged_facts(load_frozen_case(store, identifier)) else ""
-    return f"Calibrate before subject spend with case calibrate {reference}{judge}."
+def red_green_next(case: CaseFile, reference: str) -> str:
+    judge = " --judge MODEL[@EFFORT]" if needs_red_green_judge(case) else ""
+    return f"Check red/green before freezing with case red-green {reference}{judge}."
+
+
+FROZEN_NEXT = "Use the case in an experiment and pilot it before benchmark spend."
+
+
+def _problem_next(
+    workspace_root: Path, request: str, decision: ProblemDecision, revision: int
+) -> str:
+    if decision.case_id:
+        return FROZEN_NEXT
+    freeze = f"problem freeze {request} {decision.name} --expect-revision {revision}"
+    if decision.draft_path is None:
+        return f"Freeze with {freeze}."
+    folder = read_case_folder(case_root(workspace_root / decision.draft_path))
+    return f"{red_green_next(folder.case, decision.draft_path)} Then freeze with {freeze}."
 
 
 def _validate_problem(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
@@ -336,9 +349,7 @@ def _validate_problem(args: argparse.Namespace, store: ObjectStore) -> dict[str,
             "decision": decision.model_dump(mode="json"),
             "valid": True,
             "id": decision.case_id,
-            "next": calibrate_next(store, decision.case_id, aliased)
-            if decision.case_id
-            else f"Freeze with problem freeze {request.name} {decision.name} --expect-revision {catalog.revision}.",
+            "next": _problem_next(workspace.root, request.name, decision, catalog.revision),
         }
     )
 
@@ -433,9 +444,12 @@ def _voice_draft(args: argparse.Namespace, store: ObjectStore) -> dict[str, Json
     name = resolve_voice_name(catalog, args.name)
     if args.name is not None and name in catalog.voices:
         raise ConflictError(f"A voice named {name!r} already exists; choose another --name.")
-    draft = VoiceDraft(
-        selection_id=selection.identifier,
-        persona=Persona(name=name, instructions="", disclosure_policy="", unknown_answer_policy=""),
+    draft = Voice(
+        name=name,
+        instructions="",
+        disclosure_policy="",
+        unknown_answer_policy="",
+        set_id=selection.identifier,
     )
     path = args.out or _free_voice_path(workspace, name)
     atomic_write(path.absolute(), draft.model_dump_json(indent=2).encode() + b"\n", replace=False)
@@ -449,36 +463,50 @@ def _voice_draft(args: argparse.Namespace, store: ObjectStore) -> dict[str, Json
         "evidence": evidence.model_dump(mode="json"),
         "warnings": _merged_warnings(evidence, triage),
         "triage": triage.model_dump(mode="json"),
-        "next": "Use dryheave-voice-profile to curate policies, exact user excerpts and safety_review, then voice create [NAME] PATH --expect-revision REVISION; omit NAME for the default voice.",
+        "next": "Use dryheave-voice-profile to curate policies, exact user excerpts and safety_review, then voice create PATH --expect-revision REVISION; give NAME before PATH to save it under another name.",
     }
 
 
 def _voice_create(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
+    voice = parse_model(read_bytes(args.path, limit=1024 * 1024), Voice)
+    if args.name is not None:
+        voice = parse_model(canonical_json(voice.model_copy(update={"name": args.name})), Voice)
+    if args.no_workspace:
+        identifier = save_voice_without_catalog(store, voice)
+        return {"name": voice.name, "id": identifier, "alias": voice_alias(voice.name)}
     workspace = _workspace()
     root = workspace.path("authoring")
-    draft = parse_model(read_bytes(args.path, limit=1024 * 1024), VoiceDraft)
-    name = resolve_voice_name(read_catalog(root), args.name)
-    catalog = create_voice(store, root, name, draft, expected_revision=args.expect_revision)
+    catalog = create_voice(store, root, voice, expected_revision=args.expect_revision)
+    name = voice.name
     record = catalog.voices[name]
     return checkpoint(workspace, f"voice: create {name}", (args.path,)) | {
         "revision": catalog.revision,
-        "voice": record.model_dump(mode="json"),
         "name": name,
-        "id": record.persona_id,
+        "id": record.voice_id,
+        "alias": voice_alias(name),
         "evidence": record.evidence.model_dump(mode="json") if record.evidence else None,
         "warnings": _merged_warnings(record.evidence, record.triage),
         "triage": record.triage.model_dump(mode="json") if record.triage else None,
     }
 
 
-def _voice_delete(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValue]:
-    catalog, record = delete_voice(_root(), args.name, expected_revision=args.expect_revision)
+def _voice_delete(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
+    catalog, record, alias_removed = delete_voice(
+        store, _root(), args.name, expected_revision=args.expect_revision
+    )
+    alias = voice_alias(record.name)
+    alias_note = (
+        f"Its {alias} alias was removed."
+        if alias_removed
+        else f"The {alias} alias points at another voice and was kept."
+    )
     return {
         "revision": catalog.revision,
         "name": record.name,
-        "id": record.persona_id,
+        "id": record.voice_id,
         "deleted": True,
-        "next": f"Only the catalog entry was removed. The frozen persona object {record.persona_id} stays in the store, so every case and experiment that froze it keeps its original behavior. Curate a replacement with voice draft --selection NAME_OR_ID --name NEW_NAME.",
+        "alias_removed": alias_removed,
+        "next": f"The catalog entry was removed. {alias_note} The frozen voice object {record.voice_id} stays in the store, so every case and experiment that froze it keeps its original behavior. Curate a replacement with voice draft --selection NAME_OR_ID --name NEW_NAME.",
     }
 
 
@@ -535,7 +563,8 @@ def register_mining_collection(
     )
     registry.handler(evidence, _evidence)
     metadata = commands.add_parser(
-        "metadata", help="Page selected session metadata, including recorded cwd and git baseline."
+        "metadata",
+        help="Page selected session metadata, including recorded cwd and starting commit.",
     )
     metadata.add_argument("reference")
     metadata.add_argument("--session", required=True)
@@ -587,7 +616,7 @@ def register_mining(registry: CommandRegistry) -> None:
         "end",
         "rationale",
         "boundary-rationale",
-        "baseline-rationale",
+        "starting-rationale",
         "dirty-state-rationale",
     ):
         record.add_argument(f"--{flag}", required=True)
@@ -627,10 +656,16 @@ def _register_voices(registry: CommandRegistry) -> None:
     create = commands.add_parser("create")
     create.add_argument("name", nargs="?")
     create.add_argument("path", type=Path)
-    create.add_argument("--expect-revision", type=int, required=True)
+    target = create.add_mutually_exclusive_group(required=True)
+    target.add_argument("--expect-revision", type=int)
+    target.add_argument(
+        "--no-workspace",
+        action="store_true",
+        help="Save a hand-written voice without a set as the voice/NAME alias only.",
+    )
     registry.handler(create, _voice_create)
     delete = commands.add_parser(
-        "delete", help="Discard a catalog voice entry; its frozen persona object is retained."
+        "delete", help="Discard a catalog voice entry and its alias; the frozen voice is retained."
     )
     delete.add_argument("name")
     delete.add_argument("--expect-revision", type=int, required=True)

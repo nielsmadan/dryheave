@@ -127,14 +127,14 @@ def test_codex_discovery_accepts_a_supported_selected_version(version):
         (AgentKind.CLAUDE, "live", False),
     ],
 )
-def test_recipe_names_a_live_codex_subject(agent, config_source, live_codex):
+def test_recipe_names_a_live_codex_agent(agent, config_source, live_codex):
     recipe = NativeRecipe(agent=agent, executable="native", config_source=config_source)
     assert recipe.live_codex is live_codex
 
 
 @pytest.mark.parametrize("agent", [AgentKind.DROID, AgentKind.PI, AgentKind.OPENCODE])
 def test_recipe_rejects_agents_that_only_supply_logs(agent):
-    with pytest.raises(ValidationError, match="only Claude and Codex subjects"):
+    with pytest.raises(ValidationError, match="only Claude and Codex agents"):
         NativeRecipe(agent=agent, executable="native")
 
 

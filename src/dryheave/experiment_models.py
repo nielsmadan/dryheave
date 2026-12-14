@@ -2,8 +2,8 @@ from typing import Literal, Self
 
 from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
-from dryheave.controller_models import ControllerRecipe
 from dryheave.models import Name, ObjectId, RelativePath, StrictModel
+from dryheave.role_models import RoleRecipe
 
 MAX_TRIALS = 10000
 
@@ -70,9 +70,9 @@ class PriceTable(StrictModel):
 class ScoringConfig(StrictModel):
     schema_version: Literal[1] = 1
     policy: Literal["required-criteria-v1"] = "required-criteria-v1"
-    judge: ControllerRecipe | None = None
+    judge: RoleRecipe | None = None
     prices: PriceTable | None = None
-    inspector: ControllerRecipe | None = None
+    inspector: RoleRecipe | None = None
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
@@ -82,7 +82,7 @@ class ScoringConfig(StrictModel):
         return value
 
 
-def inspection_recipe(scoring: ScoringConfig) -> ControllerRecipe | None:
+def inspection_recipe(scoring: ScoringConfig) -> RoleRecipe | None:
     candidate = scoring.inspector if scoring.inspector is not None else scoring.judge
     if candidate is None or candidate.budget.max_calls <= 0:
         return None
@@ -111,7 +111,7 @@ class ExperimentDraft(StrictModel):
     variants: tuple[VariantSpec, ...] = Field(min_length=1, max_length=100)
     repetitions: int = Field(default=1, gt=0, le=1000)
     seed: int = Field(default=0, ge=0, le=2**63 - 1)
-    stand_in: ControllerRecipe = Field(default_factory=ControllerRecipe)
+    simulated_user: RoleRecipe = Field(default_factory=RoleRecipe)
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
     fixture: tuple[FixtureTurn, ...] = Field(default=(), max_length=100)
     initial_input_policy: Literal["conversation", "curated-native-command"] = "conversation"
@@ -143,7 +143,7 @@ class FrozenExperiment(StrictModel):
     variants: tuple[FrozenVariant, ...] = Field(min_length=1, max_length=100)
     repetitions: int = Field(gt=0, le=1000)
     seed: int = Field(ge=0, le=2**63 - 1)
-    stand_in_id: ObjectId
+    simulated_user_id: ObjectId
     scoring_id: ObjectId
     trials: tuple[TrialSpec, ...] = Field(min_length=1, max_length=10000)
     fixture: tuple[FixtureTurn, ...] = Field(default=(), max_length=100)

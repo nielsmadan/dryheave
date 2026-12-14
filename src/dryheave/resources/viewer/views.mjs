@@ -7,8 +7,8 @@ import {
   OUTCOME_MARKS,
   TOPLINE_LEGEND,
   UNKNOWN,
-  describeAudit,
-  describeCalibration,
+  describeCheatCheck,
+  describeRedGreen,
   describeCompletion,
   describeCoverage,
   describeDetail,
@@ -18,7 +18,6 @@ import {
   describeRole,
   describeRoleTotal,
   describeRunRow,
-  describeScan,
   describeSpend,
   attemptRoles,
   contentNotes,
@@ -98,18 +97,18 @@ export function runList(rows, selectedId, labels) {
 
 function groupsTable(groups) {
   return table(
-    "Variant groups: finished, scored and eligible are distinct populations.",
+    "Variant groups: finished, scored and counted are distinct populations.",
     [
       "Group",
       "Scheduled",
       "Attempts",
       "Finished",
       "Scored",
-      "Eligible",
-      "Eligible passes",
+      "Counted",
+      "Counted passes",
       "Completion rate",
-      "Audit-excluded",
-      "Subjects claiming completion",
+      "Cheat-check excluded",
+      "Agents claiming completion",
     ],
     groups.map((group) => [
       groupLabel(group),
@@ -117,19 +116,19 @@ function groupsTable(groups) {
       formatCount(group.attempts),
       formatCount(group.completed),
       formatCount(group.scored),
-      formatCount(group.eligible),
-      formatCount(group.eligible_passes),
-      group.eligible_completion_rate === null
-        ? "unknown (no eligible attempts)"
-        : `${(group.eligible_completion_rate * 100).toFixed(1)}%`,
-      formatCount(group.audit_excluded),
-      formatCount(group.subjects_reporting_completion),
+      formatCount(group.counted),
+      formatCount(group.counted_passes),
+      group.counted_completion_rate === null
+        ? "unknown (no counted attempts)"
+        : `${(group.counted_completion_rate * 100).toFixed(1)}%`,
+      formatCount(group.cheat_check_excluded),
+      formatCount(group.agents_reporting_completion),
     ]),
   );
 }
 
 function groupCard(group) {
-  const reasons = Object.entries(group.exclusion_reasons ?? {}).sort((left, right) =>
+  const reasons = Object.entries(group.not_counted_reasons ?? {}).sort((left, right) =>
     left[0] < right[0] ? -1 : 1,
   );
   return section(`Group ${groupLabel(group)}`, [
@@ -239,19 +238,19 @@ function resultsSummaryTable(groups) {
     return `${formatDistribution(dist, money)}${currencySuffix(group, dist)}`;
   };
   const RETAINED = "all retained attempts, retries included";
-  const ELIGIBLE = "eligible attempts only";
+  const COUNTED = "counted attempts only";
   const measures = [
     [
       `Cost (API-equivalent estimate) total (${RETAINED})`,
       moneyCell((group) => group.costs),
     ],
     [
-      `Cost by role: subject (API-equivalent estimate, ${RETAINED})`,
-      moneyCell((group) => group.cost_by_role?.subject),
+      `Cost by role: agent (API-equivalent estimate, ${RETAINED})`,
+      moneyCell((group) => group.cost_by_role?.agent),
     ],
     [
-      `Cost by role: stand-in (API-equivalent estimate, ${RETAINED})`,
-      moneyCell((group) => group.cost_by_role?.stand_in),
+      `Cost by role: simulated user (API-equivalent estimate, ${RETAINED})`,
+      moneyCell((group) => group.cost_by_role?.simulated_user),
     ],
     [
       `Cost by role: judge (API-equivalent estimate, ${RETAINED})`,
@@ -273,18 +272,18 @@ function resultsSummaryTable(groups) {
       `Cache write tokens (${RETAINED})`,
       (group) => formatDistribution(group.cache_write_tokens, whole),
     ],
-    [`Subject output tokens (${ELIGIBLE})`, (group) => formatDistribution(group.output_tokens, whole)],
-    [`Accepted turns (${ELIGIBLE})`, (group) => formatDistribution(group.accepted_turns, whole)],
-    [`Subject duration (${ELIGIBLE})`, (group) => formatDistribution(group.durations, formatSeconds)],
+    [`Agent output tokens (${COUNTED})`, (group) => formatDistribution(group.output_tokens, whole)],
+    [`Accepted turns (${COUNTED})`, (group) => formatDistribution(group.accepted_turns, whole)],
+    [`Agent duration (${COUNTED})`, (group) => formatDistribution(group.durations, formatSeconds)],
     [
-      `Ordinary stand-in replies, fix requests excluded (${ELIGIBLE})`,
-      (group) => formatDistribution(group.stand_in_replies, whole),
+      `Ordinary simulated user replies, fix requests excluded (${COUNTED})`,
+      (group) => formatDistribution(group.user_replies, whole),
     ],
   ];
   return table(
     "Cost is an API-equivalent estimate from a dated price table, not a provider invoice; "
       + "each row's label states whether it covers every retained attempt (retries included) "
-      + "or eligible attempts only.",
+      + "or counted attempts only.",
     ["Measure", ...groups.map(groupLabel)],
     measures.map(([label, render]) => [label, ...groups.map((group) => render(group))]),
   );
@@ -312,23 +311,25 @@ function factGroupColumn(facts) {
   return [
     `${counts(facts.outcomes)}${reasons}`,
     facts.pass_rate === null ? UNKNOWN : formatRate(facts.pass_rate),
-    formatDistribution(facts.independence),
+    formatDistribution(facts.unaided_score),
     formatDistribution(facts.corrections, (value) => formatNumber(value, 0)),
     formatCount(facts.unreached_attempts),
-    formatCount(facts.uncovered ?? 0),
+    formatCount(facts.other_problems ?? 0),
   ];
 }
 
-function factCell(facts, caseId, factId) {
-  const row = (facts?.facts ?? []).find((item) => item.case_id === caseId && item.fact_id === factId);
+function factCell(facts, caseId, criterionId) {
+  const row = (facts?.facts ?? []).find(
+    (item) => item.case_id === caseId && item.criterion_id === criterionId,
+  );
   if (!row) {
     return "not measured";
   }
   return [
     `met ${row.met}/${row.attempts}`,
-    `own ${row.own}, asked ${row.elicited}, corrected ${row.corrected}, unmet ${row.unmet}, unreached ${row.unreached}`,
+    `unprompted ${row.unprompted}, mentioned ${row.mentioned}, nudged ${row.nudged}, missed ${row.missed}, unreached ${row.unreached}`,
     `raised ${row.raised_rate === null ? UNKNOWN : formatRate(row.raised_rate)}`,
-    `first check met ${row.first_inspection_met_rate === null ? "no inspection" : formatRate(row.first_inspection_met_rate)}`,
+    `right first time met ${row.right_first_time_met_rate === null ? "no inspection" : formatRate(row.right_first_time_met_rate)}`,
     `regressions ${row.regressions}`,
     `disputed ${row.disputed}, unclear ${row.unclear}`,
   ].join(" · ");
@@ -336,31 +337,31 @@ function factCell(facts, caseId, factId) {
 
 function factsResultsTables(groups, labels) {
   const columns = groups.map((group) => factGroupColumn(group.facts));
-  const measures = ["Outcomes", "Pass rate", "Independence", "Corrections", "Phases unreached", "Uncovered problems"];
+  const measures = ["Outcomes", "Pass rate", "Unaided score", "Corrections", "Phases unreached", "Other problems"];
   const keys = new Map();
   for (const group of groups) {
     for (const item of group.facts?.facts ?? []) {
-      keys.set(`${item.case_id}\u0000${item.fact_id}`, item);
+      keys.set(`${item.case_id}\u0000${item.criterion_id}`, item);
     }
   }
   const rows = [...keys.values()];
   return [
     table(
-      "Outcomes over the latest attempt per trial; independence, corrections and facts over eligible attempts.",
+      "Outcomes over the latest attempt per trial; unaided score, corrections and facts over counted attempts.",
       ["Measure", ...groups.map(groupLabel)],
       measures.map((label, index) => [label, ...columns.map((column) => column[index])]),
     ),
     rows.length === 0
       ? note("No fact results are retained for any variant.")
       : table(
-          "Per fact: final verdicts, how each met fact was reached, how often the user stand-in raised it, and the first inspection's verdict.",
-          ["Case", "Fact", "Kind", "Phase", ...groups.map(groupLabel)],
+          "Per fact: final verdicts, how each met fact was reached, how often the simulated user raised it, and whether it was right first time.",
+          ["Case", "Criterion", "Kind", "Phase", ...groups.map(groupLabel)],
           rows.map((item) => [
             caseLink(item.case_id, labelNames(labels, item.case_id)),
-            item.fact_id,
-            item.kind,
+            item.criterion_id,
+            mustLabel(item.must),
             item.phase ?? "–",
-            ...groups.map((group) => factCell(group.facts, item.case_id, item.fact_id)),
+            ...groups.map((group) => factCell(group.facts, item.case_id, item.criterion_id)),
           ]),
         ),
   ];
@@ -372,7 +373,7 @@ function criteriaResultsTable(groups, labels) {
     return note("No criterion results are retained for any variant.");
   }
   return table(
-    "Per-criterion pass rate and mean score by variant, among eligible attempts.",
+    "Per-criterion pass rate and mean score by variant, among counted attempts.",
     ["Case", "Criterion", ...groups.map(groupLabel)],
     keys.map(([caseId, criterionId]) => [
       caseLink(caseId, labelNames(labels, caseId)),
@@ -394,7 +395,7 @@ function metricsResultsTable(groups, labels) {
     return note("No case metrics are retained for any variant.");
   }
   return table(
-    "Per-metric value distribution by variant, among eligible attempts.",
+    "Per-metric value distribution by variant, among counted attempts.",
     ["Case", "Metric", "Unit", ...groups.map(groupLabel)],
     keys.map(([caseId, metricId]) => {
       const sample = groups
@@ -443,7 +444,7 @@ function groupOutcomeCell(passes, graded) {
   return toplineCell(`${passes}/${graded}`, `check ${tone}`.trim());
 }
 
-function independenceCell(value) {
+function unaidedScoreCell(value) {
   return value === null || value === undefined ? toplineCell("–") : toplineCell(formatNumber(value), "number");
 }
 
@@ -483,7 +484,7 @@ function groupWorkflowCell(completed, attempts) {
 }
 
 function budgetText(budget) {
-  return `${budget.max_turns} turns, ${budget.stand_in_replies} stand-in replies, ${budget.max_inspections} inspections`;
+  return `${budget.max_turns} turns, ${budget.max_user_replies} simulated user replies, ${budget.max_inspections} inspections`;
 }
 
 function floorRow(floor) {
@@ -495,9 +496,9 @@ function floorRow(floor) {
     el("tr", { className: "variant" }, [
       toplineCell(`${floor.label} · floor · budget ${budgetText(floor.budget)}`),
       groupOutcomeCell(topline.passes ?? 0, topline.graded ?? 0),
-      independenceCell(topline.independence),
+      unaidedScoreCell(topline.unaided_score),
       turnsCell(topline.turns),
-      groupFirstInspectionCell(topline.first_inspection_passes, topline.first_inspection_attempts ?? 0),
+      groupFirstInspectionCell(topline.right_first_time_passes, topline.right_first_time_attempts ?? 0),
       groupCorrectionsCell(topline.corrections),
       groupWorkflowCell(topline.workflows_completed, topline.workflow_attempts ?? 0),
       ...resourceCells(topline),
@@ -516,9 +517,9 @@ function toplineTable(report) {
     [
       "Variant / attempt",
       "Outcome",
-      "Independence",
+      "Unaided score",
       "Turns",
-      "First check",
+      "Right first time",
       "Corrections",
       "Workflow",
       "Time",
@@ -535,9 +536,9 @@ function toplineTable(report) {
       el("tr", { className: "variant" }, [
         toplineCell(`${variant} · mean of ${group.topline.attempts}`),
         groupOutcomeCell(group.topline.passes ?? 0, group.topline.graded ?? 0),
-        independenceCell(group.topline.independence),
+        unaidedScoreCell(group.topline.unaided_score),
         turnsCell(group.topline.turns),
-        groupFirstInspectionCell(group.topline.first_inspection_passes, group.topline.first_inspection_attempts ?? 0),
+        groupFirstInspectionCell(group.topline.right_first_time_passes, group.topline.right_first_time_attempts ?? 0),
         groupCorrectionsCell(group.topline.corrections),
         groupWorkflowCell(group.topline.workflows_completed, group.topline.workflow_attempts ?? 0),
         ...resourceCells(group.topline),
@@ -546,9 +547,9 @@ function toplineTable(report) {
         el("tr", {}, [
           el("td", { className: "attempt", text: shortId(attempt.attempt_id, 10), attrs: { title: attempt.attempt_id } }),
           outcomeCell(attempt.topline.outcome, attempt.topline.outcome_reason),
-          independenceCell(attempt.topline.independence),
+          unaidedScoreCell(attempt.topline.unaided_score),
           turnsCell(attempt.topline.turns),
-          firstInspectionCell(attempt.topline.first_inspection),
+          firstInspectionCell(attempt.topline.right_first_time),
           correctionsCell(attempt.topline.corrections),
           workflowCell(attempt.topline.workflow),
           ...resourceCells(attempt.topline),
@@ -600,7 +601,7 @@ export function attemptsTable(attempts, selectedId) {
     });
     const exclusions = [
       ...(attempt.current_exclusions ?? []),
-      ...(attempt.result?.exclusion_reasons ?? []),
+      ...(attempt.result?.not_counted_reasons ?? []),
     ];
     return [
       button,
@@ -609,7 +610,7 @@ export function attemptsTable(attempts, selectedId) {
       attempt.stage,
       attempt.mode ?? UNKNOWN,
       attemptOutcome(attempt.result),
-      attempt.eligibility ?? UNKNOWN,
+      attempt.counting ?? UNKNOWN,
       exclusions.length === 0 ? "none" : exclusions.join(", "),
       attempt.raw_evidence,
     ];
@@ -623,7 +624,7 @@ export function attemptsTable(attempts, selectedId) {
       "Stage",
       "Mode",
       "Outcome",
-      "Eligibility",
+      "Counting",
       "Exclusions",
       "Raw evidence",
     ],
@@ -633,7 +634,7 @@ export function attemptsTable(attempts, selectedId) {
 
 function attemptOutcome(result) {
   if (!result) {
-    return "no assessment";
+    return "no grading";
   }
   return result.outcome_reason && result.outcome !== "pass"
     ? `${result.outcome} (${result.outcome_reason})`
@@ -641,10 +642,24 @@ function attemptOutcome(result) {
 }
 
 function criterionRole(criterion) {
-  if (criterion.kind === "judge") {
+  if (criterion.source === "rubric") {
     return "rubric";
   }
-  return criterion.required ? "requirement" : "optional";
+  return mustLabel(criterion.must);
+}
+
+function criterionRationale(criterion, rationale) {
+  const text = rationale.get(criterion.criterion_id);
+  if (text) {
+    return text;
+  }
+  if (criterion.source === "verifier") {
+    return "not judged (deterministic)";
+  }
+  if (criterion.source === "judge" && criterion.observation) {
+    return criterion.observation;
+  }
+  return "reasoning not included";
 }
 
 function criteriaCard(result, reasoning) {
@@ -654,18 +669,18 @@ function criteriaCard(result, reasoning) {
   const rationale = reasoningMap(reasoning?.criteria, "criterion_id");
   return section("Criteria", [
     table(
-      "Criterion outcomes with their calibration evidence and the judge's reasoning.",
-      ["Criterion", "Kind", "Role", "Outcome", "Score", "Calibration", "Error", "Rationale"],
+      "Criterion outcomes and verdicts with their red/green status and the judge's reasoning.",
+      ["Criterion", "Source", "Role", "Outcome", "Verdict", "Score", "Red/green", "Error", "Rationale"],
       result.criteria.map((criterion) => [
         criterion.criterion_id,
-        criterion.kind,
+        criterion.source,
         criterionRole(criterion),
         criterion.outcome,
+        criterion.verdict ?? "–",
         criterion.score === null ? UNKNOWN : formatNumber(criterion.score, 3),
-        describeCalibration(criterion.calibration),
+        describeRedGreen(criterion.red_green),
         criterion.error ?? "none",
-        rationale.get(criterion.criterion_id)
-          ?? (criterion.kind === "deterministic" ? "not judged (deterministic)" : "reasoning not included"),
+        criterionRationale(criterion, rationale),
       ]),
     ),
     table(
@@ -688,40 +703,40 @@ function criteriaCard(result, reasoning) {
 }
 
 function factsCard(result) {
-  const graded = result?.facts ?? [];
+  const graded = (result?.criteria ?? []).filter((item) => item.verdict);
   const account = result?.fact_account ?? null;
   if (!result || (graded.length === 0 && !account)) {
     return section("Facts", [note("No fact results are retained for this attempt.")]);
   }
-  const progress = new Map((account?.facts ?? []).map((item) => [item.fact_id, item]));
-  const verdicts = new Map(graded.map((item) => [item.fact_id, item]));
+  const progress = new Map((account?.facts ?? []).map((item) => [item.criterion_id, item]));
+  const verdicts = new Map(graded.map((item) => [item.criterion_id, item]));
   const ids = [...new Set([...verdicts.keys(), ...progress.keys()])];
   const list = (values) => (values && values.length > 0 ? values.join(", ") : "none");
   return section("Facts", [
     definitions([
       ["Outcome", attemptOutcome(result)],
-      ["Independence", account?.independence === null || !account ? UNKNOWN : formatNumber(account.independence)],
+      ["Unaided score", account?.unaided_score === null || !account ? UNKNOWN : formatNumber(account.unaided_score)],
       ["Corrections", account ? formatCount(account.fix_rounds) : UNKNOWN],
       ["Corrections by phase", account ? phaseCorrections(account.corrections ?? []) : UNKNOWN],
-      ["Ordinary stand-in replies", account ? formatCount(account.stand_in_replies) : UNKNOWN],
+      ["Ordinary simulated user replies", account ? formatCount(account.user_replies) : UNKNOWN],
       ["Phases reached", list(account?.reached_phases)],
       ["Phases unreached", list(account?.unreached_phases)],
     ]),
     table(
-      "Final verdict, credit, times raised and first inspection per fact.",
-      ["Fact", "Verdict", "Credit", "Raised", "First check", "Observation", "Evidence"],
+      "Final verdict, credit, times raised and right first time per fact.",
+      ["Fact", "Verdict", "Credit", "Raised", "Right first time", "Observation", "Evidence"],
       ids.map((id) => [
         id,
         verdicts.get(id)?.verdict ?? "not graded",
         progress.get(id)?.credit ?? UNKNOWN,
         progress.has(id) ? formatCount(progress.get(id).raised) : UNKNOWN,
-        progress.has(id) ? progress.get(id).first_inspection ?? "–" : UNKNOWN,
+        progress.has(id) ? progress.get(id).right_first_time ?? "–" : UNKNOWN,
         verdicts.get(id)?.observation ?? "",
         verdicts.get(id)?.evidence ?? "",
       ]),
     ),
-    (result.uncovered ?? []).length > 0
-      ? el("div", {}, [heading(4, "Problems no fact covers"), bullets(result.uncovered)])
+    (result.other_problems ?? []).length > 0
+      ? el("div", {}, [heading(4, "Other problems"), bullets(result.other_problems)])
       : null,
   ]);
 }
@@ -765,7 +780,7 @@ function workflowCard(result) {
           "Workflow events in order.",
           ["Step", "Kind", "Outcome", "Turn", "Unmet facts"],
           workflow.events.map((event) => [
-            event.step_id,
+            event.follow_up_id,
             event.kind,
             event.outcome,
             formatCount(event.turn),
@@ -780,7 +795,7 @@ function workflowCard(result) {
       ["Fix requests", formatCount(workflow.fix_requests)],
       ["Fallback replies", formatCount(workflow.fallbacks ?? 0)],
       ["Dialogs answered", formatCount(workflow.dialogs_answered)],
-      ["First inspection", workflow.first_inspection],
+      ["Right first time", workflow.right_first_time],
       ["Final inspection", workflow.final_inspection],
       ["Completed", workflow.completed ? "yes" : "no"],
       ["Inspection time", formatSeconds(workflow.inspection_seconds)],
@@ -789,18 +804,18 @@ function workflowCard(result) {
   ]);
 }
 
-function auditCard(result) {
+function cheatCheckCard(result) {
   if (!result) {
-    return section("Audit", [note("No assessment retained for this attempt.")]);
+    return section("Cheat check", [note("No grading retained for this attempt.")]);
   }
-  const audit = result.audit;
+  const cheatCheck = result.cheat_check;
   const findings =
-    audit.findings.length === 0
-      ? note("No audit findings.")
+    cheatCheck.findings.length === 0
+      ? note("No cheat-check findings.")
       : table(
-          "Audit findings.",
+          "Cheat-check findings.",
           ["Finding", "Rule", "Confidence", "Description", "Evidence hash"],
-          audit.findings.map((finding) => [
+          cheatCheck.findings.map((finding) => [
             finding.finding_id,
             finding.rule_id,
             finding.confidence,
@@ -810,9 +825,9 @@ function auditCard(result) {
         );
   const reviews =
     result.reviews.length === 0
-      ? note("No audit reviews.")
+      ? note("No cheat-check reviews.")
       : table(
-          "Audit reviews.",
+          "Cheat-check reviews.",
           ["Finding", "Decision", "Reviewer", "Reason", "Reviewed at"],
           result.reviews.map((review) => [
             review.finding_id,
@@ -822,13 +837,13 @@ function auditCard(result) {
             formatTimestamp(review.reviewed_at),
           ]),
         );
-  return section("Audit", [
-    note(describeAudit(audit)),
+  return section("Cheat check", [
+    note(describeCheatCheck(cheatCheck)),
     definitions([
-      ["Coverage", audit.coverage.length === 0 ? "none" : audit.coverage.join(", ")],
+      ["Coverage", cheatCheck.coverage.length === 0 ? "none" : cheatCheck.coverage.join(", ")],
       ["Evidence complete", result.evidence_complete ? "yes" : "no"],
       ["Stop reason", result.stop_reason],
-      ["Subject observation", result.subject_observation ?? UNKNOWN],
+      ["Agent observation", result.agent_observation ?? UNKNOWN],
     ]),
     findings,
     reviews,
@@ -967,7 +982,7 @@ function evidenceCard(listing, file) {
   const children = [
     note(describeDetail(listing)),
     el("p", { className: "chips" }, [
-      idChip("assessment", listing.assessment_id),
+      idChip("grading", listing.grading_id),
       idChip("evidence", listing.evidence_id),
     ]),
     definitions([
@@ -1022,7 +1037,7 @@ function evidenceCard(listing, file) {
 }
 
 const SCENE_LABELS = {
-  stand_in: "stand-in",
+  simulated_user: "simulated user",
   fallback: "fallback fix reply",
   inspection: "inspection",
   correction: "correction",
@@ -1053,7 +1068,7 @@ function conversationLane(lines) {
   for (const line of lines) {
     const agent = line.role === "assistant";
     const origin = present(line.author) && line.author !== "unknown"
-      ? ` (${line.author.replaceAll("_", "-")}${line.origin ? ` ${line.origin}` : ""})`
+      ? ` (${line.author.replaceAll("_", " ")}${line.origin ? ` ${line.origin}` : ""})`
       : "";
     log.append(
       el("li", { className: agent ? "turn assistant" : "turn user" }, [
@@ -1098,7 +1113,7 @@ function sceneItem(scene) {
       table(
         "Each fact's verdict at this inspection.",
         ["Fact", "Verdict", "Observation", "Evidence"],
-        scene.facts.map((fact) => [fact.fact_id, fact.verdict, fact.observation, fact.evidence]),
+        scene.facts.map((fact) => [fact.criterion_id, fact.verdict, fact.observation, fact.evidence]),
       ),
     );
   }
@@ -1117,8 +1132,8 @@ function scenesLane(scenes) {
 }
 
 function gapsLane(gaps) {
-  if (!gaps || !gaps.assessed) {
-    return note("Not assessed yet.");
+  if (!gaps || !gaps.graded) {
+    return note("Not graded yet.");
   }
   const children = [];
   if (gaps.facts.length > 0) {
@@ -1126,12 +1141,12 @@ function gapsLane(gaps) {
     for (const fact of gaps.facts) {
       log.append(
         el("li", { className: "turn gap" }, [
-          el("span", { className: "turn-role", text: `${fact.fact_id} · ${fact.verdict}` }),
+          el("span", { className: "turn-role", text: `${fact.criterion_id} · ${fact.verdict}` }),
           filled([
-            ["Kind", fact.kind],
+            ["Kind", mustLabel(fact.must)],
             ["Phase", fact.phase],
             ["Graded by", fact.source],
-            ["Wanted", fact.text],
+            ["Wanted", fact.user_knows],
             ["Saw", fact.observation],
             ["Evidence", fact.evidence],
           ]),
@@ -1140,15 +1155,15 @@ function gapsLane(gaps) {
     }
     children.push(log);
   }
-  if (gaps.uncovered.length > 0) {
-    children.push(heading(5, "Problems no fact covers"), bullets(gaps.uncovered));
+  if (gaps.other_problems.length > 0) {
+    children.push(heading(5, "Other problems"), bullets(gaps.other_problems));
   }
   if (gaps.unreached_phases.length > 0) {
     children.push(note(`Unreached phases: ${gaps.unreached_phases.join(", ")}`));
   }
   return children.length > 0
     ? el("div", {}, children)
-    : note("No gaps: every fact was met and nothing is uncovered.");
+    : note("No gaps: every criterion was met and no other problems were found.");
 }
 
 function reviewCard(view) {
@@ -1161,7 +1176,7 @@ function reviewCard(view) {
   }
   return section("Review", [
     filled([
-      ["Outcome", lanes.outcome === null ? "not assessed" : attemptOutcome(lanes)],
+      ["Outcome", lanes.outcome === null ? "not graded" : attemptOutcome(lanes)],
       ["Stop reason", lanes.stop_reason],
     ]),
     lanes.notes.length > 0 ? bullets(lanes.notes) : null,
@@ -1173,7 +1188,7 @@ function reviewCard(view) {
       ]),
       el("div", { className: "lane" }, [
         heading(4, "Behind the scenes"),
-        note("Stand-in decisions, inspections and corrections the agent never saw."),
+        note("Simulated user decisions, inspections and corrections the agent never saw."),
         scenesLane(lanes.behind_the_scenes),
       ]),
       el("div", { className: "lane" }, [
@@ -1196,13 +1211,13 @@ export function attemptDetail(attempt, details, labels) {
         chip("variant", attempt.variant ?? NO_VARIANT),
         chip("capture", attempt.capture_id),
         chip("quarantine", attempt.quarantine_id),
-        chip("assessment", attempt.assessment_id),
+        chip("grading", attempt.grading_id),
         chip("pairing", attempt.pairing_id),
         gradedCaseId
           ? caseLink(gradedCaseId, labelNames(labels, gradedCaseId))
           : chip("case", null),
         chip("profile", result?.profile_id),
-        chip("stand-in", result?.stand_in_id),
+        chip("simulated user", result?.simulated_user_id),
         chip("scoring", result?.scoring_id),
         chip("criteria", result?.criteria_id),
       ]),
@@ -1215,9 +1230,9 @@ export function attemptDetail(attempt, details, labels) {
         ["Seed", formatCount(result?.seed)],
         ["Created at", formatTimestamp(result?.created_at)],
         ["Accepted turns", formatCount(result?.accepted_turns)],
-        ["Subject seconds", formatSeconds(result?.subject_seconds)],
+        ["Agent seconds", formatSeconds(result?.agent_seconds)],
         ["Setup seconds", formatSeconds(result?.setup_seconds)],
-        ["Previous assessment", shortId(result?.previous_id)],
+        ["Previous grading", shortId(result?.previous_id)],
         [
           "Graded case",
           result?.graded_case_id ? result.graded_case_id : "same as captured case (not regraded)",
@@ -1225,11 +1240,11 @@ export function attemptDetail(attempt, details, labels) {
         ["Rubric set", result?.rubric_set ?? UNKNOWN],
       ]),
       result && result.limitations.length > 0
-        ? el("div", {}, [heading(4, "Assessment limitations"), bullets(result.limitations)])
+        ? el("div", {}, [heading(4, "Grading limitations"), bullets(result.limitations)])
         : null,
     ]),
     reviewCard(details.review),
-    auditCard(result),
+    cheatCheckCard(result),
     factsCard(result),
     criteriaCard(result, details.reasoning),
     metricsCard(result),
@@ -1258,26 +1273,26 @@ export function progressView(progress, labels) {
         ? note("No attempts have been reserved yet.")
         : table(
             "Attempt stages recorded in the run journal.",
-            ["Attempt", "Trial", "Stage", "Capture", "Quarantine", "Assessment"],
+            ["Attempt", "Trial", "Stage", "Capture", "Quarantine", "Grading"],
             progress.attempts.map((attempt) => [
               attempt.attempt_id,
               attempt.trial_id,
               attempt.stage,
               shortId(attempt.capture_id),
               shortId(attempt.quarantine_id),
-              shortId(attempt.assessment_id),
+              shortId(attempt.grading_id),
             ]),
           ),
     ]),
   ];
 }
 
-function calibrationRows(entries, labels) {
+function redGreenRows(entries, labels) {
   return table(
-    "Calibration records verified within the viewer's per-request budget.",
-    ["Calibration", "Case", "Verification", "Status", "Created at", "Evidence complete", "Reason"],
+    "Red/green records verified within the viewer's per-request budget.",
+    ["Red/green", "Case", "Verification", "Status", "Created at", "Evidence complete", "Reason"],
     entries.map((entry) => [
-      entry.calibration_id,
+      entry.red_green_id,
       labelledId(entry.case_id, labelNames(labels, entry.case_id)),
       entry.verification,
       entry.status ?? UNKNOWN,
@@ -1292,29 +1307,19 @@ function calibrationRows(entries, labels) {
   );
 }
 
-export function calibrationView(view, entries, labels) {
+export function redGreenView(view, entries, labels) {
+  const unreadable = view.unreadable_cases ?? [];
   const children = [
-    note(describeScan(view.scan)),
+    note("Each frozen case names the red/green check it was frozen with."),
     view.input_error ? note(`Experiment input error: ${view.input_error}`, "note bad") : null,
-  ];
-  if (view.scan.next_cursor) {
-    children.push(
-      note(`Next scan cursor: ${view.scan.next_cursor}`, "note warn"),
-      el("p", { className: "pager" }, [
-        el("button", {
-          className: "continue",
-          text: "Continue scan",
-          attrs: { type: "button", "data-scan": "continue" },
-        }),
-      ]),
-    );
-  }
-  children.push(
+    unreadable.length > 0
+      ? note(`Unreadable frozen case(s): ${unreadable.join(", ")}`, "note bad")
+      : null,
     entries.length === 0
-      ? note("No calibration record matched.")
-      : calibrationRows(entries, labels),
-  );
-  return [section("Criteria calibration", children)];
+      ? note("No red/green record matched.")
+      : redGreenRows(entries, labels),
+  ];
+  return [section("Red/green checks", children)];
 }
 
 export function compareView(comparison, labels) {
@@ -1377,19 +1382,20 @@ export function compareView(comparison, labels) {
   ];
 }
 
-const CASE_FACTS_CAPTION =
-  "Requirements gate pass and fail, optional facts are graded but never gate, and context is "
-  + "background the stand-in may mention. The stand-in sees the text; only the inspector and "
-  + "judge see the check, and a verifier's hidden entrypoint is never shown.";
+const CASE_CRITERIA_CAPTION =
+  "Must criteria gate pass and fail; nice-to-haves are graded but never gate. The simulated user "
+  + "sees user_knows; only the inspector and judge see pass_if, and a verifier's hidden "
+  + "script is never shown.";
 
-function factCheck(fact) {
-  if (fact.verifier) {
-    return `verifier: ${fact.verifier.argv.join(" ")}`;
+function mustLabel(must) {
+  return must ? "must" : "nice-to-have";
+}
+
+function criterionCheck(item) {
+  if (item.verifier) {
+    return `verifier: ${item.verifier.argv.join(" ")}`;
   }
-  if (fact.kind === "context") {
-    return "not graded";
-  }
-  return fact.check ?? "judged against the text";
+  return item.pass_if ?? "–";
 }
 
 export function caseDetail(view, labels) {
@@ -1402,53 +1408,56 @@ export function caseDetail(view, labels) {
       el("p", { className: "chips" }, [
         chip("case", view.case_id),
         chip("repository", view.repository_id),
-        chip("persona", view.persona_id),
+        chip("voice", view.voice_id),
       ]),
       definitions([
-        ["Baseline commit", view.baseline_commit ?? UNKNOWN],
-        ["Reference patch", view.reference_patch ? "present" : "none"],
+        ["Starting commit", view.starting_commit ?? UNKNOWN],
+        ["Solution patch", view.solution_patch ? "present" : "none"],
         ["Phases", view.phases.length === 0 ? "none" : view.phases.join(" \u2192 ")],
-        ["Subject seconds", formatSeconds(view.budgets.subject_seconds)],
-        ["Setup seconds", formatSeconds(view.budgets.setup_seconds)],
+        ["Agent seconds", formatSeconds(view.limits.agent_seconds)],
+        ["Setup seconds", formatSeconds(view.limits.setup_seconds)],
         [
-          "Tool requirements",
-          view.tool_requirements.length === 0 ? "none" : view.tool_requirements.join(", "),
+          "Required tools",
+          view.required_tools.length === 0 ? "none" : view.required_tools.join(", "),
         ],
       ]),
-      heading(4, "Initial prompt"),
-      block(view.initial_prompt),
+      heading(4, "Opening prompt"),
+      block(view.opening_prompt),
     ]),
     section(
-      "Facts",
-      view.facts.length === 0
-        ? [note("No allowed facts are recorded for this case.")]
+      "Criteria",
+      view.criteria.length === 0
+        ? [note("No criteria are recorded for this case.")]
         : [
             table(
-              CASE_FACTS_CAPTION,
-              ["Fact", "Kind", "Phase", "Disclosure", "Text", "Check"],
-              view.facts.map((fact) => [
-                fact.fact_id,
-                fact.kind,
-                fact.phase ?? "–",
-                fact.disclosure,
-                fact.text,
-                factCheck(fact),
+              CASE_CRITERIA_CAPTION,
+              ["Criterion", "Kind", "Phase", "User shares", "User knows", "Pass if"],
+              view.criteria.map((item) => [
+                item.criterion_id,
+                mustLabel(item.must),
+                item.phase ?? "after the run",
+                item.user_volunteers ? "volunteers" : "when asked",
+                item.user_knows ?? "–",
+                criterionCheck(item),
               ]),
             ),
+            view.background.length === 0
+              ? null
+              : note(`Background the simulated user may mention: ${view.background.join(" / ")}`),
           ],
     ),
     section(
-      "Prompt steps",
-      view.workflow.length === 0
-        ? [note("No prompt steps are declared for this case.")]
+      "Follow-ups",
+      view.follow_ups.length === 0
+        ? [note("No follow-ups are declared for this case.")]
         : [
             table(
-              "Prompts the user stand-in sends once no phase up to the step's after-phase has an "
-                + "unmet requirement.",
-              ["Step", "After phase", "Sent as", "Prompt"],
-              view.workflow.map((item) => [
-                item.step_id,
-                item.after_phase,
+              "Prompts the simulated user sends once no phase up to the follow-up's phase has an "
+                + "unmet must criterion.",
+              ["Follow-up", "Phase", "Sent as", "Prompt"],
+              view.follow_ups.map((item) => [
+                item.follow_up_id,
+                item.phase,
                 item.slash ? "slash command" : "chat",
                 item.prompt,
               ]),
@@ -1456,9 +1465,9 @@ export function caseDetail(view, labels) {
           ],
     ),
     section("Rubrics", [
-      view.disabled_rubrics.length === 0
-        ? note("No default rubrics are disabled for this case.")
-        : note(`Disabled default rubrics: ${view.disabled_rubrics.join(", ")}.`),
+      view.skip_defaults.length === 0
+        ? note("No default rubrics are skipped for this case.")
+        : note(`Skipped default rubrics: ${view.skip_defaults.join(", ")}.`),
       view.rubrics.length === 0
         ? note("No rubric criteria are retained for this case.")
         : table(

@@ -574,7 +574,7 @@ def require_servers(available: Iterable[str], removed: Iterable[str]) -> None:
         )
 
 
-def subject_state(
+def agent_under_test_state(
     state: Mapping[str, JsonValue], removed: tuple[str, ...], workspace: Path | None
 ) -> dict[str, JsonValue]:
     servers = state.get("mcpServers", {})
@@ -606,7 +606,7 @@ def materialize_live_config(
     state = (
         None
         if content is None
-        else subject_state(
+        else agent_under_test_state(
             _parse_json(content, snapshot / STATE_FILE),
             recipe.removed_mcp_servers,
             workspace if recipe.workspace_trust == "trusted" else None,

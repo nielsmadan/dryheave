@@ -39,19 +39,30 @@ from dryheave.serialization import (
 )
 
 STORE_FORMAT_FILE = "format.json"
+STORE_FORMAT: Literal[3] = 3
 LEGACY_STORE_COMMIT = "626c1b1"
+PREVIOUS_STORE_FORMAT = 2
+LAST_FORMAT_2_COMMIT = "33ad50d"
 
 
 class StoreFormat(StrictModel):
-    format: Literal[2]
+    format: Literal[3]
 
 
-def _legacy_refusal(root: Path, problem: str) -> InputError:
+def older_dryheave(what: str, paths: tuple[Path, ...], commit: str) -> InputError:
+    named = " and ".join(str(path) for path in paths)
     return InputError(
-        f"Store {root} {problem}; this Dryheave reads only format 2 stores. "
-        f"Read the old store with the Dryheave CLI from commit {LEGACY_STORE_COMMIT}, "
-        "or start a new store."
+        f"{what} was made by an older Dryheave and this version has no migration. "
+        f"Remove {named} to start fresh, or read it with the Dryheave CLI from commit {commit}."
     )
+
+
+def _older_format(content: bytes) -> int | None:
+    try:
+        value = parse_json(content).get("format")
+    except InputError:
+        return None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _holds_data(root: Path) -> bool:
@@ -69,12 +80,19 @@ def check_store_format(root: Path) -> bool:
         content = read_bytes(root / STORE_FORMAT_FILE, limit=4096)
     except FileNotFoundError:
         if _holds_data(root):
-            raise _legacy_refusal(root, "has objects or runs but no format marker") from None
+            raise older_dryheave(f"Store {root}", (root,), LEGACY_STORE_COMMIT) from None
         return False
+    version = _older_format(content)
+    if version is not None and version < STORE_FORMAT:
+        commit = LAST_FORMAT_2_COMMIT if version == PREVIOUS_STORE_FORMAT else LEGACY_STORE_COMMIT
+        raise older_dryheave(f"Store {root}", (root,), commit)
     try:
         parse_model(content, StoreFormat)
     except InputError as error:
-        raise _legacy_refusal(root, f"has an unsupported {STORE_FORMAT_FILE}") from error
+        raise InputError(
+            f"Store {root} has an unsupported {STORE_FORMAT_FILE}; this Dryheave reads only "
+            f"format {STORE_FORMAT} stores."
+        ) from error
     return True
 
 
@@ -82,7 +100,11 @@ def ensure_store_format(root: Path) -> None:
     if check_store_format(root):
         return
     try:
-        atomic_write(root / STORE_FORMAT_FILE, canonical_json(StoreFormat(format=2)), replace=False)
+        atomic_write(
+            root / STORE_FORMAT_FILE,
+            canonical_json(StoreFormat(format=STORE_FORMAT)),
+            replace=False,
+        )
     except FileExistsError:
         check_store_format(root)
 
@@ -105,8 +127,11 @@ def validated_id(value: str) -> str:
 
 
 def validated_alias(value: str) -> str:
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", value):
-        raise InputError("Alias must be 1-128 letters, digits, dots, underscores or hyphens.")
+    if not re.fullmatch(r"(?:[a-z][a-z0-9-]{0,31}/)?[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", value):
+        raise InputError(
+            "Alias must be 1-128 letters, digits, dots, underscores or hyphens, "
+            "optionally after a lowercase KIND/ prefix."
+        )
     if re.fullmatch(r"[0-9a-f]{64}", value):
         raise InputError("An alias cannot look like an object ID.")
     return value

@@ -7,13 +7,12 @@ from typing import Literal
 
 from pydantic import JsonValue
 
-from dryheave.assessment_inputs import load_assessment_inputs, role_metrics, saved_judge_calls
-from dryheave.controller_models import ControllerRecipe
 from dryheave.errors import DryheaveError, InputError
 from dryheave.experiment_models import FrozenExperiment, ScoringConfig, TrialSpec, inspection_recipe
 from dryheave.experiments import inspect_experiment, load_role
 from dryheave.fact_metrics import fact_group
-from dryheave.integrity import load_assessment
+from dryheave.grading_inputs import load_grading_inputs, role_metrics, saved_judge_calls
+from dryheave.integrity import load_grading
 from dryheave.journals import RunStore
 from dryheave.metrics import total_input
 from dryheave.models import ObjectId, ObjectKind, TokenUsage, TrialStage
@@ -22,9 +21,9 @@ from dryheave.report_models import (
     AttemptReport,
     AttemptTopline,
     Comparison,
+    Counting,
     CriterionSummary,
     Distribution,
-    Eligibility,
     FloorVariant,
     GroupMetrics,
     GroupTopline,
@@ -36,13 +35,13 @@ from dryheave.report_models import (
     RunSetup,
 )
 from dryheave.result_models import (
-    Assessment,
     CriterionResult,
+    Grading,
     MetricValue,
     RoleMetrics,
     UsageCharge,
-    verifier_verdict,
 )
+from dryheave.role_models import RoleRecipe
 from dryheave.runner_state import ExecutionJournal
 from dryheave.serialization import canonical_json, digest
 from dryheave.storage import ObjectStore
@@ -78,7 +77,7 @@ def distribution(values: Iterable[float | int | None]) -> Distribution:
     )
 
 
-def _reported_case_id(result: Assessment) -> ObjectId | None:
+def _reported_case_id(result: Grading) -> ObjectId | None:
     return result.graded_case_id or result.case_id
 
 
@@ -91,14 +90,12 @@ GRADED_OUTCOMES: dict[str | None, Literal["pass", "fail"]] = {
 
 
 def _graded_outcome(item: CriterionResult) -> Literal["pass", "fail"] | None:
-    if item.kind == "judge":
-        return GRADED_OUTCOMES.get(item.outcome)
-    return GRADED_OUTCOMES.get(None if item.execution is None else verifier_verdict(item.execution))
+    return GRADED_OUTCOMES.get(item.outcome if item.source == "rubric" else item.verdict)
 
 
-def _criteria_summary(eligible: list[Assessment]) -> tuple[CriterionSummary, ...]:
+def _criteria_summary(counted: list[Grading]) -> tuple[CriterionSummary, ...]:
     by_case_criterion: dict[tuple[ObjectId, str], list[CriterionResult]] = defaultdict(list)
-    for result in eligible:
+    for result in counted:
         case_id = _reported_case_id(result)
         if case_id is None:
             continue
@@ -116,9 +113,9 @@ def _criteria_summary(eligible: list[Assessment]) -> tuple[CriterionSummary, ...
     )
 
 
-def _metrics_summary(eligible: list[Assessment]) -> tuple[MetricSummary, ...]:
+def _metrics_summary(counted: list[Grading]) -> tuple[MetricSummary, ...]:
     by_case_metric: dict[tuple[ObjectId, str], list[MetricValue]] = defaultdict(list)
-    for result in eligible:
+    for result in counted:
         case_id = _reported_case_id(result)
         if case_id is None:
             continue
@@ -139,28 +136,28 @@ def _metrics_summary(eligible: list[Assessment]) -> tuple[MetricSummary, ...]:
     )
 
 
-def _latest_eligible(attempts: list[AttemptReport]) -> list[Assessment]:
+def _latest_counted(attempts: list[AttemptReport]) -> list[Grading]:
     latest = {item.trial_id: item for item in attempts}
     return [
         item.result
         for item in latest.values()
-        if item.result and item.result.eligible and not item.current_exclusions
+        if item.result and item.result.counted and not item.current_exclusions
     ]
 
 
-def _latest_finished(attempts: list[AttemptReport]) -> list[Assessment]:
+def _latest_finished(attempts: list[AttemptReport]) -> list[Grading]:
     latest = {item.trial_id: item for item in attempts}
     return [
         item.result for item in latest.values() if item.result and item.result.phase == "finished"
     ]
 
 
-def attempt_eligibility(item: AttemptReport) -> Eligibility:
+def attempt_counting(item: AttemptReport) -> Counting:
     if item.result is None:
-        return "unassessed"
-    if item.result.eligible and not item.current_exclusions:
-        return "eligible"
-    return "excluded" if item.current_exclusions or item.result.exclusion_reasons else "ungraded"
+        return "unchecked"
+    if item.result.counted and not item.current_exclusions:
+        return "counted"
+    return "excluded" if item.current_exclusions or item.result.not_counted_reasons else "ungraded"
 
 
 def price_basis(records: Iterable[UsageCharge]) -> PriceBasis:
@@ -187,8 +184,8 @@ def _mean(values: Iterable[float | int | None]) -> float | None:
     return statistics.fmean(observed) if observed else None
 
 
-def _subject_role(item: AttemptReport) -> RoleMetrics | None:
-    return next((role for role in _attempt_roles(item) if role.role == "subject"), None)
+def _agent_role(item: AttemptReport) -> RoleMetrics | None:
+    return next((role for role in _attempt_roles(item) if role.role == "agent"), None)
 
 
 def _total_tokens(tokens: TokenUsage) -> int | None:
@@ -199,7 +196,7 @@ def _total_tokens(tokens: TokenUsage) -> int | None:
 
 
 def attempt_topline(item: AttemptReport, *, latest: bool) -> AttemptTopline:
-    subject = _subject_role(item)
+    agent = _agent_role(item)
     result = item.result
     workflow = result.workflow if result else None
     account = result.fact_account if result else None
@@ -207,24 +204,24 @@ def attempt_topline(item: AttemptReport, *, latest: bool) -> AttemptTopline:
     return AttemptTopline(
         latest=latest,
         turns=result.accepted_turns if result else None,
-        seconds=result.subject_seconds if result else None,
-        tokens=_total_tokens(subject.known_tokens) if subject else None,
-        cost=subject.known_cost if subject else None,
-        currency=subject.currency if subject else None,
+        seconds=result.agent_seconds if result else None,
+        tokens=_total_tokens(agent.known_tokens) if agent else None,
+        cost=agent.known_cost if agent else None,
+        currency=agent.currency if agent else None,
         outcome=result.outcome if result and finished else None,
         outcome_reason=result.outcome_reason if result else None,
-        independence=account.independence if account else None,
+        unaided_score=account.unaided_score if account else None,
         corrections=account.fix_rounds if account else None,
-        first_inspection=workflow.first_inspection if workflow else None,
+        right_first_time=workflow.right_first_time if workflow else None,
         workflow=f"{workflow.completed_steps}/{workflow.steps}" if workflow else None,
         workflow_completed=workflow.completed if workflow else None,
-        eligible=attempt_eligibility(item) == "eligible",
+        counted=attempt_counting(item) == "counted",
     )
 
 
 def group_topline(toplines: list[AttemptTopline]) -> GroupTopline:
     currencies = {item.currency for item in toplines if item.cost is not None}
-    counted = [item for item in toplines if item.eligible]
+    counted = [item for item in toplines if item.counted]
     return GroupTopline(
         attempts=len(toplines),
         turns=_mean(item.turns for item in toplines),
@@ -234,11 +231,11 @@ def group_topline(toplines: list[AttemptTopline]) -> GroupTopline:
         currency=next(iter(currencies)) if len(currencies) == 1 else None,
         passes=sum(item.outcome == "pass" for item in counted),
         graded=sum(item.outcome in {"pass", "fail"} for item in counted),
-        independence=_mean(item.independence for item in counted),
+        unaided_score=_mean(item.unaided_score for item in counted),
         corrections=_mean(item.corrections for item in counted),
-        first_inspection_passes=sum(1 for item in toplines if item.first_inspection == "passed"),
-        first_inspection_attempts=sum(
-            1 for item in toplines if item.first_inspection not in (None, "none")
+        right_first_time_passes=sum(1 for item in toplines if item.right_first_time == "passed"),
+        right_first_time_attempts=sum(
+            1 for item in toplines if item.right_first_time not in (None, "none")
         ),
         workflows_completed=sum(1 for item in toplines if item.workflow_completed),
         workflow_attempts=sum(1 for item in toplines if item.workflow is not None),
@@ -254,7 +251,7 @@ def _derived_group(group: GroupMetrics, members: list[AttemptReport]) -> GroupMe
                 for role in _attempt_roles(item)
                 for record in role.records
             ),
-            "facts": fact_group(_latest_finished(members), _latest_eligible(members)),
+            "facts": fact_group(_latest_finished(members), _latest_counted(members)),
             "topline": group_topline(
                 [item.topline for item in members if item.topline and item.topline.latest]
             ),
@@ -267,7 +264,7 @@ def with_derived(report: RunReport) -> RunReport:
     attempts = tuple(
         item.model_copy(
             update={
-                "eligibility": attempt_eligibility(item),
+                "counting": attempt_counting(item),
                 "topline": attempt_topline(item, latest=latest[item.trial_id] == item.attempt_id),
             }
         )
@@ -291,27 +288,27 @@ def _group(
     variant: str, mode: str, attempts: list[AttemptReport], scheduled: int | None
 ) -> GroupMetrics:
     results = [item.result for item in attempts if item.result is not None]
-    eligible = [
+    counted = [
         item.result
         for item in attempts
-        if item.result and item.result.eligible and not item.current_exclusions
+        if item.result and item.result.counted and not item.current_exclusions
     ]
-    latest_eligible = _latest_eligible(attempts)
+    latest_counted = _latest_counted(attempts)
     reasons = Counter(
         reason
         for item in attempts
         for reason in dict.fromkeys(
-            (*item.current_exclusions, *(item.result.exclusion_reasons if item.result else ()))
+            (*item.current_exclusions, *(item.result.not_counted_reasons if item.result else ()))
         )
     )
     spend: dict[str, float] = defaultdict(float)
     unknown = partial = 0
     costs = []
     role_costs: dict[str, list[float | None]] = defaultdict(list)
-    subject_tokens: list[TokenUsage | None] = []
+    agent_tokens: list[TokenUsage | None] = []
     for attempt in attempts:
         roles = _attempt_roles(attempt)
-        subject_tokens.append(roles[0].known_tokens if roles else None)
+        agent_tokens.append(roles[0].known_tokens if roles else None)
         totals = []
         currency = set()
         for role in roles:
@@ -341,47 +338,44 @@ def _group(
         attempts=len(attempts),
         completed=sum(item.stage == TrialStage.FINISHED for item in attempts),
         scored=sum(item.outcome != "indeterminate" for item in results),
-        eligible=len(eligible),
-        audit_excluded=sum(
+        counted=len(counted),
+        cheat_check_excluded=sum(
             any(
-                reason != "unscorable"
+                reason != "not_scored"
                 for reason in (
                     *item.current_exclusions,
-                    *(item.result.exclusion_reasons if item.result else ()),
+                    *(item.result.not_counted_reasons if item.result else ()),
                 )
             )
             for item in attempts
         ),
-        exclusion_reasons=dict(reasons),
-        eligible_passes=sum(item.outcome == "pass" for item in eligible),
-        eligible_completion_rate=sum(item.outcome == "pass" for item in eligible) / len(eligible)
-        if eligible
+        not_counted_reasons=dict(reasons),
+        counted_passes=sum(item.outcome == "pass" for item in counted),
+        counted_completion_rate=sum(item.outcome == "pass" for item in counted) / len(counted)
+        if counted
         else None,
-        subjects_reporting_completion=sum(
-            item.subject_observation == "completed" for item in results
-        ),
-        durations=distribution(item.subject_seconds for item in eligible),
-        input_tokens=distribution(item.roles[0].known_tokens.uncached_input for item in eligible),
-        output_tokens=distribution(item.roles[0].known_tokens.output for item in eligible),
-        accepted_turns=distribution(item.accepted_turns for item in eligible),
+        agents_reporting_completion=sum(item.agent_observation == "completed" for item in results),
+        durations=distribution(item.agent_seconds for item in counted),
+        input_tokens=distribution(item.roles[0].known_tokens.uncached_input for item in counted),
+        output_tokens=distribution(item.roles[0].known_tokens.output for item in counted),
+        accepted_turns=distribution(item.accepted_turns for item in counted),
         known_spend_by_currency=dict(spend),
         unknown_cost_records=unknown,
         partial_cost_attempts=partial,
         costs=distribution(costs),
         cache_read_tokens=distribution(
-            tokens.cache_read if tokens else None for tokens in subject_tokens
+            tokens.cache_read if tokens else None for tokens in agent_tokens
         ),
         cache_write_tokens=distribution(
-            tokens.cache_write if tokens else None for tokens in subject_tokens
+            tokens.cache_write if tokens else None for tokens in agent_tokens
         ),
         total_input_tokens=distribution(
-            total_input(tokens) if tokens else None for tokens in subject_tokens
+            total_input(tokens) if tokens else None for tokens in agent_tokens
         ),
-        criteria=_criteria_summary(latest_eligible),
-        metrics=_metrics_summary(latest_eligible),
-        stand_in_replies=distribution(
-            item.fact_account.stand_in_replies if item.fact_account else None
-            for item in latest_eligible
+        criteria=_criteria_summary(latest_counted),
+        metrics=_metrics_summary(latest_counted),
+        user_replies=distribution(
+            item.fact_account.user_replies if item.fact_account else None for item in latest_counted
         ),
         cost_by_role={role: distribution(values) for role, values in role_costs.items()},
     )
@@ -421,7 +415,7 @@ def report_run(
     trials = {item.trial_id: item for item in experiment.trials} if experiment else {}
     rows = []
     for state in execution.attempts.values():
-        result = load_assessment(store, state.assessment_id) if state.assessment_id else None
+        result = load_grading(store, state.grading_id) if state.grading_id else None
         raw: Literal["available", "invalid", "unavailable"] = "unavailable"
         current = ("current_inputs_invalid",) if input_error else ()
         capture_id = state.capture_id or state.quarantine_id
@@ -442,14 +436,14 @@ def report_run(
                 if result
                 else None,
                 stage=state.stage.value,
-                assessment_id=state.assessment_id,
+                grading_id=state.grading_id,
                 capture_id=state.capture_id,
                 quarantine_id=state.quarantine_id,
                 pairing_id=_pair_identity(
                     trials.get(state.trial_id) or result,
-                    experiment.stand_in_id
+                    experiment.simulated_user_id
                     if experiment
-                    else result.stand_in_id
+                    else result.simulated_user_id
                     if result
                     else None,
                     experiment.scoring_id if experiment else result.scoring_id if result else None,
@@ -462,7 +456,7 @@ def report_run(
                 roles=result.roles
                 if result and result.phase == "finished"
                 else role_metrics(
-                    load_assessment_inputs(store, execution, state),
+                    load_grading_inputs(store, execution, state),
                     state,
                     saved_judge_calls(execution, state),
                 ),
@@ -478,7 +472,7 @@ def report_run(
                 canonical_json(
                     {
                         "cases": ",".join(sorted(experiment.case_ids)),
-                        "stand_in": experiment.stand_in_id,
+                        "simulated_user": experiment.simulated_user_id,
                         "scoring": experiment.scoring_id,
                         "seed": experiment.seed,
                         "repetitions": experiment.repetitions,
@@ -503,7 +497,12 @@ def report_run(
 
 
 def identities(experiment: FrozenExperiment, workflow: bool) -> tuple[object, ...]:
-    return (sorted(experiment.case_ids), experiment.stand_in_id, experiment.scoring_id, workflow)
+    return (
+        sorted(experiment.case_ids),
+        experiment.simulated_user_id,
+        experiment.scoring_id,
+        workflow,
+    )
 
 
 def _floor(
@@ -536,7 +535,7 @@ def _floor(
     )
 
 
-def _recipe_setup(recipe: ControllerRecipe | None) -> ModelSetup:
+def _recipe_setup(recipe: RoleRecipe | None) -> ModelSetup:
     if recipe is None:
         return ModelSetup(status="none")
     return ModelSetup(
@@ -573,12 +572,12 @@ def _experiment_setup(store: ObjectStore, run_id: str, experiment_id: str) -> Ru
         return RunSetup(run_id=run_id, issues=(f"Experiment {experiment_id}: {error}",))
     issues: list[str] = []
     try:
-        stand_in = _recipe_setup(
-            load_role(store, experiment.stand_in_id, ControllerRecipe, ObjectKind.STAND_IN)
-        ).model_copy(update={"identity": experiment.stand_in_id})
+        simulated_user = _recipe_setup(
+            load_role(store, experiment.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER)
+        ).model_copy(update={"identity": experiment.simulated_user_id})
     except DryheaveError as failure:
-        stand_in = ModelSetup(status="unavailable")
-        issues.append(f"Stand-in {experiment.stand_in_id}: {failure}")
+        simulated_user = ModelSetup(status="unavailable")
+        issues.append(f"Simulated user {experiment.simulated_user_id}: {failure}")
     try:
         scoring = load_role(store, experiment.scoring_id, ScoringConfig, ObjectKind.SCORING)
     except DryheaveError as failure:
@@ -593,7 +592,7 @@ def _experiment_setup(store: ObjectStore, run_id: str, experiment_id: str) -> Ru
         run_id=run_id,
         case_ids=experiment.case_ids,
         variants=variants,
-        stand_in=stand_in,
+        simulated_user=simulated_user,
         judge=_recipe_setup(scoring.judge) if scoring else ModelSetup(status="unavailable"),
         inspector=_recipe_setup(inspection_recipe(scoring))
         if scoring
@@ -631,8 +630,8 @@ def run_setups(store: ObjectStore, reports: Sequence[RunReport]) -> tuple[RunSet
 
 
 def _pair_identity(
-    identity: TrialSpec | Assessment | None,
-    stand_in_id: str | None,
+    identity: TrialSpec | Grading | None,
+    simulated_user_id: str | None,
     scoring_id: str | None,
     mode: str | None,
 ) -> str | None:
@@ -640,7 +639,7 @@ def _pair_identity(
         return None
     values: dict[str, JsonValue] = {
         "case": identity.case_id,
-        "stand_in": stand_in_id,
+        "simulated_user": simulated_user_id,
         "scoring": scoring_id,
         "repetition": identity.repetition,
         "seed": identity.seed,
@@ -657,7 +656,7 @@ def _pairs(report: RunReport, variant: str | None) -> dict[tuple[object, ...], A
             continue
         result = item.result
         identity = item.pairing_id or (
-            _pair_identity(result, result.stand_in_id, result.scoring_id, result.mode)
+            _pair_identity(result, result.simulated_user_id, result.scoring_id, result.mode)
             if result
             else None
         )
@@ -689,7 +688,7 @@ def compare_runs(
     )
     if not earlier or not later or incompatible:
         raise InputError(
-            "Comparison requires matching frozen case/criteria/stand-in/scoring, repetitions, seeds and modes; select compatible variants explicitly."
+            "Comparison requires matching frozen case/criteria/simulated user/scoring, repetitions, seeds and modes; select compatible variants explicitly."
         )
     pairs = []
     for key, row in earlier.items():
@@ -702,8 +701,8 @@ def compare_runs(
             or second is None
             or first.criteria_id != second.criteria_id
             or _reported_case_id(first) != _reported_case_id(second)
-            or not first.eligible
-            or not second.eligible
+            or not first.counted
+            or not second.counted
             or row.current_exclusions
             or changed.current_exclusions
         ):
@@ -711,7 +710,7 @@ def compare_runs(
         if first.case_id is None or first.repetition is None:
             raise InputError("Pair identities are incomplete.")
         criteria = {item.criterion_id: item.outcome for item in first.criteria}
-        facts = {item.fact_id: item.verdict for item in first.facts}
+        facts = {item.criterion_id: item.verdict for item in first.criteria if item.verdict}
         pairs.append(
             PairChange(
                 case_id=first.case_id,
@@ -726,8 +725,9 @@ def compare_runs(
                     if item.criterion_id in criteria
                 },
                 fact_changes={
-                    item.fact_id: (facts.get(item.fact_id, "missing"), item.verdict)
-                    for item in second.facts
+                    item.criterion_id: (facts.get(item.criterion_id, "missing"), item.verdict)
+                    for item in second.criteria
+                    if item.verdict
                 },
             )
         )
@@ -745,11 +745,11 @@ def compare_runs(
         pairs=tuple(pairs),
         paired_count=len(pairs),
         excluded_before=sum(
-            not item.result or not item.result.eligible or bool(item.current_exclusions)
+            not item.result or not item.result.counted or bool(item.current_exclusions)
             for item in earlier.values()
         ),
         excluded_after=sum(
-            not item.result or not item.result.eligible or bool(item.current_exclusions)
+            not item.result or not item.result.counted or bool(item.current_exclusions)
             for item in later.values()
         ),
         before_metrics=tuple(

@@ -10,16 +10,17 @@ from threading import Event
 
 from pydantic import Field, JsonValue
 
-from dryheave.capture_models import WorkspaceCapture
-from dryheave.cases import FrozenCase, TaskFact, fact_verifier
-from dryheave.controller_models import ControllerRecipe, RoleCall
-from dryheave.controllers import CallContext
+from dryheave.cases import (
+    GradedCriterion,
+    LoadedCase,
+    criterion_verifier,
+    grader_files,
+    saved_files_limits,
+)
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import DryheaveError, InputError
 from dryheave.filesystem import ensure_directory
-from dryheave.final_capture import capture_workspace
-from dryheave.grading import VerifierContext, check_snapshot
 from dryheave.inspection_scratch import writers_confirmed_stopped
 from dryheave.judges import (
     FACT_OBSERVATION_CHARACTERS,
@@ -39,8 +40,13 @@ from dryheave.result_models import (
     VerifierVerdict,
     verifier_verdict,
 )
+from dryheave.role_calls import CallContext
+from dryheave.role_models import RoleCall, RoleRecipe
+from dryheave.saved_files import save_files
+from dryheave.saved_files_models import SavedFiles
 from dryheave.serialization import canonical_json, digest
 from dryheave.storage import ObjectStore
+from dryheave.verifiers import VerifierContext, check_snapshot
 
 SNAPSHOT_ATTEMPTS = 2
 JUDGE_ATTEMPTS = 2
@@ -57,11 +63,11 @@ class InspectionResult(StrictModel):
 class InspectionRequest:
     store: ObjectStore
     case_id: str
-    case: FrozenCase
-    facts: tuple[TaskFact, ...]
+    case: LoadedCase
+    criteria: tuple[GradedCriterion, ...]
     workspace: Path
     transcript: tuple[TranscriptEntry, ...]
-    recipe: ControllerRecipe | None
+    recipe: RoleRecipe | None
     scratch: Path
     retained: Path
     call_context: Callable[[float, Path], CallContext]
@@ -81,7 +87,7 @@ class _Unavailable(Exception):
         self.calls = calls
 
 
-def snapshot_digest(snapshot: WorkspaceCapture) -> str:
+def snapshot_digest(snapshot: SavedFiles) -> str:
     payload: dict[str, JsonValue] = {
         "directories": list(snapshot.directories),
         "files": [[entry.path, entry.mode, entry.sha256] for entry in snapshot.files],
@@ -90,12 +96,18 @@ def snapshot_digest(snapshot: WorkspaceCapture) -> str:
 
 
 def input_digest(
-    snapshot: str, transcript: tuple[TranscriptEntry, ...], facts: tuple[TaskFact, ...]
+    snapshot: str,
+    transcript: tuple[TranscriptEntry, ...],
+    criteria: tuple[GradedCriterion, ...],
+    context: str | None = None,
 ) -> str:
     payload: dict[str, JsonValue] = {
         "snapshot": snapshot,
         "transcript": [entry.model_dump(mode="json") for entry in transcript],
-        "facts": [fact.model_dump(mode="json") for fact in facts],
+        "criteria": [
+            {"phase": item.phase, **item.criterion.model_dump(mode="json")} for item in criteria
+        ],
+        "context": context,
     }
     return digest(canonical_json(payload))
 
@@ -160,7 +172,9 @@ def _inspect(request: InspectionRequest, private: Path) -> InspectionResult:
     try:
         snapshot, blobs = _snapshot(request, private)
         current = snapshot_digest(snapshot)
-        key = input_digest(current, request.transcript, request.facts)
+        key = input_digest(
+            current, request.transcript, request.criteria, request.case.frozen.case.graders.context
+        )
         previous = next(
             (
                 item
@@ -177,15 +191,19 @@ def _inspect(request: InspectionRequest, private: Path) -> InspectionResult:
                 calls=(),
                 seconds=0,
             )
-        verified = _verify(
+        verified, crashed = _verify(
             request,
             private,
-            tuple(item for item in request.facts if item.verifier is not None),
+            tuple(item for item in request.criteria if item.criterion.verifier is not None),
             (snapshot, blobs),
         )
-        judged_facts = tuple(item for item in request.facts if item.verifier is None)
+        judged_criteria = tuple(
+            item for item in request.criteria if item.criterion.verifier is None
+        )
         calls, judged = (
-            _judge(request, private, judged_facts, (snapshot, blobs)) if judged_facts else ((), {})
+            _judge(request, private, judged_criteria, (snapshot, blobs))
+            if judged_criteria
+            else ((), {})
         )
     except _Unavailable as failure:
         return InspectionResult(
@@ -201,7 +219,8 @@ def _inspect(request: InspectionRequest, private: Path) -> InspectionResult:
             snapshot_digest=current,
             input_digest=key,
             status="completed",
-            judgments=tuple(settled[item.fact_id] for item in request.facts),
+            judgments=tuple(settled[item.criterion.id] for item in request.criteria),
+            crashed=crashed,
         ),
         calls=calls,
         seconds=0,
@@ -215,17 +234,15 @@ def _available(request: InspectionRequest, calls: tuple[RoleCall, ...] = ()) -> 
         raise _Unavailable("deadline_exhausted", calls)
 
 
-def _snapshot(
-    request: InspectionRequest, private: Path
-) -> tuple[WorkspaceCapture, dict[str, bytes]]:
+def _snapshot(request: InspectionRequest, private: Path) -> tuple[SavedFiles, dict[str, bytes]]:
     for attempt in range(SNAPSHOT_ATTEMPTS):
         _available(request)
         try:
-            snapshot, blobs = capture_workspace(
+            snapshot, blobs = save_files(
                 request.store,
-                request.case.repository_id,
+                request.case.frozen.source.repository,
                 request.workspace,
-                request.case.capture_policy,
+                saved_files_limits(request.case),
                 private / f"capture-{attempt}",
             )
         except (DryheaveError, OSError, UnicodeError):
@@ -244,6 +261,10 @@ def _irregular(directory: str, names: list[str]) -> set[str]:
 def _retain(source: Path, target: Path) -> None:
     ensure_directory(target.parent)
     shutil.copytree(source, target, symlinks=True, ignore=_irregular)
+
+
+def verifier_crashed(execution: CheckExecution) -> bool:
+    return verifier_verdict(execution) == "unmet" and execution.outcome != "fail"
 
 
 def _outcome_category(verdict: VerifierVerdict | None, execution: CheckExecution) -> str:
@@ -273,29 +294,29 @@ def _observation(text: str) -> str:
     return text[: FACT_OBSERVATION_CHARACTERS - 1] + "…"
 
 
-def verifier_judgment(fact: TaskFact, execution: CheckExecution) -> FactJudgment:
+def verifier_judgment(item: GradedCriterion, execution: CheckExecution) -> FactJudgment:
     verdict = verifier_verdict(execution)
+    category = _outcome_category(verdict, execution)
+    wanted = item.criterion.user_knows
     return FactJudgment(
-        fact_id=fact.fact_id,
+        criterion_id=item.criterion.id,
         verdict=verdict or "unclear",
-        observation=_observation(f"{fact.text} ({_outcome_category(verdict, execution)})"),
-        evidence=f"verifier {fact_verifier(fact).entrypoint}: {_execution_details(execution)}",
+        observation=_observation(f"{wanted} ({category})" if wanted else f"verifier {category}"),
+        evidence=f"verifier {criterion_verifier(item).script}: {_execution_details(execution)}",
     )
 
 
 def _verify(
     request: InspectionRequest,
     private: Path,
-    facts: tuple[TaskFact, ...],
-    snapshot: tuple[WorkspaceCapture, dict[str, bytes]],
-) -> dict[str, FactJudgment]:
-    if not facts:
-        return {}
+    criteria: tuple[GradedCriterion, ...],
+    snapshot: tuple[SavedFiles, dict[str, bytes]],
+) -> tuple[dict[str, FactJudgment], tuple[str, ...]]:
+    if not criteria:
+        return {}, ()
     capture, blobs = snapshot
     try:
-        hidden = request.store.read_blobs(
-            request.case_id, tuple(request.case.hidden_files.values())
-        )
+        hidden = request.store.read_blobs(request.case_id, grader_files(request.case.frozen))
     except (DryheaveError, OSError) as error:
         raise _Unavailable(type(error).__name__) from error
     context = VerifierContext(
@@ -308,32 +329,39 @@ def _verify(
         request.cancelled,
     )
     judgments = {}
-    for fact in facts:
+    crashed: list[str] = []
+    for item in criteria:
         _available(request)
+        identifier = item.criterion.id
         try:
-            execution, evidence = check_snapshot(context, fact, capture, request.deadline)
-            _retain(evidence, request.retained / private.name / "facts" / fact.fact_id)
+            execution, evidence = check_snapshot(context, item, capture, request.deadline)
+            _retain(evidence, request.retained / private.name / "criteria" / identifier)
         except (DryheaveError, OSError) as error:
             raise _Unavailable(type(error).__name__) from error
         if execution.error is not None and execution.error in VERIFIER_HARNESS_ERRORS:
             raise _Unavailable(execution.error)
-        judgments[fact.fact_id] = verifier_judgment(fact, execution)
-    return judgments
+        judgments[identifier] = verifier_judgment(item, execution)
+        if verifier_crashed(execution):
+            crashed.append(identifier)
+    return judgments, tuple(crashed)
 
 
 def _judge_call(
     request: InspectionRequest,
     private: Path,
-    facts: tuple[TaskFact, ...],
-    snapshot: tuple[WorkspaceCapture, dict[str, bytes]],
+    criteria: tuple[GradedCriterion, ...],
+    snapshot: tuple[SavedFiles, dict[str, bytes]],
     attempt: str,
 ) -> tuple[RoleCall, dict[str, FactJudgment]]:
     if request.recipe is None:
         raise _Unavailable("no_inspector")
-    recipe = fact_judge_recipe(request.recipe, len(facts))
+    recipe = fact_judge_recipe(request.recipe, len(criteria))
     judge_input = fit_transcript(
         fact_projection(
-            request.case, facts, judge_files(snapshot[0].files, snapshot[1]), request.transcript
+            request.case.frozen.case,
+            criteria,
+            judge_files(snapshot[0].files, snapshot[1]),
+            request.transcript,
         ),
         recipe.budget.max_input_bytes,
     )
@@ -349,33 +377,33 @@ def _judge_call(
     _retain(artifacts.root, request.retained / private.name / "judge" / context.call_id)
     if call.cleanup is not None and not call.cleanup.known_writers_stopped:
         raise _Unavailable("judge_cleanup_failed", (call,))
-    verdicts = {item.fact_id: item for item in judgments} if call.status == "completed" else {}
+    verdicts = {item.criterion_id: item for item in judgments} if call.status == "completed" else {}
     return call, verdicts
 
 
 def _judge(
     request: InspectionRequest,
     private: Path,
-    facts: tuple[TaskFact, ...],
-    snapshot: tuple[WorkspaceCapture, dict[str, bytes]],
+    criteria: tuple[GradedCriterion, ...],
+    snapshot: tuple[SavedFiles, dict[str, bytes]],
 ) -> tuple[tuple[RoleCall, ...], dict[str, FactJudgment]]:
     calls: list[RoleCall] = []
     judged: dict[str, FactJudgment] | None = None
     for attempt in range(JUDGE_ATTEMPTS):
         _available(request, tuple(calls))
         try:
-            call, verdicts = _judge_call(request, private, facts, snapshot, str(attempt))
+            call, verdicts = _judge_call(request, private, criteria, snapshot, str(attempt))
         except _Unavailable as failure:
             raise _Unavailable(failure.error, (*calls, *failure.calls)) from failure
         except (DryheaveError, OSError) as error:
             raise _Unavailable(type(error).__name__, tuple(calls)) from error
         calls.append(call)
-        if all(item.fact_id in verdicts for item in facts):
+        if all(item.criterion.id in verdicts for item in criteria):
             judged = verdicts
             break
     if judged is None:
         raise _Unavailable("judge_unavailable", tuple(calls))
-    unclear = tuple(item for item in facts if judged[item.fact_id].verdict == "unclear")
+    unclear = tuple(item for item in criteria if judged[item.criterion.id].verdict == "unclear")
     if not unclear or request.cancelled.is_set() or time.monotonic() >= request.deadline:
         return tuple(calls), judged
     try:
@@ -385,5 +413,5 @@ def _judge(
     except (DryheaveError, OSError) as error:
         raise _Unavailable(type(error).__name__, tuple(calls)) from error
     return (*calls, call), judged | {
-        fact_id: judgment for fact_id, judgment in rejudged.items() if fact_id in judged
+        identifier: judgment for identifier, judgment in rejudged.items() if identifier in judged
     }

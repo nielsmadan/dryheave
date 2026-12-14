@@ -1,0 +1,16 @@
+{
+  "schema_version": 3,
+  "repository": "0a06ac1700000000000000000000000000000000000000000000000000a12223",
+  "session": "11581b240000000000000000000000000000000000000000000000000004090f",
+  "from_event": "e000005-0",
+  "to_event": "e000375",
+  "path_hash": "5e6f0c0d00000000000000000000000000000000000000000000000000000001",
+  "quotes": {
+    "opening_prompt":   [{ "event": "e000005-0", "text": "Can you add some settings for the monitor list item:\n\nshow folder path\nshow branch\nreplace home path with ~" }],
+    "rows-keep-layout": [{ "event": "e000252-0", "text": "The monitor row display is actually breaking the layout when you remove the elements" }],
+    "top-aligned":      [{ "event": "e000284-0", "text": "So I think we set a minimum height for the list item, and make sure the text stack is top aligned?" }],
+    "branch-moves-up":  [{ "event": "e000319-0", "text": "We should move the branch up if the folder is not showing." }],
+    "hide-rename-icon": [{ "event": "e000336-0", "text": "Can you also add an option to hide the rename icon while we're at it?" }]
+  },
+  "written_by_hand": ["builds", "home-path", "home-path-boundary", "right-view", "three-settings"]
+}

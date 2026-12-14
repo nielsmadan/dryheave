@@ -2,16 +2,24 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from dryheave.cases import CaseContent, PromptStep, TaskFact, verifier_facts
+from dryheave.case_file import CaseFile
+from dryheave.cases import (
+    FollowUpStep,
+    GradedCriterion,
+    follow_ups,
+    phase_criteria,
+    phase_names,
+    verifier_criteria,
+)
 from dryheave.errors import MissingSkillError
-from dryheave.judges import FactInspection, FactVerdict, RaiseEvent
+from dryheave.judges import FactInspection, FactVerdict, NudgeEvent
 from dryheave.models import JournalEvent
 from dryheave.serialization import canonical_json, parse_model
 
-type WorkflowAction = Literal["deliver_prompt", "raise", "complete"]
+type WorkflowAction = Literal["deliver_prompt", "nudge", "complete"]
 INSPECTION_INTENT_EVENT = "inspection-intent"
 FACT_INSPECTION_EVENT = "fact-inspection"
-RAISE_EVENT = "raise"
+NUDGE_EVENT = "nudge"
 
 
 @dataclass(frozen=True)
@@ -21,65 +29,67 @@ class InspectionRecord:
     result: FactInspection | None
 
 
-def workflow_steps(case: CaseContent, *, enabled: bool) -> tuple[PromptStep, ...]:
-    return case.workflow if enabled else ()
+def workflow_steps(case: CaseFile, *, enabled: bool) -> tuple[FollowUpStep, ...]:
+    return follow_ups(case) if enabled else ()
 
 
-def blocking_phase(case: CaseContent, verdicts: Mapping[str, FactVerdict]) -> str | None:
+def blocking_phase(case: CaseFile, verdicts: Mapping[str, FactVerdict]) -> str | None:
     unmet = {
-        fact.phase
-        for fact in case.allowed_facts
-        if fact.kind == "requirement" and verdicts.get(fact.fact_id) == "unmet"
+        item.phase
+        for item in phase_criteria(case)
+        if item.criterion.must and verdicts.get(item.criterion.id) == "unmet"
     }
-    return next((phase for phase in case.phases if phase in unmet), None)
+    return next((phase for phase in phase_names(case) if phase in unmet), None)
 
 
-def raised_facts(
-    case: CaseContent, phase: str, verdicts: Mapping[str, FactVerdict]
-) -> tuple[TaskFact, ...]:
+def nudged_criteria(
+    case: CaseFile, phase: str, verdicts: Mapping[str, FactVerdict]
+) -> tuple[GradedCriterion, ...]:
     return tuple(
-        fact
-        for fact in case.allowed_facts
-        if fact.phase == phase
-        and fact.kind in {"requirement", "optional"}
-        and verdicts.get(fact.fact_id) == "unmet"
+        item
+        for item in phase_criteria(case)
+        if item.phase == phase
+        and item.criterion.user_knows is not None
+        and verdicts.get(item.criterion.id) == "unmet"
     )
 
 
 def next_workflow_action(
-    case: CaseContent, position: int, verdicts: Mapping[str, FactVerdict]
+    case: CaseFile, position: int, verdicts: Mapping[str, FactVerdict]
 ) -> WorkflowAction:
     if position < 0:
         raise ValueError(f"workflow position must not be negative: {position}")
+    steps = follow_ups(case)
+    phases = phase_names(case)
     blocker = blocking_phase(case, verdicts)
-    pending = case.workflow[position] if position < len(case.workflow) else None
+    pending = steps[position] if position < len(steps) else None
     if pending is not None and (
-        blocker is None or case.phases.index(pending.after_phase) < case.phases.index(blocker)
+        blocker is None or phases.index(pending.phase) < phases.index(blocker)
     ):
         return "deliver_prompt"
-    return "complete" if blocker is None else "raise"
+    return "complete" if blocker is None else "nudge"
 
 
 def inspection_verdict(
-    case: CaseContent, position: int, inspection: FactInspection
+    case: CaseFile, position: int, inspection: FactInspection
 ) -> Literal["passed", "failed", "unavailable"]:
     if inspection.status == "unavailable":
         return "unavailable"
-    verdicts = {item.fact_id: item.verdict for item in inspection.judgments}
-    if next_workflow_action(case, position, verdicts) == "raise":
+    verdicts = {item.criterion_id: item.verdict for item in inspection.judgments}
+    if next_workflow_action(case, position, verdicts) == "nudge":
         return "failed"
     unchecked = any(
-        fact.kind == "requirement" and verdicts.get(fact.fact_id) == "unclear"
-        for fact in verifier_facts(case)
+        item.criterion.must and verdicts.get(item.criterion.id) == "unclear"
+        for item in verifier_criteria(case)
     )
     return "unavailable" if unchecked else "passed"
 
 
-def dialog_source(steps: tuple[PromptStep, ...], end: int) -> PromptStep | None:
+def dialog_source(steps: tuple[FollowUpStep, ...], end: int) -> FollowUpStep | None:
     return steps[min(end, len(steps)) - 1] if end > 0 and steps else None
 
 
-def slash_steps(steps: Iterable[PromptStep]) -> tuple[PromptStep, ...]:
+def slash_steps(steps: Iterable[FollowUpStep]) -> tuple[FollowUpStep, ...]:
     return tuple(step for step in steps if step.slash)
 
 
@@ -102,12 +112,16 @@ def inspection_records(
     return tuple(intents.values())
 
 
-def raise_events(events: Iterable[JournalEvent], attempt_id: str) -> tuple[RaiseEvent, ...]:
-    return tuple(
-        parse_model(canonical_json(event.data), RaiseEvent)
-        for event in events
-        if event.attempt_id == attempt_id and event.event == RAISE_EVENT
-    )
+def nudge_events(events: Iterable[JournalEvent], attempt_id: str) -> tuple[NudgeEvent, ...]:
+    latest = {
+        nudge.call_id: nudge
+        for nudge in (
+            parse_model(canonical_json(event.data), NudgeEvent)
+            for event in events
+            if event.attempt_id == attempt_id and event.event == NUDGE_EVENT
+        )
+    }
+    return tuple(latest.values())
 
 
 def missing_skills(skill_names: Iterable[str], available: Collection[str]) -> tuple[str, ...]:

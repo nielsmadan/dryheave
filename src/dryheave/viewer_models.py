@@ -2,9 +2,9 @@ from typing import Literal
 
 from pydantic import AwareDatetime
 
-from dryheave.calibration_models import CalibrationStatus
-from dryheave.cases import CaseBudgets, FactKind
+from dryheave.case_file import Limits
 from dryheave.models import (
+    AliasName,
     CommandSpec,
     Name,
     NonnegativeInt,
@@ -14,6 +14,7 @@ from dryheave.models import (
     RunId,
     StrictModel,
 )
+from dryheave.result_models import RedGreenStatus
 from dryheave.transcript_models import ReviewLanes
 
 DetailStatus = Literal["ok", "unavailable", "invalid", "omitted", "refused"]
@@ -31,7 +32,7 @@ class SessionView(StrictModel):
 
 
 class LabelIndex(StrictModel):
-    labels: dict[ObjectId, tuple[Name, ...]]
+    labels: dict[ObjectId, tuple[AliasName, ...]]
 
 
 class RunRow(StrictModel):
@@ -61,7 +62,7 @@ class AttemptProgress(StrictModel):
     stage: str
     capture_id: ObjectId | None
     quarantine_id: ObjectId | None
-    assessment_id: ObjectId | None
+    grading_id: ObjectId | None
 
 
 class RunProgress(StrictModel):
@@ -73,7 +74,7 @@ class RunProgress(StrictModel):
     attempts: tuple[AttemptProgress, ...]
 
 
-class CaptureOmissionView(StrictModel):
+class SavedFileOmissionView(StrictModel):
     path: str
     reason: str
     intentional: bool
@@ -108,7 +109,7 @@ class PatchView(StrictModel):
     reason_code: str | None = None
     name: RelativePath | None = None
     workspace_complete: bool | None = None
-    omissions: tuple[CaptureOmissionView, ...] = ()
+    omissions: tuple[SavedFileOmissionView, ...] = ()
     limit_bytes: NonnegativeInt | None = None
     bytes: NonnegativeInt | None = None
     sha256: ObjectId | None = None
@@ -118,7 +119,7 @@ class PatchView(StrictModel):
 
 class EvidenceListing(StrictModel):
     attempt_id: Name
-    assessment_id: ObjectId | None
+    grading_id: ObjectId | None
     evidence_id: ObjectId | None
     status: DetailStatus
     reason: str | None = None
@@ -130,7 +131,7 @@ class EvidenceListing(StrictModel):
 
 class EvidenceFileView(StrictModel):
     attempt_id: Name
-    assessment_id: ObjectId | None
+    grading_id: ObjectId | None
     evidence_id: ObjectId | None
     name: RelativePath
     status: DetailStatus
@@ -143,39 +144,29 @@ class EvidenceFileView(StrictModel):
     content: str | None = None
 
 
-class CalibrationEntry(StrictModel):
-    calibration_id: ObjectId
+class RedGreenEntry(StrictModel):
+    red_green_id: ObjectId
     case_id: ObjectId
     verification: Verification
     reason: str | None = None
     reason_code: str | None = None
-    status: CalibrationStatus | None = None
+    status: RedGreenStatus | None = None
     created_at: AwareDatetime | None = None
     evidence_complete: bool | None = None
     omissions: tuple[str, ...] = ()
 
 
-class CalibrationScan(StrictModel):
-    complete: bool
-    scanned: NonnegativeInt
-    unreadable: NonnegativeInt
-    attempted: NonnegativeInt
-    verified: NonnegativeInt
-    next_cursor: ObjectId | None = None
-
-
-class CalibrationView(StrictModel):
+class RedGreenView(StrictModel):
     run_id: RunId
     experiment_id: ObjectId
     input_error: str | None
-    calibrations: dict[ObjectId, tuple[CalibrationEntry, ...]]
-    scan: CalibrationScan
+    red_green: dict[ObjectId, tuple[RedGreenEntry, ...]]
+    unreadable_cases: tuple[ObjectId, ...] = ()
 
 
-class CaseCalibrationView(StrictModel):
+class CaseRedGreenView(StrictModel):
     case_id: ObjectId
-    calibrations: tuple[CalibrationEntry, ...]
-    scan: CalibrationScan
+    red_green: tuple[RedGreenEntry, ...]
 
 
 class CriterionReasoning(StrictModel):
@@ -185,27 +176,28 @@ class CriterionReasoning(StrictModel):
 
 class JudgeReasoningView(StrictModel):
     attempt_id: Name
-    assessment_id: ObjectId | None
+    grading_id: ObjectId | None
     status: DetailStatus
     reason: str | None = None
     reason_code: str | None = None
     criteria: tuple[CriterionReasoning, ...] = ()
 
 
-class CaseFactView(StrictModel):
-    fact_id: Name
-    kind: FactKind
+class CaseCriterionView(StrictModel):
+    criterion_id: Name
     phase: Name | None
-    disclosure: Literal["on_request", "proactive"]
-    text: str
-    check: str | None = None
+    must: bool
+    user_knows: str | None = None
+    user_volunteers: bool = False
+    pass_if: str | None = None
     verifier: CommandSpec | None = None
 
 
-class CasePromptStepView(StrictModel):
-    step_id: Name
-    after_phase: Name
+class CaseFollowUpView(StrictModel):
+    follow_up_id: Name
+    phase: Name
     prompt: str
+    if_asked: str | None = None
     slash: bool = False
 
 
@@ -224,19 +216,20 @@ class CaseMetricsView(StrictModel):
 class CaseView(StrictModel):
     case_id: ObjectId
     title: str
-    initial_prompt: str
+    opening_prompt: str
     phases: tuple[Name, ...]
-    facts: tuple[CaseFactView, ...]
-    workflow: tuple[CasePromptStepView, ...]
+    criteria: tuple[CaseCriterionView, ...]
+    background: tuple[str, ...] = ()
+    follow_ups: tuple[CaseFollowUpView, ...]
     rubrics: tuple[CaseRubricView, ...]
-    disabled_rubrics: tuple[Name, ...]
+    skip_defaults: tuple[Name, ...]
     metrics: tuple[CaseMetricsView, ...]
-    budgets: CaseBudgets
-    tool_requirements: tuple[str, ...]
+    limits: Limits
+    required_tools: tuple[str, ...]
     repository_id: ObjectId
-    persona_id: ObjectId
-    baseline_commit: str | None
-    reference_patch: bool
+    voice_id: ObjectId
+    starting_commit: str | None
+    solution_patch: bool
 
 
 class ReviewView(StrictModel):

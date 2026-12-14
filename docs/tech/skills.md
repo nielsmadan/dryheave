@@ -53,7 +53,7 @@ transactional filesystem rollback. Concurrent external edits are outside this
 cooperative ownership model.
 
 These operator skills help select evidence and explain actual public JSON fields.
-They are not runtime controllers or trusted graders. New CLI profile captures
+They are not runtime roles or trusted graders. New CLI profile captures
 explicitly set all six disabled names when the spec omits a list; explicit lists
 are preserved. `NativeRecipe` retains its historical three-name default so old
 frozen recipes load unchanged. Skill installation changes neither those defaults

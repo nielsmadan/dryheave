@@ -515,8 +515,8 @@ def parse(path: Path, limits: ImportLimits | None = None) -> Session:
     events, usage = storage.events(rows, warnings)
     warnings.append(
         Diagnostic(
-            code="baseline_unknown",
-            message="OpenCode records only its own snapshot hashes, not a repository commit, so no historical baseline SHA is established.",
+            code="starting_commit_unknown",
+            message="OpenCode records only its own snapshot hashes, not a repository commit, so no historical starting-commit SHA is established.",
         )
     )
     metadata: dict[str, JsonValue] = {

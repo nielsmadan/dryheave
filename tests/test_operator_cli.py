@@ -105,17 +105,14 @@ def test_packaged_offline_example_runs_only_public_cli_and_preserves_source(tmp_
     assert summary["dryheave"] == str(executable)
     report = json.loads((output / "report.json").read_text())
     assert [
-        (group["variant"], group["eligible_passes"], group["attempts"])
-        for group in report["groups"]
+        (group["variant"], group["counted_passes"], group["attempts"]) for group in report["groups"]
     ] == [("base", 2, 2), ("changed", 2, 2)]
     assert {attempt["mode"] for attempt in report["attempts"]} == {"offline-fixture"}
     assert len({attempt["capture_id"] for attempt in report["attempts"]}) == 4
     for attempt in report["attempts"]:
         criterion = attempt["result"]["criteria"][0]
         assert criterion["execution"]["execution_observed"] is True
-        assert criterion["calibration"]["status"] == "demonstrated"
-        assert criterion["calibration"]["baseline"]["outcome"] == "fail"
-        assert criterion["calibration"]["reference"]["outcome"] == "pass"
+        assert criterion["red_green"] == "passed"
     portable = json.loads((output / "portable-report.json").read_text())
     assert portable["portable"] is True
     assert {attempt["raw_evidence"] for attempt in portable["attempts"]} == {"unavailable"}

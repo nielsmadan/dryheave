@@ -6,13 +6,13 @@ import time
 import pytest
 
 from dryheave.cli import main
-from dryheave.controller_models import ControllerRecipe
-from dryheave.controllers import CallContext, invoke_controller
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.experiments import load_experiment
 from dryheave.models import ObjectKind
-from test_claude_controller import fake_executable
-from test_controllers import request_for
+from dryheave.role_calls import CallContext, invoke_role
+from dryheave.role_models import RoleRecipe
+from test_claude_role import fake_executable
+from test_role_calls import request_for
 
 
 def test_claude_setup_freezes_explicit_configuration_without_launch(store, benchmark, capsys):
@@ -28,12 +28,12 @@ def test_claude_setup_freezes_explicit_configuration_without_launch(store, bench
                 "--case",
                 "task",
                 "--profile",
-                "base=subject",
-                "--stand-in",
+                "base=agent",
+                "--simulated-user",
                 "claude",
-                "--stand-in-model",
+                "--simulated-user-model",
                 "claude-sonnet-4-6",
-                "--stand-in-effort",
+                "--simulated-user-effort",
                 "low",
                 "--design-approval",
             ]
@@ -42,7 +42,7 @@ def test_claude_setup_freezes_explicit_configuration_without_launch(store, bench
     )
     response = json.loads(capsys.readouterr().out)["data"]
     frozen = load_experiment(store, "comparison")
-    recipe = store.load(frozen.stand_in_id, ControllerRecipe, kind=ObjectKind.STAND_IN)
+    recipe = store.load(frozen.simulated_user_id, RoleRecipe, kind=ObjectKind.SIMULATED_USER)
     assert (recipe.kind, recipe.version, recipe.model, recipe.effort) == (
         "claude",
         None,
@@ -59,32 +59,48 @@ def test_claude_setup_freezes_explicit_configuration_without_launch(store, bench
         90,
     )
     assert response["id"] == store.resolve("comparison")
-    assert "run comparison --workflow --assess" in response["next"]
+    assert "run comparison --workflow --grade" in response["next"]
 
 
 @pytest.mark.parametrize(
-    "stand_in,flags",
+    "simulated_user,flags",
     [
-        ("none", ["--stand-in-model", "claude-sonnet-4-6"]),
-        ("none", ["--stand-in-max-calls", "0"]),
+        ("none", ["--simulated-user-model", "claude-sonnet-4-6"]),
+        ("none", ["--simulated-user-max-calls", "0"]),
         ("claude", []),
-        ("claude", ["--stand-in-model", "claude-haiku-4-5-20251001", "--stand-in-effort", "low"]),
-        ("claude", ["--stand-in-model", "claude-sonnet-4-6", "--stand-in-sandbox", "read-only"]),
         (
             "claude",
             [
-                "--stand-in-model",
+                "--simulated-user-model",
+                "claude-haiku-4-5-20251001",
+                "--simulated-user-effort",
+                "low",
+            ],
+        ),
+        (
+            "claude",
+            [
+                "--simulated-user-model",
                 "claude-sonnet-4-6",
-                "--stand-in-environment",
+                "--simulated-user-sandbox",
+                "read-only",
+            ],
+        ),
+        (
+            "claude",
+            [
+                "--simulated-user-model",
+                "claude-sonnet-4-6",
+                "--simulated-user-environment",
                 "ANTHROPIC_API_KEY",
             ],
         ),
-        ("codex", ["--stand-in-call-seconds", "0"]),
-        ("codex", ["--stand-in-auth-file-env", "OPAQUE"]),
+        ("codex", ["--simulated-user-call-seconds", "0"]),
+        ("codex", ["--simulated-user-auth-file-env", "OPAQUE"]),
     ],
 )
 def test_setup_rejects_inappropriate_or_unbounded_options(
-    store, benchmark, capsys, stand_in, flags
+    store, benchmark, capsys, simulated_user, flags
 ):
     assert (
         main(
@@ -98,9 +114,9 @@ def test_setup_rejects_inappropriate_or_unbounded_options(
                 "--case",
                 "task",
                 "--profile",
-                "base=subject",
-                "--stand-in",
-                stand_in,
+                "base=agent",
+                "--simulated-user",
+                simulated_user,
                 *flags,
             ]
         )
@@ -109,8 +125,8 @@ def test_setup_rejects_inappropriate_or_unbounded_options(
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "invalid_input"
 
 
-@pytest.mark.parametrize("stand_in", ["none", "codex"])
-def test_legacy_agent_setup_and_explicit_no_reply_policy(store, benchmark, capsys, stand_in):
+@pytest.mark.parametrize("simulated_user", ["none", "codex"])
+def test_legacy_agent_setup_and_explicit_no_reply_policy(store, benchmark, capsys, simulated_user):
     assert (
         main(
             [
@@ -123,16 +139,16 @@ def test_legacy_agent_setup_and_explicit_no_reply_policy(store, benchmark, capsy
                 "--case",
                 "task",
                 "--profile",
-                "base=subject",
-                "--stand-in",
-                stand_in,
+                "base=agent",
+                "--simulated-user",
+                simulated_user,
             ]
         )
         == 0
     )
-    recipe = json.loads(capsys.readouterr().out)["data"]["stand_in"]
-    assert recipe["kind"] == ("scripted" if stand_in == "none" else "codex")
-    if stand_in == "none":
+    recipe = json.loads(capsys.readouterr().out)["data"]["simulated_user"]
+    assert recipe["kind"] == ("scripted" if simulated_user == "none" else "codex")
+    if simulated_user == "none":
         assert recipe["budget"]["max_calls"] == 0
     else:
         assert recipe["runtime"]["discovery"] == "codex-clean-0.154.0"
@@ -151,7 +167,7 @@ def test_legacy_agent_setup_and_explicit_no_reply_policy(store, benchmark, capsy
         ("codex", "codex"),
     ],
 )
-def test_setup_resolves_explicit_stand_in_paths_before_owned_runtime_launch(
+def test_setup_resolves_explicit_simulated_user_paths_before_owned_runtime_launch(
     store, benchmark, tmp_path, capsys, monkeypatch, agent_selection
 ):
     agent, selection = agent_selection
@@ -167,7 +183,7 @@ def test_setup_resolves_explicit_stand_in_paths_before_owned_runtime_launch(
             "if sys.argv[-1]=='--version':\n    print('codex-cli 0.154.0')\n    raise SystemExit(0)\n"
             "assert pathlib.Path.cwd().name == 'work'\n"
             "json.load(sys.stdin)\n"
-            "pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps({'action':'stop','text':'','fact_ids':[],'reason':'Synthetic fixture'}))\n"
+            "pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps({'action':'stop','text':'','criterion_ids':[],'reason':'Synthetic fixture'}))\n"
         )
         executable.chmod(0o700)
     monkeypatch.chdir(tmp_path)
@@ -184,12 +200,12 @@ def test_setup_resolves_explicit_stand_in_paths_before_owned_runtime_launch(
                 "--case",
                 "task",
                 "--profile",
-                "base=subject",
-                "--stand-in",
+                "base=agent",
+                "--simulated-user",
                 agent,
-                "--stand-in-model",
+                "--simulated-user-model",
                 "claude-haiku-4-5-20251001" if agent == "claude" else "synthetic-model",
-                "--stand-in-executable",
+                "--simulated-user-executable",
                 selected,
             ]
         )
@@ -197,7 +213,7 @@ def test_setup_resolves_explicit_stand_in_paths_before_owned_runtime_launch(
     )
     capsys.readouterr()
     frozen = load_experiment(store, "relative")
-    recipe = store.load(frozen.stand_in_id, ControllerRecipe, kind=ObjectKind.STAND_IN)
+    recipe = store.load(frozen.simulated_user_id, RoleRecipe, kind=ObjectKind.SIMULATED_USER)
     assert recipe.command.argv == (str(executable) if "/" in selected else agent,)
     context = CallContext(
         call_id="relative-call",
@@ -209,7 +225,7 @@ def test_setup_resolves_explicit_stand_in_paths_before_owned_runtime_launch(
         runtime_root=tmp_path / "separate-runtime/call",
     )
     writer = ArtifactWriter(tmp_path / "evidence", 1000000)
-    call = invoke_controller(recipe, request_for(store), writer, context)
+    call = invoke_role(recipe, request_for(store), writer, context)
     assert call.status == "completed"
     assert call.cleanup.known_writers_stopped
     version = json.loads(next(writer.root.glob("*-version.json")).read_bytes())

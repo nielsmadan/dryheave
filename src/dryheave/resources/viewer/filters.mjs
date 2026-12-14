@@ -42,10 +42,10 @@ export function attemptFields(attempt) {
     result?.outcome_reason,
     result?.case_id,
     result?.stop_reason,
-    result?.subject_observation,
-    result?.eligible ? "eligible" : "not-eligible",
+    result?.agent_observation,
+    result?.counted ? "counted" : "not-counted",
     ...(attempt.current_exclusions ?? []),
-    ...(result?.exclusion_reasons ?? []),
+    ...(result?.not_counted_reasons ?? []),
   ];
 }
 
@@ -62,7 +62,7 @@ export function attemptFacets(attempts) {
 }
 
 export function filterAttempts(attempts, criteria = {}) {
-  const { query = "", variant = "", stage = "", eligibility = "" } = criteria;
+  const { query = "", variant = "", stage = "", counting = "" } = criteria;
   return (attempts ?? []).filter((attempt) => {
     if (variant && (attempt.variant ?? NO_VARIANT) !== variant) {
       return false;
@@ -70,16 +70,16 @@ export function filterAttempts(attempts, criteria = {}) {
     if (stage && attempt.stage !== stage) {
       return false;
     }
-    if (eligibility && attempt.eligibility !== eligibility) {
+    if (counting && attempt.counting !== counting) {
       return false;
     }
     return matchesQuery(attemptFields(attempt), query);
   });
 }
 
-export function calibrationFields(entry) {
+export function redGreenFields(entry) {
   return [
-    entry.calibration_id,
+    entry.red_green_id,
     entry.case_id,
     entry.verification,
     entry.status,
@@ -88,8 +88,8 @@ export function calibrationFields(entry) {
   ];
 }
 
-export function filterCalibrations(entries, query) {
-  return (entries ?? []).filter((entry) => matchesQuery(calibrationFields(entry), query));
+export function filterRedGreen(entries, query) {
+  return (entries ?? []).filter((entry) => matchesQuery(redGreenFields(entry), query));
 }
 
 export function resolveSelection(ids, current) {
@@ -126,39 +126,5 @@ export function pageBounds(listing) {
     hasNext: offset + shown < total,
     previousOffset: Math.max(0, offset - limit),
     nextOffset: offset + limit,
-  };
-}
-
-function mergeCalibrationEntries(previous, next) {
-  if (Array.isArray(next)) {
-    return [...(Array.isArray(previous) ? previous : []), ...next];
-  }
-  const merged = new Map();
-  for (const source of [previous, next]) {
-    for (const [caseId, entries] of Object.entries(source ?? {})) {
-      merged.set(caseId, [
-        ...(merged.get(caseId) ?? []),
-        ...(Array.isArray(entries) ? entries : []),
-      ]);
-    }
-  }
-  return Object.fromEntries(merged);
-}
-
-export function mergeCalibrations(previous, next) {
-  if (!previous) {
-    return next;
-  }
-  const total = (name) => (previous.scan?.[name] ?? 0) + (next.scan?.[name] ?? 0);
-  return {
-    ...next,
-    calibrations: mergeCalibrationEntries(previous.calibrations, next.calibrations),
-    scan: {
-      ...next.scan,
-      scanned: total("scanned"),
-      unreadable: total("unreadable"),
-      attempted: total("attempted"),
-      verified: total("verified"),
-    },
   };
 }

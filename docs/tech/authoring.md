@@ -12,11 +12,11 @@ candidate decisions, coverage gaps and immutable case references. It is authorin
 metadata, not a runner database; runs and object storage retain their own contracts.
 
 `mining.py` verifies candidate evidence and case provenance inside the selected
-user-start/inclusive-end range. Explicit baseline and historical dirty-state
+user-start/inclusive-end range. Explicit starting commit and historical dirty-state
 rationales accompany each decision. New selected-log voices require nonempty exact
-user-role excerpts, safe policies and a curator safety review. Legacy Personas
-remain compatible. Source session membership is curator provenance, not a new
-runtime dependency for portable cases/personas.
+user-role excerpts, safe policies and a curator safety review. Source session
+membership is curator provenance, not a new runtime dependency for portable cases
+or voices.
 
 Voice names default to `default`, which `resolve_voice_name` hands out only while
 it is free; afterwards an explicit name is required. `voice_evidence` classifies
@@ -42,20 +42,27 @@ written before it still parse; when present, its counts must total the aggregate
 ones and name each session once. A `UserMessageProfile` cannot report characters
 without a genuine message, and its median cannot exceed its total.
 
+A voice is one frozen `voices.Voice` object (see [storage](storage.md#voices));
+`voice draft` writes one with empty policies and the selection's `set_id`, and
+`create_voice` freezes the curated file, points `voice/NAME` at it and records
+name → `voice_id` in the catalog; it refuses a name whose `voice/NAME` alias already names a different voice. `voice create PATH --no-workspace` freezes a
+hand-written voice without a set and sets only the alias; the offline demo uses it.
+
 `create_voice` recomputes the evidence from the selection instead of trusting the
-draft and stores it on the immutable voice record, so counts are measurements the
+draft and stores it on the catalog voice record, so counts are measurements the
 catalog can contradict rather than model prose. It recomputes `triage_evidence`
 the same way and stores it beside the evidence, so a voice carries its sampling
 frame as well as its surviving excerpts.
 
-`delete_voice` removes one catalog voice entry under the same revision discipline
-as every other mutation and returns the removed record. An unknown name is an
-`InputError`; a stale revision is the usual `ConflictError` from `edit_catalog`.
-Nothing else changes: the frozen persona object is immutable and stays in the
-store, so cases holding its `persona_id` still load and experiments that froze it
-keep their behavior. Deletion frees the name for reuse, which is why the response
-returns the retained `persona_id` — a name no longer identifies one persona across
-time, an object ID still does. Voice records are catalog metadata; immutable
+`delete_voice` removes one catalog voice entry, and its `voice/NAME` alias only
+when the alias still names that voice, under the same revision discipline as
+every other mutation. It returns the updated catalog, the removed record and
+whether the alias was removed. An unknown name is an `InputError`; a stale revision is the usual
+`ConflictError` from `edit_catalog`. Nothing else changes: the frozen voice object
+is immutable and stays in the store, so cases holding its `voice_id` still load
+and experiments that froze it keep their behavior. Deletion frees the name for
+reuse, which is why the response returns the retained `voice_id` — a name no
+longer identifies one voice across time, an object ID still does. Voice records are catalog metadata; immutable
 objects are never deleted by this command.
 
 ## Commit survey and the parent join
@@ -65,11 +72,11 @@ that produced them; `commits_cli.py` registers `collect survey` and `collect com
 under the existing `collect` group, so no domain service registers itself. The join key
 is one recorded fact, not an inference: a Codex `session_meta` carries
 `git.commit_hash`, the repository state when the session started, so for a commit `C`
-produced during that session, `C`'s parent equals the session's recorded baseline.
-`logs.base.recorded_cwd` and `logs.base.recorded_baseline` read those two values and
+produced during that session, `C`'s parent equals the session's recorded starting commit.
+`logs.base.recorded_cwd` and `logs.base.recorded_starting_commit` read those two values and
 return `None` when the log holds neither; `mining.session_repository` now delegates to
 `recorded_cwd` so triage and the survey read one definition. A Claude log records no
-commit hash, so its baseline is always absent rather than guessed. `collect scan`
+commit hash, so its starting commit is always absent rather than guessed. `collect scan`
 reports both values per scanned session, which is what makes a commit matchable without
 a second parse.
 
@@ -110,7 +117,7 @@ Merge commits are excluded: a merge records no single starting state, so the par
 has no defined key, and `collect commit` refuses one outright. Commits touching only
 documentation or only configuration are excluded as well. That is a deliberate decision,
 not an oversight: a benchmark case needs a behavior change a hidden verifier
-can execute and a calibration can show failing at the baseline, and a commit
+can execute and a red/green check can show failing at the starting commit, and a commit
 that only edits Markdown or a settings file leaves nothing to verify. Exclusions are
 counted and listed with their reason in `excluded`, so a documentation-heavy window
 reads as excluded work rather than as an empty repository. Classification is by path
@@ -129,14 +136,14 @@ so the existing parser surfaces the parent identity for all three and records it
 be attributed to one, instead of picking the newest. The cwd is never a filter: the same repository is routinely
 checked out in several directories, and the verified splashdown case joins a `dev1`
 survey to sessions recorded in `dev2`. Even `unique` is stated as partial, because a
-session records only its starting baseline, so the join identifies that session's first
+session records only its starting commit, so the join identifies that session's first
 task and not the later commits of the same session. Log scanning tolerates individual
 logs that exceed the import bounds or fail to parse: they are skipped, counted in
 `sessions_skipped` and reported with bounded reasons instead of failing a whole corpus
 scan. `collect commit` accepts only an explicit lowercase hexadecimal SHA of at least
 seven characters, so no branch name or `HEAD` can enter, and it hands the resolved
 parent to the unchanged `collect select` / `problem request` pipeline. That parent is
-recorded evidence, not a verified baseline: the existing rule that a case's starting SHA
+recorded evidence, not a verified starting commit: the existing rule that a case's starting SHA
 is verified against the read-only source repository, and that today's HEAD is never a
 substitute, is unchanged by this path.
 
@@ -212,9 +219,10 @@ it; outside drafts keep absolute paths. Reads retain no-follow checks for every
 directory component and the final file, and reject parent traversal. No path
 normalization resolves away symlinks before those checks.
 
-Problem validation references bind request revision, curated decision, canonical
-draft content and hashes of every hidden verifier and reference patch. Temporary
-owned copies provide the exact bytes used by existing case validation/freezing.
+Problem validation references bind request revision, curated decision and the
+case folder's fingerprint (`case.toml`, `source.json` and every grader file and
+patch). A temporary owned copy of the folder provides the exact bytes validated and
+frozen.
 Request edits clear prior validations; freeze detects draft or file changes and
 refuses stale references. The catalog records a frozen case ID only after success.
 Frozen decisions cannot be replaced. Import/freeze may leave harmless immutable
@@ -223,155 +231,148 @@ as completed work before its atomic publication succeeds.
 
 The shipped authoring commands use the same global `--store PATH` and `--json`
 options as the storage commands. Development examples below use `.dryheave`,
-which is ignored. Draft files are editable JSON; creation refuses to overwrite an
-existing file. `validate` and `freeze` return nonzero for unresolved inputs.
-In a workspace, freezing a draft at `cases/NAME/case.json` (by `case freeze` or
-`problem freeze`) then sets store alias `NAME` to the new case ID with
-`ObjectStore.set_alias(..., replace=True)` and reports `alias`; a failed alias write
-is reported as `alias_error` and leaves the frozen case in place. Other drafts set
-no alias.
+which is ignored. A case is a folder: `case.toml` (the editable case), `source.json`
+(provenance and quotes), `graders/` files, `solution.patch` and
+`starting_changes.patch`. Creation refuses to overwrite an existing folder.
+`validate` and `freeze` take the folder or its `case.toml` and return nonzero for
+unresolved inputs. In a workspace, freezing the folder `cases/NAME/` (by
+`case freeze` or `problem freeze`) then sets store alias `NAME` to the new case ID
+with `ObjectStore.set_alias(..., replace=True)` and reports `alias`; a failed alias
+write leaves the frozen case in place and fails the command with a `ConflictError`
+that names the case ID and the `store alias set NAME ID --replace` retry. Other
+folders set no alias.
 
 ```sh
 uv run dryheave --store .dryheave collect scan --agent codex --root LOG_DIRECTORY --json
 uv run dryheave --store .dryheave collect import LOG_PATH --agent codex --json
 uv run dryheave --store .dryheave collect show SESSION_ID --json
-uv run dryheave --store .dryheave case draft SESSION_ID --repo SOURCE_REPO --commit FULL_SHA --out .cache/case.json
-uv run dryheave --store .dryheave case validate .cache/case.json
-uv run dryheave --store .dryheave case freeze .cache/case.json --json
+uv run dryheave --store .dryheave voice create .cache/voice.json --no-workspace --json
+uv run dryheave --store .dryheave case draft SESSION_ID --repo SOURCE_REPO --commit FULL_SHA --voice VOICE_NAME --out .cache/case
+uv run dryheave --store .dryheave case validate .cache/case
+uv run dryheave --store .dryheave case freeze .cache/case --json
 uv run dryheave --store .dryheave case inspect CASE_ID --json
-uv run dryheave --store .dryheave persona draft SESSION_ID --out .cache/persona.json
-uv run dryheave --store .dryheave persona create .cache/persona.json --json
-uv run dryheave --store .dryheave persona inspect PERSONA_ID --json
 ```
 
-`case draft` accepts `--start EVENT_ID` and `--end EVENT_ID` for an inclusive
-message range. Start must contain user text. Omit both repository arguments to
-create a visibly unresolved draft; supply both to capture an explicit baseline.
-`--initial-patch PATH` freezes selected uncommitted starting work. Current source
-working-tree edits are never inferred as the initial patch. Draft suggestions
-identify signals such as user messages, tool activity and assistant questions;
-the curator still determines intent, task boundaries and grading.
+`case draft` requires `--repo` and `--commit` and accepts `--start EVENT_ID` and
+`--end EVENT_ID` for an inclusive message range; start must contain user text.
+`--initial-patch PATH` freezes selected uncommitted starting work, which the draft
+writes as `starting_changes.patch`. Current source working-tree edits are never
+inferred as the initial patch. `--voice` names a catalog voice, a voice with a
+`voice/NAME` alias, or a voice ID; in a workspace with exactly one voice it may be
+omitted. The draft
+fills the title, `starting_commit`, opening prompt and its quote; the curator
+adds phases and criteria.
 
 ## Authoring and visibility
 
-The draft needs `intent_confirmed: true`, `facts_reviewed: true`, at least one
-declared phase, at least one requirement fact, a requirement fact in every phase,
-and an empty `unresolved_issues` list after those issues are resolved. These rules
-run in `case validate`, `case freeze` and `FrozenCase`; a draft with no phases yet
-still parses. Facts contain stable `fact_id`, `kind`, `phase`, `text`, `check`,
-`disclosure` (`on_request` or `proactive`), an optional `verifier` and source
-evidence, or the explicit `curator_authored: true` declaration. See
-[Facts, phases, checks and verifiers](#facts-phases-checks-and-verifiers). A persona
-needs instructions, disclosure and unknown-answer policies and
-`reviewed_subject_safe: true`. Persona examples and fact evidence must be classified
-`subject` after reviewing for solution text.
+Freezing validates the folder and then checks it against its sources before
+publishing anything: `starting_commit` must be a prefix of the snapshot's commit
+(the message names both), `starting_changes` must be present exactly when the
+snapshot has an initial patch and match its bytes, `path_hash` must equal the
+session's, every quote's event must lie inside `from_event..to_event` and contain
+the quoted text, `voice` must name a workspace voice, a voice with a `voice/NAME`
+alias or a voice ID, `graders/capture_exclude.json` (or
+any `exclude_file`) must be a bounded JSON list of relative paths, rubric files must
+hold 20 to 16000 characters of UTF-8 text, and every phase needs a `must`
+criterion. After-the-run verifiers are refused until they are graded. Folder files
+are read with bounded reads and must be regular files with no symlink on the path.
+A voice needs instructions, disclosure and unknown-answer policies, a
+`safety_review` and `reviewed_agent_safe: true`. Voice examples must be classified
+`agent` after reviewing for solution text.
 
-A draft selects exactly one inline `persona` or immutable `persona_id`. Standalone
-`persona create` freezes a curated JSON file; `persona draft` makes an editable
-starting point. Manually authored personas may omit examples. Any examples that
-are present must be verified against imported source events at freeze time.
+`voice create` freezes a curated voice JSON file; `voice draft` makes the editable
+starting point from a set. A hand-written voice saved with `--no-workspace` has no
+set and may omit examples. Any examples that are present must be verified against
+imported source events at freeze time.
 
-Every `EvidenceExcerpt` retains `session_id`, `event_id`, `visibility` and an exact
-nonempty substring `excerpt` from the source event text. Case evidence belongs in
-the selected source range. Source session IDs are provenance, not reference-closure
-dependencies. Frozen cases reference only their repository and persona objects;
-personas contain reviewed excerpts with no full transcript dependencies. Normal
-portable copies can replay and validate these three objects without source logs.
-Imported session objects remain potentially sensitive curator evidence.
+Source session IDs are provenance, not reference-closure dependencies. Frozen cases
+reference only their repository and voice objects; voices contain reviewed
+excerpts with no full transcript dependencies. Normal portable copies can replay
+and validate these objects without source logs. Imported session objects remain
+potentially sensitive curator evidence.
 
 For replay, call `cases.load_frozen_case(store, reference)`,
-`personas.load_frozen_persona(store, reference)` and
+`voices.load_frozen_voice(store, reference)` and
 `repositories.load_repository(store, reference)`. These validate domain invariants,
-manifest blob maps and reference closure without consulting original sessions.
-`FrozenCase` itself rejects unreviewed facts, unresolved intent, undeclared phases,
-phases without a requirement and duplicate fact IDs. Generic `ObjectStore.get` checks storage
-integrity; callers must still use these domain validators for runtime inputs.
+manifest blob lists and reference closure without consulting original sessions.
+Runtime code reads the frozen case's `CaseFile` directly (`FrozenCase.case`), and
+`cases.load_case` adds the rubric texts read from the case's grader blobs.
+Generic `ObjectStore.get` checks storage integrity; callers must still use these
+domain validators for runtime inputs.
 
-`cases.subject_context(case)` returns only initial prompt and each fact's ID, text and
-disclosure; `check` and `verifier` never leave curator, inspector and judge code.
-`personas.subject_persona(persona)` returns only communication policies and
-reviewed example strings. The full case, snapshot provenance, fact checks, rubrics,
-reference patch and store paths belong to curator/judge code. These projections
-are intentional visibility boundaries; they do not prove semantic non-leakage.
+`role_calls.user_context(case)` returns only the opening prompt, each phase
+criterion's id, `user_knows` and `user_volunteers`, and the `[user] background`;
+`pass_if`, verifiers, `[graders]`, rubric files and metrics never leave curator,
+inspector and judge code. `voices.agent_safe_voice(voice)` returns only
+communication policies and reviewed example strings. The full case, snapshot
+provenance, grader files, solution patch and store paths belong to curator/judge
+code. These projections are intentional visibility boundaries; they do not prove
+semantic non-leakage.
 
-## Facts, phases, checks and verifiers
+## Criteria, phases, checks and verifiers
 
-A case declares `phases`, an ordered tuple of names, and `allowed_facts`, the
-requirements the user knew they wanted:
+`case.toml` declares ordered `[[phase]]` tables, each with `[[phase.criterion]]`
+entries, the requirements the user knew they wanted:
 
-```json
-{
-  "phases": ["fix"],
-  "allowed_facts": [
-    {
-      "fact_id": "empty-name",
-      "kind": "requirement",
-      "phase": "fix",
-      "text": "An empty name should still greet with a trailing space.",
-      "check": "Calling greet with an empty name returns 'Hello, ' and does not raise.",
-      "disclosure": "on_request",
-      "curator_authored": true
-    },
-    {
-      "fact_id": "greeting-punctuation",
-      "kind": "requirement",
-      "phase": "fix",
-      "text": "The greeting uses a comma after Hello.",
-      "verifier": {
-        "entrypoint": "check.py",
-        "command": {
-          "argv": ["python3", "{verifier}/check.py"],
-          "timeout_seconds": 30,
-          "max_output_bytes": 65536
-        },
-        "expected_stdout": "GREETING_CHECK_EXECUTED",
-        "expected_failure_stdout": "GREETING_ASSERTION_FAILED"
-      },
-      "curator_authored": true
-    }
-  ]
-}
+```toml
+[[phase]]
+name = "fix"
+
+[[phase.criterion]]
+id = "empty-name"
+must = true
+user_knows = "An empty name should still greet with a trailing space."
+pass_if = "Calling greet with an empty name returns 'Hello, ' and does not raise."
+
+[[phase.criterion]]
+id = "greeting-punctuation"
+must = true
+user_knows = "The greeting uses a comma after Hello."
+verifier = { script = "graders/check.py", run = ["python3", "{script}"], pass_marker = "GREETING_CHECK_EXECUTED", fail_marker = "GREETING_ASSERTION_FAILED" }
 ```
 
-`kind` is `requirement` (gates the outcome and the independence score), `optional`
-(graded and raised in its phase, never gating) or `context` (background the user
-user stand-in may share; no phase, check or verifier). Requirement and optional facts name
-a declared phase and carry a `check`, a `verifier`, or both. `text` is what the user
-knows and is the only part the stand-in sees. `check` is the precise pass condition
-for the inspector and judge; it must be substantive (placeholders are rejected) and
-is never shown to the stand-in or the subject. `disclosure: "proactive"` marks a
-fact the user would volunteer; it is graded but excluded from the independence score.
-Fact IDs must be unique and cannot collide with a rubric criterion ID.
+`must = true` gates the outcome and the unaided score; a nice-to-have
+(`must = false`) is graded and nudged in its phase but never gates. Background the
+simulated user may share goes in `[user] background` and is never graded. A criterion
+carries exactly one of `pass_if` and `verifier`. `user_knows` is what the user knows
+and is the only part the simulated user sees; a must criterion needs it. `pass_if` is the
+precise pass condition for the done-check and the judge; it must be substantive
+(placeholders are rejected) and is never shown to the simulated user or the agent.
+`user_volunteers = true` marks a criterion the user would volunteer; it is graded but
+excluded from the unaided score. Criterion IDs must be unique across the case
+and cannot collide with an effective default rubric ID. `[graders] context` is
+grader-only prose sent with every judge call. `[[after_the_run.criterion]]` entries
+are graded once on the final capture: `pass_if` by the judge, `verifier` by its
+script, `rubric_file` as a scored quality rubric.
 
-A fact without a verifier is judged: the judge answers `met`, `unmet` or `unclear`
+A criterion without a verifier is judged: the judge answers `met`, `unmet` or `unclear`
 with an observation of what a user would see (at most 600 characters) and evidence
 (a file and lines, or command output; empty evidence counts as unclear), from the
-final files and the transcript. A fact with a verifier is decided by running the
-hidden command instead; a model never overrides it.
+final files and the transcript. A criterion with a verifier is decided by running the
+hidden script instead; a model never overrides it.
 
-The draft's `hidden_files` maps verifier-relative targets to explicitly selected
-source paths, resolved relative to the draft JSON directory (so keep them in
-`cases/NAME/`). Frozen cases map those targets to immutable blob names such as
-`verifiers/check.py`. A verifier command must name its hidden entrypoint as the
-exact argv element `{verifier}/ENTRYPOINT`; the grader substitutes its private
-verifier directory without shell interpolation. It must execute from an independent
-final-workspace copy, use the trusted entrypoint bytes, and require both a
-successful exit and the expected stdout sentinel. Positive nonzero exits require
-`expected_failure_stdout`, or the common `expected_stdout` marker when no separate
-failure marker is configured. Missing markers and signal termination are execution
-errors. Calibration is stricter than grading: only a marker-confirmed failure
-demonstrates the baseline, so a verifier that crashes during calibration is broken
-and calibration is `unavailable`. On an agent's tree, inspection and final grading
+A criterion's `verifier` names a `script` under the case folder's `graders/`;
+freezing stores it as a blob at the same path (`graders/check.py`). Its `run` argv
+names the script as the exact element `{script}`, which the run path sees as
+`{verifier}/graders/check.py`; the grader substitutes its private verifier
+directory without shell interpolation. It must execute from an independent
+final-workspace copy, use the trusted script bytes, and require both a
+successful exit and the `pass_marker` on stdout. Positive nonzero exits require
+`fail_marker`, or the common `pass_marker` when no separate failure marker is
+configured. Missing markers and signal termination are execution
+errors. The red/green check is stricter than grading: only a marker-confirmed failure
+counts on the red side, so a verifier that crashes during the red/green check is broken
+and its red/green status is `unavailable`. On an agent's tree, inspection and final grading
 share one classifier (`result_models.verifier_verdict`): a verifier that started and
 exited without its success marker (a crash, an import or syntax error, a signal, a
 kill at its output bound, or a timeout short of the inspection deadline) is `unmet`,
-because calibration already showed it runs on the baseline and the reference. Only a
+because the red/green check already showed it runs on red and green. Only a
 harness-side failure gives no result (`unclear` during inspection, `grading_error` at
 the end): the verifier could not be launched, its workspace copy could not be
 restored, its cleanup could not be confirmed, its hidden inputs changed, or the
-inspection deadline cut it short. An attempt where a requirement
-verifier crashed while its assessment's own reference run did not pass is excluded as
-`verifier_uncalibrated`, so a broken verifier cannot produce false fails. Emit success only after all checks pass, and catch only
+inspection deadline cut it short. An attempt where a must
+verifier crashed while its grading's own red/green status for it is not `passed` is excluded as
+`verifier_unchecked`, so a broken verifier cannot produce false fails. Emit success only after all checks pass, and catch only
 expected assertion failures around the bounded checks:
 
 ```python
@@ -388,36 +389,29 @@ print("GREETING_CHECK_EXECUTED", flush=True)
 ```
 
 Keep verifier imports and setup outside that assertion wrapper. A success marker
-printed before the checks does not establish their execution. Default
-`suite_id: null` means an independent copy per fact; a shared non-null suite ID runs
-those verifier facts in saved order on the same copy. `reference_patch` optionally
-names a curator-only source file; freeze stores it as `reference.patch`. Authoring
-validation rejects empty entrypoints, missing files, blank sentinels and obvious
-placeholders; it cannot prove that a curator's program tests the intended behavior.
+printed before the checks does not establish their execution. Without `suite`
+each verifier gets an independent copy; a shared `suite` runs those verifiers in
+case order on the same copy. `solution.patch` in the case folder holds the
+curator-only known-good change. Authoring validation rejects missing or empty grader
+files, blank markers and obvious placeholders; it cannot prove that a curator's program tests the intended behavior.
 
-`CaseContent.setup` contains ordinary `CommandSpec` values with argv, relative cwd,
+`[start] setup` contains ordinary `CommandSpec` values with argv, relative cwd,
 timeout/output bounds and inherited environment-name references. It does not run
-commands during authoring. `CaseBudgets` separates subject duration and setup
-duration; turn, stand-in reply and inspection budgets are run options (`bench
---max-turns`, `--stand-in-replies`, `--max-inspections`, or `--budget-from`), not
-case fields. `CapturePolicy` freezes file/byte/depth limits and explicit
-relative-path exclusions and ignored-file inclusions for the runner.
+commands during authoring. `[limits]` separates agent seconds and setup seconds;
+turn, simulated user reply and inspection budgets are run options (`bench --max-turns`,
+`--max-user-replies`, `--max-inspections`, or `--budget-from`), not case fields.
+`[saved_files]` names an exclude file and ignored-file inclusions for the runner.
 
-`criteria` holds non-gating quality rubrics: a `RubricCriterion` has `criterion_id`,
-`kind: "judge"` and a substantive `rubric`. They are scored when the experiment has
-a judge and never change the outcome. `metrics` commands count what a script can.
-
-A `MetricsCommand` measures things a script can count instead of judging
-them, e.g. a test run, a coverage diff or a line count. `metrics_id` must be
-unique among metrics entries, `description` must be substantive (not a
-placeholder), `entrypoint` is mapped in `hidden_files` exactly like a
-fact verifier's, and `command.argv` must contain the exact element
-`{verifier}/ENTRYPOINT`. The frozen command runs once, on its own copy of the
-captured final files with a separate read-only baseline copy. Paths the case's
-`capture_policy` excludes are absent from that copy, so a script that needs
-them must restore them from the baseline itself. It never runs through
+An `[[after_the_run.metric]]` measures things a script can count instead of judging
+them, e.g. a test run, a coverage diff or a line count. `id` must be unique among
+metrics, `measures` must be substantive (not a placeholder), `script` names a file
+under `graders/` and `run` must contain the exact element `{script}`. The frozen
+command runs once, on its own copy of the
+captured final files with a separate read-only starting copy. Paths the case's
+`[saved_files] exclude_file` lists are absent from that copy, so a script that needs
+them must restore them from the starting copy itself. It never runs through
 `check_copy`/`execute_check`'s fixed verifier environment: it receives `HOME`,
-`PATH`, `DRYHEAVE_BASELINE_DIR` (the baseline copy's path, for diffing) and
+`PATH`, `DRYHEAVE_STARTING_DIR` (the starting copy's path, for diffing) and
 `DRYHEAVE_METRICS_OUTPUT` (a file path) alongside the case's own declared
 environment references. The script must write exactly one JSON object to the
 file at `$DRYHEAVE_METRICS_OUTPUT`:
@@ -440,108 +434,124 @@ not parsed. A
 non-zero exit, timeout, invalid JSON or any contract violation produces a
 `MetricsResult` with `outcome: "error"` and a reason instead of raising, so a
 script can deliberately report a failed build as a metric value rather than
-erroring, and a crash never aborts the rest of the assessment. Metrics never
-affect the outcome or eligibility.
+erroring, and a crash never aborts the rest of the grading. Metrics never
+affect the outcome or counting.
 
 Three default rubrics — `code-quality`, `codebase-consistency` and
 `test-quality` (`rubrics.DEFAULT_RUBRIC_SET`, currently `default-v1`) — are
 applied to every case automatically, but only when the experiment has a
 judge; without one, no default criteria are added. A case overrides one by
-declaring a `RubricCriterion` whose `criterion_id` matches a default id: its
-`rubric` text replaces the default's. `disabled_rubrics` lists default ids to drop
-entirely for this case; validation rejects any id there that is not one of
-the three default ids. `Assessment.rubric_set` records which default version
+declaring an after-the-run criterion whose `id` matches a default id and whose
+`rubric_file` replaces the default's text. `after_the_run.skip_defaults` lists
+default ids to drop entirely for this case; validation rejects any id there that is not one of
+the three default ids. `Grading.rubric_set` records which default version
 graded a given attempt.
 
-`calibrations.calibrate_case` grades every requirement and optional fact on the
-baseline (it must be unmet) and on the reference patch (it must be met) using the
-neutral `VerifierContext` and shared `grading.check_copy`/`execute_check`
-operations. Each side is an independent repository copy; verifier facts sharing a
-`suite_id` share a copy within that side, in frozen order. Facts without a verifier
-are judged together, one judge call per side, so `case calibrate --judge
-MODEL[@EFFORT]` is required when such facts exist (a case of verifier-only facts
-needs none). Neither calibration nor assessment runs `case.setup` on verifier
-copies; dependencies must be available through trusted executables and explicit
-inherited environment references. A fact is `ineffective` (flagged
-`met_on_baseline` or `unmet_on_reference`), `demonstrated` (unmet then met) or
-`unavailable` (unclear verdicts, a missing reference, verifier errors); the case
-status is `demonstrated` only when every fact is, `ineffective` when any is flagged,
-`unavailable` otherwise, and `not_applicable` without graded facts. `flagged` in the
-command result lists each flagged `fact_id` with its flags. A judge verdict is not
-an executed check, and calibration records say so in their limitations.
+`red_green.run_red_green` runs a case folder's red/green check before freeze. It
+validates the folder with `cases.check_case_folder`, then grades every phase
+criterion and every after-the-run criterion with `pass_if` or a verifier (rubric
+files and default rubrics are not checked) on the starting snapshot (red: it must
+be unmet) and with `solution.patch` applied (green: it must be met), using the
+neutral `VerifierContext` and shared `verifiers.check_copy`/`execute_check`
+operations over the folder's bytes. Each side is an independent repository copy;
+verifiers sharing a `suite` share a copy within that side, in case order. Criteria
+without a verifier are judged together, one judge call per side, so `case red-green
+--judge MODEL[@EFFORT]` is required when such criteria exist (a case whose checked
+criteria all have verifiers needs none). Neither red/green nor grading runs
+`start.setup` on verifier copies; dependencies must be available through trusted
+executables and explicit inherited environment references. A criterion `failed`
+(flagged `met_on_red` or `unmet_on_green`), `passed` (unmet then met) or is
+`unavailable` (unclear verdicts, a missing solution patch, verifier errors); the
+record's status is `passed` only when every criterion is, `failed` when any is
+flagged and `unavailable` otherwise. `flagged` in the command result lists each
+flagged `criterion_id` with its flags. A judge verdict is not an executed check,
+and the records say so in their limitations.
 
-The standalone `case-calibration` object stores the exact `case_id`, a `facts_id`
-digest over the graded facts and hidden byte hashes, each fact's verdicts,
-verifier executions or judgments, the judge calls, evidence hashes and cleanup. It
-references only the exact case; no run, capture or Assessment is synthesized.
-`load_calibration` checks these identities against the frozen case, verifies
-retained result/output hashes and observed pass/fail markers, and requires stopped
-owned writers. Explicit omissions prevent demonstrated status. Export/import
-requires `calibration-evidence` and preserves the exact record/input closure;
-source sessions are still optional.
+The `RedGreenRecord` (object kind `red-green`) stores the case
+folder name, its `case_file.fingerprint` (canonical JSON of `case.toml`,
+`source.json` and a digest of every grader and patch file), the repository ID,
+each criterion's phase, `must`, verdicts, verifier executions or judgments, the
+judge calls, the `evidence_id` of its raw evidence and cleanup. The raw evidence
+(verifier output, commands and judge requests and responses) is a separate
+`red-green-evidence` object. The record's only store reference is the
+repository; no run, capture or Grading is synthesized. `run_red_green` points
+the store alias `red-green/NAME` at it. `red_green.freeze_case` reads that alias,
+refuses a missing record ("run case red-green NAME first") or a fingerprint that no
+longer matches the folder ("run case red-green NAME again: the case changed since
+its red/green check"), checks the record against the folder, and freezes the case
+with `red_green_id` set; the frozen case references the record. `load_red_green`
+checks a record on its own (manifest reference, cleanup);
+`check_red_green` checks it against a frozen case: the fingerprint, each criterion
+against the case and, when the evidence object is present, retained result/output
+hashes, observed pass/fail markers and the executed command against its verifier. `load_case_red_green` does that for a frozen
+case's own record, and bundle import runs it for every case. Explicit omissions
+prevent a `passed` status. Case and run bundles include each case's record; its raw
+evidence is exported only with `--include-sensitive red-green-evidence`.
 
-`case calibration ID [--evidence PATH --offset N --limit N]` validates the record
-and reads bounded output slices. The service holds the store native lock and an
-operation lock. Atomic `STORE/calibrations/UUID/operation.json` records owned process
-identities and cleanup; interrupted working evidence stays in that directory.
-Recovery signals only matching recorded PID/create-time pairs and their observed
-descendants. Calibration, native run and assessment reconcile this ownership before
-execution. Failed cleanup blocks snapshot/publication. Retrying calibration starts
-fresh copies; it does not infer results from interrupted work.
+`case red-green --show ID [--evidence PATH --offset N --limit N]` loads the record, lists
+its `evidence_files` (null when the evidence object is not in the store) and reads
+bounded output slices. The service holds the store native lock and an
+operation lock. Atomic `STORE/red-green/UUID/operation.json` records the case
+name, owned process identities and cleanup; interrupted working evidence stays in
+that directory. Recovery signals only matching recorded PID/create-time pairs and
+their observed descendants. Red/green, native run and grading reconcile this
+ownership before execution. Failed cleanup blocks snapshot/publication. Retrying a
+check starts fresh copies; it does not infer results from interrupted work.
 
 ## Workflows
 
-A case is personal: it captures one person's real workflow, including the
+A case belongs to one person: it captures their real workflow, including the
 reviews, QA and documentation habits they actually followed, not an idealized task
-stripped of those habits. `CaseContent.workflow` is an ordered tuple of
-`PromptStep` entries, each with a unique `step_id`, a `prompt` and an `after_phase`
-naming a declared phase; steps must be ordered by phase. A step sends its `prompt`
-once: a skill invocation such as `/code-review --quick`, or a plain instruction such
-as "update the docs". Claude gets it verbatim; a Codex variant on its live config
-gets a `/name args` prompt as the skill mention `$name args`, and the run is refused
-unless its Codex config has `skills/name/SKILL.md`. A step may carry an
-`answer_hint` guiding how the stand-in answers any dialog that step triggers. A
-prompt cannot be one of the built-in commands that produce no model turn
-(`cases.NO_TURN_COMMANDS`: `/clear`, `/compact`, `/exit`, `/quit`, `/resume`,
-`/rewind`, `/login`, `/logout`), and cannot start with `$` or `!`: a skill step is
-written `/name` for every agent, and Codex receives it as `$name`.
+stripped of those habits. Each `[[phase]]` may list `[[phase.follow_up]]` entries,
+each with a `prompt` and an optional `if_asked` guiding how the simulated user answers any
+dialog it triggers; its ID is `<phase>-follow-up-<n>`, numbered from 1 within the
+phase. A follow-up sends its `prompt` once: a skill invocation such as
+`/code-review --quick`, or a plain instruction such as "update the docs". Claude gets
+it verbatim; a Codex variant on its live config gets a `/name args` prompt as the
+skill mention `$name args`, and the run is refused unless its Codex config has
+`skills/name/SKILL.md`. A prompt cannot be one of the built-in commands that produce
+no model turn (`/clear`, `/compact`, `/exit`, `/quit`, `/resume`, `/rewind`,
+`/login`, `/logout`), and cannot start with `$` or `!`: a skill follow-up is written
+`/name` for every agent, and Codex receives it as `$name`.
 
-The runner inspects at each done point (the stand-in says the work is done, or a
-prompt step comes due). One inspector call judges every requirement and optional
-fact on the current snapshot; verifier facts run their verifier instead. Facts that
-come back `unclear` are re-judged once, and unclear facts that are the only blockers
-do not stop the run advancing. An earlier inspection is reused only when the digest
-of snapshot, transcript and fact set matches. Every inspection is journaled with its
-intent first and its result after, and only feeds feedback and workflow metrics: it
-never decides pass or fail, and its snapshot is never graded.
+The runner runs the done-check at each done point (the simulated user says the work is
+done, or a follow-up comes due). One judge call judges every criterion of the
+case's phases on the current snapshot, with `pass_if` and `[graders] context`;
+verifier criteria run their verifier instead. Criteria that come back `unclear` are
+re-judged once, and unclear criteria that are the only blockers do not stop the run
+advancing. An earlier inspection is reused only when the digest of snapshot,
+transcript and criterion set matches. Every inspection is journaled with its intent
+first and its result after, and only feeds feedback and workflow metrics: it never
+decides pass or fail, and its snapshot is never graded.
 
 `workflow.next_workflow_action(case, position, verdicts)` is the pure transition
-function. The blocking phase is the earliest phase with an unmet requirement
+function. The blocking phase is the earliest phase with an unmet must criterion
 (`blocking_phase`, which also catches regressions in earlier phases). A pending
-prompt step is delivered once its `after_phase` precedes the blocking phase, that
-is, once every requirement of phases up to and including `after_phase` is met;
-otherwise a blocker means `raise`, and no blocker with no pending step means
-`complete`. To raise, the stand-in is handed that phase's unmet requirement facts
-(plus its unmet optional facts), as `text` and the observation, never the `check`,
-and asked to describe what it saw in the user's own words. When the agent accepts
-the resulting fix-request turn the run journals a `raise` event with the handed set;
-a fallback reply is journaled the same way with cause `fallback`. After the last
-prompt step a closing inspection always runs. All requirements met with no pending
-steps ends the attempt with `stop_reason="workflow_complete"`.
+follow-up is delivered once its phase precedes the blocking phase, that is, once
+every must criterion of phases up to and including its own is met; otherwise a
+blocker means `nudge`, and no blocker with no pending follow-up means `complete`. To
+nudge, the simulated user is handed that phase's unmet criteria (must and nice-to-have) as
+`criterion_id`, `user_knows` and a fixed category (`not met` or `check crashed`),
+never `pass_if` or the judge's observation, and asked to describe the problem in
+the user's own words. The run journals a `nudge` event with the handed set and
+whether the agent's terminal accepted the fix-request turn (`accepted: false`
+still credits the criteria as nudged); a fallback reply is journaled the same way
+with cause `fallback`. After the last follow-up a closing inspection always runs.
+Every must criterion met with no pending follow-ups ends the attempt with
+`stop_reason="workflow_complete"`.
 
 Budgets come from `RunOptions.budget` (`RunBudget`): `max_turns` (default 60) caps
-accepted subject turns, `stand_in_replies` (40) caps stand-in calls and
+accepted agent turns, `max_user_replies` (40) caps simulated user calls and
 `max_inspections` (20) caps inspections, which no longer count against turns or
-subject time. Exhaustion ends the attempt with its own stop reason and grades as
+agent time. Exhaustion ends the attempt with its own stop reason and grades as
 `fail` with reason `budget_exhausted`. `bench --budget-from PILOT_RUN` derives
 ceil(used x 1.5) + 5 for each figure from a passed single-attempt pilot and records
 the pilot in `RunOptions.pilot_run`; the pilot must share the benchmark's case,
-stand-in, scoring and workflow identities.
+simulated user, scoring and workflow identities.
 
-`CaseContent.workflow` is dropped from serialization when empty. `dryheave run
---workflow` turns the workflow on for a plain `run`. `bench` turns it on by default;
-`--no-workflow` sends only the initial prompt and disables inspection, raising and
-prompt steps, and also skips the launch check's slash-step probe. `bench --inspector
+`dryheave run --workflow` turns the workflow on for a plain `run`. `bench` turns it
+on by default; `--no-workflow` sends only the opening prompt and disables the
+done-check, nudges and follow-ups, and also skips the launch check's slash-step probe. `bench --inspector
 MODEL[@EFFORT]` sets `ScoringConfig.inspector` for the inspections, defaulting to the
 judge's model when omitted.
 
@@ -571,21 +581,21 @@ the tree/archive identity. An optional patch is applied in the index and its
 resulting tree validated before working-tree files are written. Symlinks resolve
 components in filesystem order, including intermediate links before `..`, and
 must stay inside the workspace. Materialization writes exact bytes without
-checkout filters and leaves only `refs/heads/baseline` and an index matching that
-baseline. Normal `git log`, `git blame` and `git diff` remain useful. No source path,
+checkout filters and leaves only `refs/heads/starting` and an index matching that
+starting commit. Normal `git log`, `git blame` and `git diff` remain useful. No source path,
 remote, reflog or alternate is installed in operational Git metadata. Errors remove
 only the new owned destination. Capture scratch directories live under the chosen
 store and are removed when their owning operation ends.
 
-Snapshot `source_path` and `source_git_path` are curator-only audit provenance.
+Snapshot `source_path` and `source_git_path` are curator-only cheat-check provenance.
 `known_disallowed_commits` inventories bounded locally present commits outside
-baseline ancestry, including unreachable objects. `audit_coverage` is
-`complete_at_capture` or `partial`, with `audit_limit` and warnings. This inventory
-cannot cover commits created later. `FrozenCase.source_path_hash` copies SHA-256 of
+starting-commit ancestry, including unreachable objects. `cheat_check_coverage` is
+`complete_at_capture` or `partial`, with `cheat_check_limit` and warnings. This inventory
+cannot cover commits created later. `FrozenCase.source.path_hash` copies SHA-256 of
 the imported transcript's absolute path string (for OpenCode, the database file's
 path, without the `#SESSION_ID` suffix), so later observed tool paths can
 be compared without requiring the original Session. Preserve matching-path evidence
-in later audit results; a hash is not an access-prevention mechanism.
+in later cheat-check results; a hash is not an access-prevention mechanism.
 
 The default capture bounds are 20,000 files, 64 MiB tracked bytes, 128 MiB packed
 history, 100,000 objects, 10,000 known disallowed commits and 120 seconds per Git
@@ -611,7 +621,7 @@ parser registry.
 `ImportLimits` defaults to 16 MiB, 20,000 source records, 10,000 scan entries and
 12 directory levels; CLI import/scan expose byte and event limits. A malformed
 record is skipped with a source-line warning; unterminated final records, missing
-metadata, conflicting identities and baseline ambiguity remain visible.
+metadata, conflicting identities and starting-commit ambiguity remain visible.
 
 Events retain source-line/event IDs, timestamps, native IDs, turn IDs, useful text
 and selected structured tool/lifecycle metadata. Encrypted reasoning, reasoning
@@ -628,8 +638,8 @@ messages, marked `visibility: user_only` for hook and interface notices and
 `visibility: llm_only` for injected system text. Those events are retained, not
 filtered, and their text is carried in a `<harness-event>` wrapper so the shared
 `mining.classify_user_event` patterns report them as `harness_injected` rather than as
-the human speaking. A Droid log carries no Git metadata, so `recorded_baseline` is
-always `None` and every Droid session records a `baseline_unknown` warning. For every
+the human speaking. A Droid log carries no Git metadata, so `recorded_starting_commit` is
+always `None` and every Droid session records a `starting_commit_unknown` warning. For every
 agent, `logs.base.candidates` starts a task candidate only at a user event that is not
 wholly a `<harness-event>`, so injected traffic stays inside the prompt it followed.
 
@@ -646,7 +656,7 @@ wrapper. System prompt messages, thinking blocks, images and `custom` state are
 dropped. Entries form a tree through `parentId`; events follow file order, and an
 entry whose parent is not the previous entry records a `branched` warning, as
 compaction records `compacted`. Pi usage reports reasoning inside `output`, keyed by
-`responseId` or the entry ID. Pi records no Git metadata (`baseline_unknown`).
+`responseId` or the entry ID. Pi records no Git metadata (`starting_commit_unknown`).
 
 OpenCode keeps sessions in a SQLite database (`opencode.db`, or
 `opencode-CHANNEL.db`), not JSONL. A source is the reference `DATABASE#SESSION_ID`
@@ -679,8 +689,8 @@ parts are metadata, a compaction part is a lifecycle event plus a `compacted`
 warning, and a message `error` adds a lifecycle event after that message's parts.
 Reasoning, step and patch parts are dropped. OpenCode records `reasoning` apart from
 `output`, so usage adds the two. Step snapshot hashes belong to OpenCode's own
-snapshot repository, not the project, so no baseline is recorded
-(`baseline_unknown`); `session.parent_id` becomes `parent_session_id`.
+snapshot repository, not the project, so no starting commit is recorded
+(`starting_commit_unknown`); `session.parent_id` becomes `parent_session_id`.
 
 Codex dialogue deduplication indexes ordered candidates by native ID, text and
 turn. It consumes the earliest compatible event representation, including

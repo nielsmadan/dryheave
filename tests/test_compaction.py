@@ -6,11 +6,11 @@ import time
 import pytest
 
 from conftest import HOST
-from dryheave.assessments import assess_run, regrade_run
 from dryheave.cli import main
 from dryheave.compaction import WORKING_DIRECTORIES, compact_run, prune_checks
 from dryheave.errors import InputError, LockBusyError
 from dryheave.experiments import create_experiment
+from dryheave.grading import grade_run, regrade_run
 from dryheave.journals import RunStore
 from dryheave.reports import report_run
 from dryheave.runner import run_experiment
@@ -36,17 +36,17 @@ def test_compaction_removes_working_copies_and_keeps_results_viewable_and_regrad
     store, graded_benchmark
 ):
     run_id = offline_run(store, graded_benchmark)
-    assess_run(store, run_id)
+    grade_run(store, run_id)
     before = report_run(store, run_id)
     (root,) = attempt_roots(store, run_id)
     assert (root / "workspace").is_dir()
-    session_log = root / "profile" / "config" / "projects" / "a-project" / "session.jsonl"
+    session_log = root / "agent-home" / "config" / "projects" / "a-project" / "session.jsonl"
     session_log.parent.mkdir(parents=True)
     session_log.write_text("{}\n")
     pruned = [
-        root / "profile" / "config" / "plugins",
-        root / "profile" / "config" / "skills",
-        root / "profile" / "home" / "x" / "cache",
+        root / "agent-home" / "config" / "plugins",
+        root / "agent-home" / "config" / "skills",
+        root / "agent-home" / "home" / "x" / "cache",
     ]
     for path in (pruned[0] / "demo" / "plugin.json", pruned[1] / "review" / "SKILL.md"):
         path.parent.mkdir(parents=True)
@@ -62,9 +62,9 @@ def test_compaction_removes_working_copies_and_keeps_results_viewable_and_regrad
     assert "workspace" in working
     assert compaction.removed == (
         *(f"attempts/{root.name}/{name}" for name in working),
-        f"attempts/{root.name}/profile/config/plugins",
-        f"attempts/{root.name}/profile/config/skills",
-        f"attempts/{root.name}/profile/home/x/cache",
+        f"attempts/{root.name}/agent-home/config/plugins",
+        f"attempts/{root.name}/agent-home/config/skills",
+        f"attempts/{root.name}/agent-home/home/x/cache",
     )
     assert [(root / name).exists() for name in WORKING_DIRECTORIES] == [False] * len(
         WORKING_DIRECTORIES
@@ -85,11 +85,11 @@ def test_compaction_removes_working_copies_and_keeps_results_viewable_and_regrad
 
 
 @pytest.mark.integration
-def test_compaction_removes_credential_files_and_never_follows_profile_links(
+def test_compaction_removes_credential_files_and_never_follows_agent_home_links(
     store, graded_benchmark, tmp_path
 ):
     run_id = offline_run(store, graded_benchmark)
-    assess_run(store, run_id)
+    grade_run(store, run_id)
     (root,) = attempt_roots(store, run_id)
     outside = tmp_path / "outside"
     outside_files = [outside / "cache" / "keep.txt", outside / "plugins" / "keep.txt"]
@@ -98,7 +98,7 @@ def test_compaction_removes_credential_files_and_never_follows_profile_links(
         path.write_text("keep")
     live_auth = tmp_path / "live-auth.json"
     live_auth.write_text("{}")
-    config = root / "profile" / "config"
+    config = root / "agent-home" / "config"
     config.mkdir(parents=True, exist_ok=True)
     (config / "linked").symlink_to(outside, target_is_directory=True)
     (config / "cache").symlink_to(outside, target_is_directory=True)
@@ -107,7 +107,7 @@ def test_compaction_removes_credential_files_and_never_follows_profile_links(
     credential_directory = config / "nested" / "auth.json"
     credential_directory.mkdir(parents=True)
     (credential_directory / "keep.txt").write_text("keep")
-    replaced = root / "profile" / "home" / ".codex" / "auth.json"
+    replaced = root / "agent-home" / "home" / ".codex" / "auth.json"
     replaced.parent.mkdir(parents=True)
     replaced.write_text('{"tokens": {}}')
     session_log = config / "sessions" / "rollout.jsonl"
@@ -116,7 +116,7 @@ def test_compaction_removes_credential_files_and_never_follows_profile_links(
 
     compaction = compact_run(store, run_id)
 
-    prefix = f"attempts/{root.name}/profile"
+    prefix = f"attempts/{root.name}/agent-home"
     assert [path for path in compaction.removed if path.startswith(prefix)] == [
         f"{prefix}/config/.credentials.json",
         f"{prefix}/config/auth.json",
@@ -136,25 +136,25 @@ def test_compaction_removes_credential_files_and_never_follows_profile_links(
 
 
 @pytest.mark.integration
-def test_compaction_leaves_a_symlinked_profile_and_its_target_alone(
+def test_compaction_leaves_a_symlinked_agent_home_and_its_target_alone(
     store, graded_benchmark, tmp_path
 ):
     run_id = offline_run(store, graded_benchmark)
-    assess_run(store, run_id)
+    grade_run(store, run_id)
     (root,) = attempt_roots(store, run_id)
-    outside = tmp_path / "outside-profile"
+    outside = tmp_path / "outside-agent-home"
     kept = [outside / "config" / "plugins" / "keep.txt", outside / "config" / "auth.json"]
     for path in kept:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("keep")
-    shutil.rmtree(root / "profile")
-    (root / "profile").symlink_to(outside, target_is_directory=True)
+    shutil.rmtree(root / "agent-home")
+    (root / "agent-home").symlink_to(outside, target_is_directory=True)
     working = [name for name in WORKING_DIRECTORIES if (root / name).is_dir()]
 
     compaction = compact_run(store, run_id)
 
     assert compaction.removed == tuple(f"attempts/{root.name}/{name}" for name in working)
-    assert (root / "profile").is_symlink()
+    assert (root / "agent-home").is_symlink()
     assert [path.read_text() for path in kept] == ["keep", "keep"]
 
 
@@ -164,7 +164,7 @@ def test_compaction_refuses_a_symlinked_attempt_directory(
     store, graded_benchmark, tmp_path, linked
 ):
     run_id = offline_run(store, graded_benchmark)
-    assess_run(store, run_id)
+    grade_run(store, run_id)
     (root,) = attempt_roots(store, run_id)
     moved = root if linked == "attempt" else root.parent
     outside = tmp_path / "outside"
@@ -178,9 +178,9 @@ def test_compaction_refuses_a_symlinked_attempt_directory(
 
 
 @pytest.mark.integration
-def test_compaction_refuses_a_captured_run_that_is_not_assessed(store, graded_benchmark):
+def test_compaction_refuses_a_captured_run_that_is_not_graded(store, graded_benchmark):
     run_id = offline_run(store, graded_benchmark)
-    with pytest.raises(InputError, match="not assessed"):
+    with pytest.raises(InputError, match="not graded"):
         compact_run(store, run_id)
     (root,) = attempt_roots(store, run_id)
     assert (root / "workspace").is_dir()
@@ -189,7 +189,7 @@ def test_compaction_refuses_a_captured_run_that_is_not_assessed(store, graded_be
 @pytest.mark.integration
 def test_compaction_refuses_a_run_whose_lock_is_held(store, graded_benchmark):
     run_id = offline_run(store, graded_benchmark)
-    assess_run(store, run_id)
+    grade_run(store, run_id)
     with RunStore(store.root).open(run_id), pytest.raises(LockBusyError):
         compact_run(store, run_id)
     (root,) = attempt_roots(store, run_id)
@@ -199,7 +199,7 @@ def test_compaction_refuses_a_run_whose_lock_is_held(store, graded_benchmark):
 @pytest.mark.integration
 def test_store_compact_writes_the_report_before_compacting(store, graded_benchmark, tmp_path):
     run_id = offline_run(store, graded_benchmark)
-    assess_run(store, run_id)
+    grade_run(store, run_id)
     reports = tmp_path / "reports"
     arguments = ["--store", str(store.root), "--json", "store", "compact", run_id]
     assert main([*arguments, "--report", str(reports)]) == 0

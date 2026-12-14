@@ -108,11 +108,11 @@ def test_wrong_state_shape_and_control_input_fail(tmp_path, monkeypatch):
             transport.paste("\x1b[A")
 
 
-def test_runtime_must_be_new_short_and_controller_owned(tmp_path, monkeypatch):
+def test_runtime_must_be_new_short_and_role_owned(tmp_path, monkeypatch):
     with pytest.raises(InputError, match="70 bytes"):
         TuiTestTerminal(Path("driver"), tmp_path / ("x" * 100))
     with terminal(tmp_path, monkeypatch) as transport:
-        transport.controller_pid = -1
+        transport.owner_pid = -1
         with pytest.raises(TransportError, match="original persistent"):
             transport.state()
 
@@ -141,7 +141,7 @@ def test_recorded_daemon_status_shapes(tmp_path, monkeypatch, name, code, runnin
         assert transport._call("daemon", "status")["running"] is running
 
 
-def test_subject_flags_follow_transport_option_boundary(tmp_path, monkeypatch, driver_plan):
+def test_agent_flags_follow_transport_option_boundary(tmp_path, monkeypatch, driver_plan):
     calls = []
 
     def run(command, root, **kwargs):
@@ -150,7 +150,7 @@ def test_subject_flags_follow_transport_option_boundary(tmp_path, monkeypatch, d
     def call(transport, *arguments, cleanup=False):
         calls.append(arguments)
         if arguments[0] == "run":
-            raise TransportError("fixture stopped before subject launch")
+            raise TransportError("fixture stopped before agent launch")
         return {"running": False}
 
     monkeypatch.setattr("dryheave.drivers.tui_test.run_command", run)
@@ -261,7 +261,7 @@ def test_dialog_keys_are_pressed_by_name_and_other_keys_are_refused(tmp_path, mo
 
 
 @pytest.mark.parametrize(("seconds", "polls"), [(180, 4000), (2400, 25000), (86400, 100000)])
-def test_poll_budget_scales_with_the_subject_time_budget(seconds, polls):
+def test_poll_budget_scales_with_the_agent_time_budget(seconds, polls):
     assert DriverLimits.for_duration(seconds).max_polls == polls
 
 
@@ -386,7 +386,7 @@ def test_launch_records_the_reported_version_and_keeps_every_recording(
 
     def call(transport, *arguments, cleanup=False):
         if arguments[0] == "run":
-            raise TransportError("fixture stopped before subject launch")
+            raise TransportError("fixture stopped before agent launch")
         return {"running": False}
 
     monkeypatch.setattr("dryheave.drivers.tui_test.run_command", run)

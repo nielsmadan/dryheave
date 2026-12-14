@@ -36,7 +36,7 @@ folders other agents can load the skills from. `--json` returns the paths,
 `skill_installs` (one entry per skill folder: its `target`, the skills it wrote in
 `changed`, the skills it left alone in `conflicts` with a `reason`, and an `error`
 when the whole folder failed), `git` (repository state, `gitignore`,
-`gitignore_added`, `git_commit`), the checkpoint fields `commit_paths`,
+`gitignore_added`, `gitattributes`, `gitattributes_added`, `git_commit`), the checkpoint fields `commit_paths`,
 `git_commit`, `message` and `commit` at the top level, and the same steps as
 `next`.
 `skills install` uses this workspace's `.agents/skills` directory, including from
@@ -46,7 +46,7 @@ Select a directory your operator agent actually discovers.
 The generated config contains:
 
 ```toml
-schema_version = 2
+schema_version = 3
 authoring = ".dryheave/authoring"
 store = ".dryheave/store"
 runtime = ".dryheave/rt"
@@ -55,6 +55,10 @@ skills = ".agents/skills"
 [git]
 commit = "ask"
 ```
+
+A workspace, store or bundle made by an older Dryheave is refused with a message
+naming the files and folders to remove to start fresh and the Dryheave commit
+whose CLI still reads them; there is no migration.
 
 ## Updating a workspace
 
@@ -85,24 +89,25 @@ committed:
 | Folder | Content |
 |---|---|
 | `voices/` | Voice drafts (`voices/NAME.json`; a taken name gets `-2`, `-3`, ...). |
-| `cases/NAME/` | `case.json`, `reference.patch` and metric scripts. `case draft` writes `cases/NAME/case.json` by default (`--name NAME`, default `case-<session>`; `--out PATH` overrides). |
+| `cases/NAME/` | A case folder: `case.toml`, `source.json`, `graders/` files, `solution.patch` and `starting_changes.patch`. `case draft` writes `cases/NAME/` by default (`--name NAME`, default `case-<session>`; `--out FOLDER` overrides). |
 | `reports/` | `report RUN` writes `reports/RUN.json` and `reports/RUN.html`; `bench` writes the same for its run. `report --html PATH` keeps writing only that file. |
 | `replays/` | Default `replay` output (`replays/<id>`). Scratch: git-ignored, never committed. |
 
 `.gitignore` lists `.dryheave/`, the workspace ownership record
 `.dryheave-workspace.json`, `__pycache__/`, tool caches and `replays/`;
-re-running `init` appends missing lines without touching your own. Problem
+re-running `init` appends missing lines without touching your own. `.gitattributes`
+gets `cases/**/*.patch -text` the same way, so git keeps patch bytes exact. Problem
 decisions record `--draft` paths relative to the workspace root.
 
 `init --git-commit ask|auto|off` (and `[git] commit`) controls the checkpoint
-commands (`voice create`, `case draft`, `case calibrate`, `case freeze`,
+commands (`voice create`, `case draft`, `case red-green`, `case freeze`,
 `problem freeze`, `bench`, `report`, `update`):
 
 - `ask` (default): nothing is committed (except init's first commit, above); the
   result lists `commit_paths` (workspace-relative POSIX paths) and the `message`
   so an operator can offer a commit.
 - `auto`: the command commits only those explicit paths, taken literally, with a fixed message
-  (`voice: create NAME`, `case: draft NAME`, `case: calibrate NAME`,
+  (`voice: create NAME`, `case: draft NAME`, `case: red-green NAME`,
   `case: freeze NAME`, `bench: RUN`, `report: RUN`, `workspace: update`). The commit is built in a
   temporary index seeded from HEAD, so unrelated staged, intent-to-add or unstaged
   changes are left alone and your index is only touched, for those paths, after the
@@ -117,12 +122,14 @@ commands (`voice create`, `case draft`, `case calibrate`, `case freeze`,
   paths leaves nothing to commit, and a commit-msg hook that empties the message
   aborts the commit.
   A merge in progress makes the commit fail,
-  `case freeze` commits the draft plus the hidden files and reference patch it
-  names (and, for a draft at `cases/NAME/case.json`, points the store alias `NAME`
+  `case freeze` commits the case folder's `case.toml`, `source.json`, `graders/`
+  files and patches (and, for a folder at `cases/NAME/`, points the store alias `NAME`
   at the new case ID, replacing an earlier target and reporting `alias`; the alias
-  lives in the store, is never committed, and `store alias set --replace` re-points it
-  by hand), `case calibrate` commits the `case.json` and referenced files of `cases/<REF>/` only when REF is a case folder
-  name (calibrating by case ID commits nothing), and nothing new to commit is a no-op. A failed commit
+  lives in the store and is never committed. If the alias cannot be set the case
+  stays frozen and the command fails naming the `store alias set NAME ID --replace`
+  command to retry), `case red-green` commits the same case folder files before its red/green
+  check is recorded (so a later `case freeze` of the unchanged folder usually has nothing new
+  to commit), and nothing new to commit is a no-op. A failed commit
   (hook rejection, missing identity) is reported under `commit.state = "failed"`
   with the error; the command's own work stays done.
 - `off`: nothing is offered or committed.

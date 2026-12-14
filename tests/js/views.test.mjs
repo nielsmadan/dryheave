@@ -8,7 +8,7 @@ installDom();
 const {
   attemptDetail,
   attemptsTable,
-  calibrationView,
+  redGreenView,
   caseDetail,
   compareView,
   overview,
@@ -32,7 +32,7 @@ const attempt = {
   raw_evidence: "available",
   capture_id: null,
   quarantine_id: null,
-  assessment_id: null,
+  grading_id: null,
   pairing_id: null,
   current_exclusions: [],
   roles: [],
@@ -63,7 +63,7 @@ test("evidence content that is base64 carries the same note the patch view gets"
     patch: null,
     evidence: {
       attempt_id: "attempt-1",
-      assessment_id: null,
+      grading_id: null,
       evidence_id: null,
       status: "ok",
       files: ["stderr.bin"],
@@ -90,7 +90,7 @@ test("utf-8 evidence content carries no base64 note", () => {
     patch: null,
     evidence: {
       attempt_id: "attempt-1",
-      assessment_id: null,
+      grading_id: null,
       evidence_id: null,
       status: "ok",
       files: ["stdout.txt"],
@@ -115,27 +115,27 @@ function resultWithGrading(overrides = {}) {
     graded_case_id: null,
     rubric_set: null,
     profile_id: null,
-    stand_in_id: null,
+    simulated_user_id: null,
     scoring_id: null,
     criteria_id: null,
     outcome: "pass",
     outcome_reason: "all_met",
-    eligible: true,
+    counted: true,
     phase: "finished",
-    exclusion_reasons: [],
+    not_counted_reasons: [],
     repetition: 1,
     seed: 1,
     created_at: null,
     accepted_turns: 1,
-    subject_seconds: 1,
+    agent_seconds: 1,
     setup_seconds: 1,
     previous_id: null,
     limitations: [],
     stop_reason: "done",
-    subject_observation: "completed",
+    agent_observation: "completed",
     evidence_complete: true,
     reviews: [],
-    audit: {
+    cheat_check: {
       input_integrity: "verified",
       capture_integrity: "verified",
       cleanup: "stopped",
@@ -146,27 +146,34 @@ function resultWithGrading(overrides = {}) {
     criteria: [
       {
         criterion_id: "quality",
-        kind: "judge",
-        required: true,
+        phase: null,
+        must: false,
+        source: "rubric",
         outcome: "pass",
+        verdict: null,
+        observation: "",
+        evidence: "",
         score: 1,
         error: null,
-        calibration: null,
+        red_green: null,
         execution: null,
       },
-    ],
-    facts: [
       {
-        fact_id: "asked",
-        kind: "requirement",
+        criterion_id: "asked",
         phase: "fix",
+        must: true,
+        source: "judge",
+        outcome: "pass",
         verdict: "met",
         observation: "The greeting asks first.",
         evidence: "greet.py:2",
-        source: "judge",
+        score: null,
+        error: null,
+        red_green: null,
+        execution: null,
       },
     ],
-    uncovered: [],
+    other_problems: [],
     metrics: [],
     fact_account: null,
     roles: [],
@@ -175,19 +182,21 @@ function resultWithGrading(overrides = {}) {
 }
 
 test("attemptDetail shows the judge's rationale for a criterion and each fact's final verdict", () => {
-  const subject = { ...attempt, result: resultWithGrading() };
+  const agent = { ...attempt, result: resultWithGrading() };
   const reasoning = {
     attempt_id: "attempt-1",
-    assessment_id: null,
+    grading_id: null,
     status: "ok",
     criteria: [{ criterion_id: "quality", rationale: "Judged on its merits." }],
   };
   const text = renderedText(
-    attemptDetail(subject, { reasoning, dialogue: null, patch: null, evidence: null, evidenceFile: null }, {}),
+    attemptDetail(agent, { reasoning, dialogue: null, patch: null, evidence: null, evidenceFile: null }, {}),
   );
   assert.match(text, /Judged on its merits\./);
   assert.match(text, /The greeting asks first\./);
-  assert.match(text, /qualityjudgerubricpass/);
+  assert.match(text, /qualityrubricrubricpass–/);
+  assert.match(text, /askedjudgemustpassmet/);
+  assert.match(text, /askedmetunknown/);
   assert.equal(text.includes("reasoning not included"), false);
 });
 
@@ -207,7 +216,7 @@ function lanes(overrides = {}) {
       conversation: [
         { turn: 1, role: "user", text: "Fix the greeting.", author: "initial", origin: null },
         { turn: 1, role: "assistant", text: "Done.", author: null, origin: null },
-        { turn: 2, role: "user", text: "No comma yet.", author: "stand_in", origin: "c-fix" },
+        { turn: 2, role: "user", text: "No comma yet.", author: "simulated_user", origin: "c-fix" },
       ],
       behind_the_scenes: [
         {
@@ -225,11 +234,11 @@ function lanes(overrides = {}) {
           rejection: null,
           inspection_id: "i-1",
           call_ids: ["j-one", "j-two"],
-          facts: [{ fact_id: "punctuation", verdict: "unmet", observation: "No comma.", evidence: "greet.py:2" }],
+          facts: [{ criterion_id: "punctuation", verdict: "unmet", observation: "No comma.", evidence: "greet.py:2" }],
           detail: null,
         },
         {
-          kind: "stand_in",
+          kind: "simulated_user",
           turn: 1,
           call_id: "c-fix",
           purpose: "fix_request",
@@ -247,20 +256,20 @@ function lanes(overrides = {}) {
         },
       ],
       gaps: {
-        assessed: true,
+        graded: true,
         facts: [
           {
-            fact_id: "punctuation",
-            kind: "requirement",
+            criterion_id: "punctuation",
+            must: true,
             phase: "fix",
             verdict: "unmet",
-            text: "Use a comma after Hello.",
+            user_knows: "Use a comma after Hello.",
             observation: "Still no comma.",
             evidence: "greet.py:2",
             source: "verifier",
           },
         ],
-        uncovered: [],
+        other_problems: [],
         unreached_phases: [],
       },
       notes: [],
@@ -278,8 +287,8 @@ test("attemptDetail renders the three review lanes in order", () => {
   const text = renderedText(nodes);
   assert.ok(text.indexOf("Conversation") < text.indexOf("Behind the scenes"));
   assert.ok(text.indexOf("Behind the scenes") < text.indexOf("Gaps"));
-  assert.match(text, /turn 2 · user \(stand-in c-fix\)/);
-  assert.match(text, /turn 1 · stand-in · fix request/);
+  assert.match(text, /turn 2 · user \(simulated user c-fix\)/);
+  assert.match(text, /turn 1 · simulated user · fix request/);
   assert.match(text, /HandedpunctuationCitedpunctuation/);
   assert.match(text, /Inspectioni-1Judge callsj-one, j-twoStatuscompletedUnmetpunctuation/);
   assert.match(text, /Judge callsj-one, j-two/);
@@ -289,22 +298,22 @@ test("attemptDetail renders the three review lanes in order", () => {
   assert.match(text, /fail \(unmet\)/);
 });
 
-test("the review card says when lanes are empty or not assessed", () => {
+test("the review card says when lanes are empty or not graded", () => {
   const empty = lanes({
     conversation: [],
     behind_the_scenes: [],
-    gaps: { assessed: false, facts: [], uncovered: [], unreached_phases: [] },
+    gaps: { graded: false, facts: [], other_problems: [], unreached_phases: [] },
   });
   const text = renderedText(
     attemptDetail(attempt, { review: empty, reasoning: null, dialogue: null, patch: null, evidence: null, evidenceFile: null }, {}),
   );
   assert.match(text, /No conversation retained\./);
   assert.match(text, /Nothing happened behind the scenes\./);
-  assert.match(text, /Not assessed yet\./);
-  const met = lanes({ gaps: { assessed: true, facts: [], uncovered: [], unreached_phases: [] } });
+  assert.match(text, /Not graded yet\./);
+  const met = lanes({ gaps: { graded: true, facts: [], other_problems: [], unreached_phases: [] } });
   assert.match(
     renderedText(attemptDetail(attempt, { review: met }, {})),
-    /No gaps: every fact was met and nothing is uncovered\./,
+    /No gaps: every criterion was met and no other problems were found\./,
   );
 });
 
@@ -321,13 +330,13 @@ test("attemptDetail lists workflow events in order and falls back without a work
     inspections: 1,
     fix_requests: 1,
     dialogs_answered: 0,
-    first_inspection: "passed",
+    right_first_time: "passed",
     final_inspection: "passed",
     inspection_seconds: 5,
     events: [
-      { step_id: "review", kind: "prompt", outcome: "sent", turn: 1, failed_criteria: [], call_ids: [], seconds: null },
+      { follow_up_id: "review", kind: "prompt", outcome: "sent", turn: 1, failed_criteria: [], call_ids: [], seconds: null },
       {
-        step_id: "check",
+        follow_up_id: "check",
         kind: "inspect",
         outcome: "failed",
         turn: 1,
@@ -335,8 +344,8 @@ test("attemptDetail lists workflow events in order and falls back without a work
         call_ids: [],
         seconds: 2,
       },
-      { step_id: "check", kind: "inspect", outcome: "fix_requested", turn: 1, failed_criteria: ["greeting"], call_ids: [], seconds: null },
-      { step_id: "check", kind: "inspect", outcome: "passed", turn: 2, failed_criteria: [], call_ids: [], seconds: 3 },
+      { follow_up_id: "check", kind: "inspect", outcome: "fix_requested", turn: 1, failed_criteria: ["greeting"], call_ids: [], seconds: null },
+      { follow_up_id: "check", kind: "inspect", outcome: "passed", turn: 2, failed_criteria: [], call_ids: [], seconds: 3 },
     ],
   };
   const withWorkflow = { ...attempt, result: resultWithGrading({ workflow }) };
@@ -360,28 +369,28 @@ test("attemptDetail keeps hostile judge rationale, fact text and metric values i
         values: [{ metric_id: hostile, label: hostile, value: hostile, unit: hostile, better: hostile }],
       },
     ],
-    uncovered: [hostile],
+    other_problems: [hostile],
     fact_account: {
-      independence: 1,
-      stand_in_replies: 1,
+      unaided_score: 1,
+      user_replies: 1,
       fix_rounds: 0,
       reached_phases: [hostile],
       unreached_phases: [],
       corrections: [{ phase: hostile, rounds: 2, raised: [hostile] }],
       facts: [
-        { fact_id: hostile, kind: "requirement", phase: hostile, credit: "own", raised: 0, elicited: false, first_inspection: null, regressions: 0 },
+        { criterion_id: hostile, must: true, phase: hostile, credit: "unprompted", raised: 0, mentioned: false, right_first_time: null, regressions: 0 },
       ],
     },
   });
-  const subject = { ...attempt, result };
+  const agent = { ...attempt, result };
   const reasoning = {
     attempt_id: "attempt-1",
-    assessment_id: null,
+    grading_id: null,
     status: "ok",
     criteria: [{ criterion_id: "quality", rationale: hostile }],
   };
   const nodes = attemptDetail(
-    subject,
+    agent,
     { reasoning, dialogue: null, patch: null, evidence: null, evidenceFile: null },
     {},
   );
@@ -440,46 +449,35 @@ test("the run list and the focused target line show labels with their ids", () =
   );
 });
 
-function calibration(cursor) {
+function redGreen(unreadable) {
   return {
     run_id: RUN,
     experiment_id: EXPERIMENT,
     input_error: null,
-    calibrations: {},
-    scan: {
-      complete: cursor === null,
-      scanned: 4,
-      unreadable: 0,
-      attempted: 1,
-      verified: 1,
-      next_cursor: cursor,
-    },
+    red_green: {},
+    unreadable_cases: unreadable,
   };
 }
 
-test("a truncated calibration scan offers a control that continues it", () => {
+test("the red/green view lists each frozen case's record and names unreadable cases", () => {
   const entries = [
     {
-      calibration_id: "1".repeat(64),
+      red_green_id: "1".repeat(64),
       case_id: CASE,
       verification: "verified",
-      status: "demonstrated",
+      status: "passed",
       created_at: null,
       evidence_complete: true,
       omissions: [],
       reason: null,
     },
   ];
-  const truncated = calibrationView(calibration("9".repeat(64)), entries, { [CASE]: ["task"] });
-  const buttons = matching(truncated, (node) => node.getAttribute?.("data-scan") === "continue");
-  assert.equal(buttons.length, 1);
-  assert.equal(buttons[0].textContent, "Continue scan");
-  assert.match(renderedText(truncated), new RegExp(`${CASE} \\(label task\\)`));
-  const complete = calibrationView(calibration(null), entries, {});
-  assert.equal(
-    matching(complete, (node) => node.getAttribute?.("data-scan") === "continue").length,
-    0,
-  );
+  const view = redGreenView(redGreen(["d".repeat(64)]), entries, { [CASE]: ["task"] });
+  const text = renderedText(view);
+  assert.match(text, new RegExp(`${CASE} \\(label task\\)`));
+  assert.match(text, /passed/);
+  assert.match(text, new RegExp(`Unreadable frozen case\\(s\\): ${"d".repeat(64)}`));
+  assert.match(renderedText(redGreenView(redGreen([]), [], {})), /No red\/green record matched/);
 });
 
 const HOSTILE = [
@@ -550,12 +548,12 @@ function fixtures(next) {
     attempts: 2,
     completed: 2,
     scored: 2,
-    eligible: 1,
-    eligible_passes: 1,
-    eligible_completion_rate: 0.5,
-    audit_excluded: 1,
-    subjects_reporting_completion: 1,
-    exclusion_reasons: { [next()]: 1 },
+    counted: 1,
+    counted_passes: 1,
+    counted_completion_rate: 0.5,
+    cheat_check_excluded: 1,
+    agents_reporting_completion: 1,
+    not_counted_reasons: { [next()]: 1 },
     durations: distribution,
     input_tokens: distribution,
     output_tokens: distribution,
@@ -568,24 +566,24 @@ function fixtures(next) {
   const result = {
     case_id: next(),
     profile_id: next(),
-    stand_in_id: next(),
+    simulated_user_id: next(),
     scoring_id: next(),
     criteria_id: next(),
     outcome: next(),
     outcome_reason: next(),
-    eligible: false,
+    counted: false,
     phase: next(),
-    exclusion_reasons: [next()],
+    not_counted_reasons: [next()],
     repetition: 1,
     seed: 2,
     created_at: next(),
     accepted_turns: 3,
-    subject_seconds: 1.5,
+    agent_seconds: 1.5,
     setup_seconds: 0.5,
     previous_id: next(),
     limitations: [next()],
     stop_reason: next(),
-    subject_observation: next(),
+    agent_observation: next(),
     evidence_complete: false,
     reviews: [
       {
@@ -596,7 +594,7 @@ function fixtures(next) {
         reviewed_at: next(),
       },
     ],
-    audit: {
+    cheat_check: {
       input_integrity: next(),
       capture_integrity: next(),
       cleanup: next(),
@@ -615,16 +613,16 @@ function fixtures(next) {
     criteria: [
       {
         criterion_id: next(),
-        kind: next(),
-        required: true,
+        phase: "fix",
+        must: true,
+        source: next(),
         outcome: next(),
+        verdict: "unmet",
+        observation: next(),
+        evidence: next(),
         score: 0.5,
         error: next(),
-        calibration: {
-          status: next(),
-          baseline: { outcome: next() },
-          reference: { outcome: next() },
-        },
+        red_green: next(),
         execution: {
           execution_observed: true,
           returncode: 0,
@@ -637,7 +635,7 @@ function fixtures(next) {
     ],
     roles: [role()],
   };
-  const subject = {
+  const agent = {
     attempt_id: next(),
     trial_id: next(),
     variant: next(),
@@ -646,14 +644,14 @@ function fixtures(next) {
     raw_evidence: next(),
     capture_id: next(),
     quarantine_id: next(),
-    assessment_id: next(),
+    grading_id: next(),
     pairing_id: next(),
     current_exclusions: [next()],
     roles: [role()],
     result,
   };
   return {
-    attempt: subject,
+    attempt: agent,
     report: {
       run_id: next(),
       experiment_id: next(),
@@ -662,7 +660,7 @@ function fixtures(next) {
       scheduled_trials: 2,
       unstarted_trials: [next()],
       input_error: next(),
-      attempts: [subject],
+      attempts: [agent],
       groups: [group()],
       portable: true,
       omissions: [next()],
@@ -697,7 +695,7 @@ function fixtures(next) {
         status: next(),
         reason: next(),
         reason_code: next(),
-        assessment_id: next(),
+        grading_id: next(),
         evidence_id: next(),
         files: [next()],
         omissions: [next()],
@@ -732,26 +730,26 @@ function fixtures(next) {
               rejection: next(),
               inspection_id: next(),
               facts: [
-                { fact_id: next(), verdict: next(), observation: next(), evidence: next() },
+                { criterion_id: next(), verdict: next(), observation: next(), evidence: next() },
               ],
               detail: next(),
             },
           ],
           gaps: {
-            assessed: true,
+            graded: true,
             facts: [
               {
-                fact_id: next(),
-                kind: next(),
+                criterion_id: next(),
+                must: true,
                 phase: next(),
                 verdict: next(),
-                text: next(),
+                user_knows: next(),
                 observation: next(),
                 evidence: next(),
                 source: next(),
               },
             ],
-            uncovered: [next()],
+            other_problems: [next()],
             unreached_phases: [next()],
           },
           notes: [next()],
@@ -781,28 +779,21 @@ function fixtures(next) {
           stage: next(),
           capture_id: next(),
           quarantine_id: next(),
-          assessment_id: next(),
+          grading_id: next(),
         },
       ],
     },
-    calibration: {
+    redGreen: {
       view: {
         run_id: next(),
         experiment_id: next(),
         input_error: next(),
-        calibrations: {},
-        scan: {
-          complete: false,
-          scanned: 2,
-          unreadable: 1,
-          attempted: 1,
-          verified: 1,
-          next_cursor: next(),
-        },
+        red_green: {},
+        unreadable_cases: [next()],
       },
       entries: [
         {
-          calibration_id: next(),
+          red_green_id: next(),
           case_id: next(),
           verification: next(),
           status: next(),
@@ -867,7 +858,7 @@ function render(data) {
     attemptsTable([data.attempt], data.attempt.attempt_id),
     ...attemptDetail(data.attempt, data.details, {}),
     ...progressView(data.progress, {}),
-    ...calibrationView(data.calibration.view, data.calibration.entries, {}),
+    ...redGreenView(data.redGreen.view, data.redGreen.entries, {}),
     ...compareView(data.comparison, {}),
     runList(data.rows, data.rows[0].run_id, {}),
     stateCard("error", data.report.input_error),
@@ -955,12 +946,12 @@ function group(variant, extra = {}) {
     attempts: 2,
     completed: 2,
     scored: 2,
-    eligible: 2,
-    eligible_passes: 1,
-    eligible_completion_rate: 0.5,
-    audit_excluded: 0,
-    subjects_reporting_completion: 1,
-    exclusion_reasons: {},
+    counted: 2,
+    counted_passes: 1,
+    counted_completion_rate: 0.5,
+    cheat_check_excluded: 0,
+    agents_reporting_completion: 1,
+    not_counted_reasons: {},
     durations: distribution,
     input_tokens: distribution,
     output_tokens: distribution,
@@ -985,7 +976,7 @@ test("resultsView renders old-shape groups as not measured rather than crash", (
   assert.match(text, /No fact results are retained/);
   assert.match(text, /No case metrics are retained/);
   assert.match(text, /Total input tokens \(all retained attempts, retries included\)[^|]*unknown/);
-  assert.match(text, /Independence/);
+  assert.match(text, /Unaided score/);
 });
 
 test("resultsView renders the backend's group price basis and fact summary", () => {
@@ -1002,30 +993,31 @@ test("resultsView renders the backend's group price basis and fact summary", () 
       outcomes: { fail: 1, pass: 1 },
       outcome_reasons: { all_met: 1, unmet: 1 },
       pass_rate: 0.5,
-      independence: distribution,
+      unaided_score: distribution,
       corrections: distribution,
       unreached_attempts: 0,
-      uncovered: 3,
+      other_problems: 3,
       facts: [
         {
           case_id: CASE,
-          fact_id: "budget",
-          kind: "requirement",
+          criterion_id: "budget",
+          must: true,
           phase: "fix",
           attempts: 2,
           met: 1,
           unmet: 1,
           unclear: 0,
           disputed: 0,
-          own: 0,
-          elicited: 1,
-          corrected: 0,
+          unprompted: 0,
+          mentioned: 1,
+          nudged: 0,
+          missed: 1,
           unreached: 0,
           raised: 1,
           raised_rate: 0.5,
-          first_inspection_met: 0,
+          right_first_time_met: 0,
           first_inspected: 2,
-          first_inspection_met_rate: 0,
+          right_first_time_met_rate: 0,
           regressions: 0,
         },
       ],
@@ -1035,14 +1027,14 @@ test("resultsView renders the backend's group price basis and fact summary", () 
   assert.match(text, /cost kinds estimated×2 · model basis observed×2 · currencies USD · price tables v1/);
   assert.match(text, /sd 1\.0000 USD/);
   assert.match(text, /fail 1, pass 1 \(all_met 1, unmet 1\)/);
-  assert.match(text, /met 1\/2 · own 0, asked 1, corrected 0, unmet 1, unreached 0 · raised 50\.0%/);
+  assert.match(text, /met 1\/2 · unprompted 0, mentioned 1, nudged 0, missed 1, unreached 0 · raised 50\.0%/);
   const rows = matching(resultsView(report({ groups: [haiku] }), {}), (node) => node.nodeName === "TR")
     .map((row) => renderedText([row]));
-  assert.ok(rows.includes("Uncovered problems3"));
+  assert.ok(rows.includes("Other problems3"));
 });
 
-test("attemptsTable shows each attempt's reported eligibility", () => {
-  const text = renderedText(attemptsTable([{ ...attempt, eligibility: "ungraded" }], null));
+test("attemptsTable shows each attempt's reported counting", () => {
+  const text = renderedText(attemptsTable([{ ...attempt, counting: "ungraded" }], null));
   assert.match(text, /ungraded/);
 });
 
@@ -1073,30 +1065,31 @@ test("resultsView keeps hostile criterion, fact and metric ids as text", () => {
       outcomes: { pass: 1 },
       outcome_reasons: {},
       pass_rate: 1,
-      independence: distribution,
+      unaided_score: distribution,
       corrections: distribution,
       unreached_attempts: 0,
-      uncovered: 0,
+      other_problems: 0,
       facts: [
         {
           case_id: CASE,
-          fact_id: hostile,
-          kind: "requirement",
+          criterion_id: hostile,
+          must: true,
           phase: hostile,
           attempts: 1,
           met: 1,
           unmet: 0,
           unclear: 0,
           disputed: 0,
-          own: 1,
-          elicited: 0,
-          corrected: 0,
+          unprompted: 1,
+          mentioned: 0,
+          nudged: 0,
+          missed: 0,
           unreached: 0,
           raised: 0,
           raised_rate: 0,
-          first_inspection_met: 0,
+          right_first_time_met: 0,
           first_inspected: 0,
-          first_inspection_met_rate: null,
+          right_first_time_met_rate: null,
           regressions: 0,
         },
       ],
@@ -1112,35 +1105,35 @@ function caseView(extra = {}) {
   return {
     case_id: CASE,
     title: "Fix the greeting",
-    initial_prompt: "Fix the greeting; ask which punctuation to use.",
+    opening_prompt: "Fix the greeting; ask which punctuation to use.",
     phases: ["fix", "docs"],
-    facts: [
+    criteria: [
       {
-        fact_id: "greeting",
-        kind: "requirement",
+        criterion_id: "greeting",
+        must: true,
         phase: "fix",
-        disclosure: "on_request",
-        text: "The greeting prints the expected text.",
-        check: null,
+        user_knows: "The greeting prints the expected text.",
+        user_volunteers: false,
+        pass_if: null,
         verifier: { argv: ["python3", "{verifier}/check.py"], cwd: ".", timeout_seconds: 60, max_output_bytes: 1024, environment: [] },
       },
       {
-        fact_id: "punctuation",
-        kind: "optional",
+        criterion_id: "punctuation",
+        must: false,
         phase: "docs",
-        disclosure: "proactive",
-        text: "Use a comma.",
-        check: "The README shows Hello, NAME.",
+        user_knows: "Use a comma.",
+        user_volunteers: true,
+        pass_if: "The README shows Hello, NAME.",
         verifier: null,
       },
-      { fact_id: "team", kind: "context", phase: null, disclosure: "on_request", text: "The team likes commas.", check: null, verifier: null },
     ],
-    workflow: [{ step_id: "review", after_phase: "fix", prompt: "/review the change", slash: true }],
+    background: ["The team likes commas."],
+    follow_ups: [{ follow_up_id: "fix-follow-up-1", phase: "fix", prompt: "/review the change", if_asked: null, slash: true }],
     rubrics: [
       { criterion_id: "quality", rubric: "The greeting keeps its interface.", origin: "case" },
       { criterion_id: "code-quality", rubric: "Default code quality rubric.", origin: "default" },
     ],
-    disabled_rubrics: ["test-quality"],
+    skip_defaults: ["test-quality"],
     metrics: [
       {
         metrics_id: "greeting-metrics",
@@ -1148,28 +1141,28 @@ function caseView(extra = {}) {
         command: { argv: ["python3", "measure.py"], cwd: ".", timeout_seconds: 60, max_output_bytes: 1024, environment: [] },
       },
     ],
-    budgets: { subject_seconds: 180, setup_seconds: 120 },
-    tool_requirements: ["edit"],
+    limits: { agent_seconds: 180, setup_seconds: 120 },
+    required_tools: ["edit"],
     repository_id: "r".repeat(64),
-    persona_id: "p".repeat(64),
-    baseline_commit: "f".repeat(40),
-    reference_patch: true,
+    voice_id: "p".repeat(64),
+    starting_commit: "f".repeat(40),
+    solution_patch: true,
     ...extra,
   };
 }
 
-test("caseDetail renders phases, facts with kinds and checks, prompt steps, rubrics and metrics", () => {
+test("caseDetail renders phases, criteria with kinds and checks, follow-ups, rubrics and metrics", () => {
   const nodes = caseDetail(caseView(), {});
   const text = renderedText(nodes);
   assert.match(text, /Fix the greeting/);
   assert.match(text, /fix \u2192 docs/);
   const rows = matching(nodes, (node) => node.nodeName === "TR").map((row) => renderedText([row]));
-  assert.ok(rows.includes("greetingrequirementfixon_requestThe greeting prints the expected text.verifier: python3 {verifier}/check.py"));
-  assert.ok(rows.includes("punctuationoptionaldocsproactiveUse a comma.The README shows Hello, NAME."));
-  assert.ok(rows.includes("teamcontext–on_requestThe team likes commas.not graded"));
-  assert.ok(rows.includes("reviewfixslash command/review the change"));
+  assert.ok(rows.includes("greetingmustfixwhen askedThe greeting prints the expected text.verifier: python3 {verifier}/check.py"));
+  assert.ok(rows.includes("punctuationnice-to-havedocsvolunteersUse a comma.The README shows Hello, NAME."));
+  assert.match(text, /Background the simulated user may mention: The team likes commas\./);
+  assert.ok(rows.includes("fix-follow-up-1fixslash command/review the change"));
   assert.ok(rows.includes("code-qualitydefaultDefault code quality rubric."));
-  assert.match(text, /test-quality/);
+  assert.match(text, /Skipped default rubrics: test-quality\./);
   assert.match(text, /greeting-metrics/);
   assert.match(text, /measure\.py/);
 });
@@ -1181,9 +1174,11 @@ test("caseDetail reports an empty state without a case and keeps hostile text in
   const nodes = caseDetail(
     caseView({
       title: hostile,
-      initial_prompt: hostile,
-      facts: [{ fact_id: "x", kind: "requirement", phase: "fix", disclosure: "on_request", text: hostile, check: hostile, verifier: null }],
-      workflow: [{ step_id: "review", after_phase: "fix", prompt: hostile }],
+      opening_prompt: hostile,
+      criteria: [
+        { criterion_id: "x", must: true, phase: "fix", user_knows: hostile, user_volunteers: false, pass_if: hostile, verifier: null },
+      ],
+      follow_ups: [{ follow_up_id: "fix-follow-up-1", phase: "fix", prompt: hostile, if_asked: null, slash: false }],
     }),
     {},
   );
@@ -1195,7 +1190,7 @@ test("caseDetail reports an empty state without a case and keeps hostile text in
 test("resultsView opens with an agent summary of each variant and its latest attempts", () => {
   const measures = { turns: 2, seconds: 269.5, tokens: 1548589, cost: 0.906648, currency: "USD" };
   const sonnet = group("sonnet-high", {
-    topline: { attempts: 1, ...measures, passes: 0, graded: 1, independence: 0.75, corrections: 2 },
+    topline: { attempts: 1, ...measures, passes: 0, graded: 1, unaided_score: 0.75, corrections: 2 },
   });
   const latest = {
     ...attempt,
@@ -1206,7 +1201,7 @@ test("resultsView opens with an agent summary of each variant and its latest att
       ...measures,
       outcome: "fail",
       outcome_reason: "budget_exhausted",
-      independence: 0.75,
+      unaided_score: 0.75,
       corrections: 2,
     },
   };
@@ -1214,7 +1209,7 @@ test("resultsView opens with an agent summary of each variant and its latest att
   const nodes = resultsView(report({ groups: [sonnet], attempts: [retried, latest] }), {});
   const rows = matching(nodes[0], (node) => node.nodeName === "TR").map((row) => renderedText(row));
   assert.deepEqual(rows, [
-    "Variant / attemptOutcomeIndependenceTurnsFirst checkCorrectionsWorkflowTimeTokensCost",
+    "Variant / attemptOutcomeUnaided scoreTurnsRight first timeCorrectionsWorkflowTimeTokensCost",
     "sonnet-high · mean of 10/10.752–2.00–4m 30s1.55M$0.91",
     "a-4ff97565…✗ budget_exhausted0.752–2–4m 30s1.55M$0.91",
   ]);
@@ -1227,19 +1222,19 @@ test("resultsView opens with an agent summary of each variant and its latest att
 
 test("resultsView ends the summary with the pilot floor row and its budget", () => {
   const measures = { turns: 4, seconds: 60, tokens: 1000, cost: 1.5, currency: "USD" };
-  const topline = (passes) => ({ attempts: 1, ...measures, passes, graded: 1, independence: 1, corrections: 0 });
+  const topline = (passes) => ({ attempts: 1, ...measures, passes, graded: 1, unaided_score: 1, corrections: 0 });
   const sonnet = group("sonnet-high", { topline: topline(0) });
   const floor = {
     run_id: RUN,
     label: "pilot (n=1)",
-    budget: { max_turns: 60, stand_in_replies: 40, max_inspections: 20 },
+    budget: { max_turns: 60, max_user_replies: 40, max_inspections: 20 },
     group: group("pilot", { topline: topline(1) }),
   };
   const nodes = resultsView(report({ groups: [sonnet], attempts: [], floor }), {});
   const rows = matching(nodes[0], (node) => node.nodeName === "TR").map((row) => renderedText(row));
   assert.equal(rows.length, 3);
   assert.ok(
-    rows[2].startsWith("pilot (n=1) · floor · budget 60 turns, 40 stand-in replies, 20 inspections"),
+    rows[2].startsWith("pilot (n=1) · floor · budget 60 turns, 40 simulated user replies, 20 inspections"),
     rows[2],
   );
 });
@@ -1252,8 +1247,8 @@ test("resultsView renders workflow topline cells matching the Python renderer's 
       ...measures,
       passes: 1,
       graded: 1,
-      first_inspection_passes: 1,
-      first_inspection_attempts: 1,
+      right_first_time_passes: 1,
+      right_first_time_attempts: 1,
       corrections: 1,
       workflows_completed: 1,
       workflow_attempts: 1,
@@ -1268,7 +1263,7 @@ test("resultsView renders workflow topline cells matching the Python renderer's 
       ...measures,
       outcome: "pass",
       outcome_reason: "all_met",
-      first_inspection: "passed",
+      right_first_time: "passed",
       corrections: 1,
       workflow: "2/2",
     },
@@ -1276,7 +1271,7 @@ test("resultsView renders workflow topline cells matching the Python renderer's 
   const nodes = resultsView(report({ groups: [sonnet], attempts: [latest] }), {});
   const rows = matching(nodes[0], (node) => node.nodeName === "TR").map((row) => renderedText(row));
   assert.deepEqual(rows, [
-    "Variant / attemptOutcomeIndependenceTurnsFirst checkCorrectionsWorkflowTimeTokensCost",
+    "Variant / attemptOutcomeUnaided scoreTurnsRight first timeCorrectionsWorkflowTimeTokensCost",
     "sonnet-high · mean of 11/1–21/11.001/115s1.0k$1.50",
     "a-4ff97565…✓–2✓12/215s1.0k$1.50",
   ]);

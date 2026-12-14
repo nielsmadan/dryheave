@@ -33,7 +33,6 @@ from dryheave.authoring_catalog import (
     UserMessageProfile,
     ValidationReference,
     VoiceCandidate,
-    VoiceDraft,
     VoiceEvidence,
     VoiceRecord,
     edit_catalog,
@@ -41,17 +40,29 @@ from dryheave.authoring_catalog import (
     save_catalog,
     selection_for,
     voice_for,
+    voice_ids,
 )
-from dryheave.cases import CaseDraft, freeze_case, read_draft, validate_case
+from dryheave.case_file import (
+    CASE_FILE,
+    SOURCE_FILE,
+    CaseFolder,
+    case_fingerprint,
+    case_folder_files,
+    case_root,
+    folder_file_limit,
+    read_case_folder,
+)
+from dryheave.cases import check_case_folder, resolve_voice
 from dryheave.errors import ConflictError, InputError
 from dryheave.filesystem import atomic_write, read_bytes
 from dryheave.logs.base import EvidenceExcerpt, ImportLimits, LogEvent, Session, recorded_cwd
 from dryheave.logs.service import AGENT_OPTIONS, import_session, verify_evidence
 from dryheave.models import AgentKind, Name, ObjectKind, StrictModel
-from dryheave.personas import freeze_persona, load_frozen_persona
+from dryheave.red_green import case_name, freeze_case
 from dryheave.repositories import load_repository
 from dryheave.serialization import canonical_json, digest, validation_message
 from dryheave.storage import ObjectStore
+from dryheave.voices import Voice, check_voice, freeze_voice, load_frozen_voice, voice_alias
 
 MAX_SELECTED_SESSIONS = 24
 MAX_VOICE_EXAMPLES = 32
@@ -226,7 +237,7 @@ def metadata_page(
         "text_offset": query.text_offset,
         "text_next_offset": end if end < len(serialized) else None,
         "truncated": query.text_offset > 0 or end < len(serialized),
-        "warning": "Recorded metadata is curator evidence; verify historical baseline and dirty state before reuse.",
+        "warning": "Recorded metadata is curator evidence; verify historical starting commit and dirty state before reuse.",
     }
 
 
@@ -325,7 +336,9 @@ def record_decision(
             )
         _verify_range(store, selection_for(catalog, request.selection_id), decision)
         if decision.state == "drafted":
-            _check_draft(store, decision, read_draft(_draft_path(draft_root, decision)), request)
+            _check_draft(
+                store, decision, read_case_folder(_draft_path(draft_root, decision)), request
+            )
         request = _revise(request)
         request = request.model_copy(
             update={"decisions": request.decisions | {decision.name: decision}}
@@ -344,13 +357,14 @@ def record_gap(root: Path, reference: str, gap: str, *, expected_revision: int) 
 def _draft_path(draft_root: Path, decision: ProblemDecision) -> Path:
     if decision.draft_path is None:
         raise InputError("Candidate has no case draft; record a drafted decision first.")
-    return draft_root / decision.draft_path
+    return case_root(draft_root / decision.draft_path)
 
 
 def _check_draft(
-    store: ObjectStore, decision: ProblemDecision, draft: CaseDraft, request: ProblemRequest
+    store: ObjectStore, decision: ProblemDecision, folder: CaseFolder, request: ProblemRequest
 ) -> None:
-    if (draft.source_session_id, draft.start_event, draft.end_event) != (
+    source = folder.source
+    if (source.session, source.from_event, source.to_event) != (
         decision.session_id,
         decision.start_event,
         decision.end_event,
@@ -358,19 +372,14 @@ def _check_draft(
         raise InputError(
             "Case provenance must match the curated candidate session and event boundaries."
         )
-    evidence = (*draft.evidence, *(item for fact in draft.allowed_facts for item in fact.evidence))
     session = store.load(decision.session_id, Session, kind=ObjectKind.SESSION)
     ids = [event.event_id for event in session.events]
     selected = set(ids[ids.index(decision.start_event) : ids.index(decision.end_event) + 1])
-    if any(
-        item.session_id != decision.session_id or item.event_id not in selected for item in evidence
-    ):
-        raise InputError("Case evidence must stay inside the curated candidate range.")
+    if any(quote.event not in selected for quotes in source.quotes.values() for quote in quotes):
+        raise InputError("Case quotes must stay inside the curated candidate range.")
     if decision.dirty_state == "unknown":
         raise InputError("Resolve the historical dirty state before recording a drafted candidate.")
-    if draft.repository_id is None:
-        raise InputError("A drafted candidate requires an explicit historical repository snapshot.")
-    repository = load_repository(store, draft.repository_id)
+    repository = load_repository(store, source.repository)
     if (decision.dirty_state == "patch") != (repository.patch_file is not None):
         raise InputError("Dirty-state decision must match the snapshot's initial patch.")
     if request.micro_bug and not decision.micro_bug_rationale:
@@ -382,44 +391,29 @@ def _check_draft(
 @contextmanager
 def _snapshot(
     root: Path, draft_root: Path, decision: ProblemDecision
-) -> Iterator[tuple[CaseDraft, Path, str]]:
-    path = _draft_path(draft_root, decision)
-    original = read_draft(path)
+) -> Iterator[tuple[CaseFolder, str]]:
+    original = read_case_folder(_draft_path(draft_root, decision))
+    names = (CASE_FILE, SOURCE_FILE, *case_folder_files(original))
     contents = {
-        name: read_bytes(path.parent / source, limit=16 * 1024 * 1024)
-        for name, source in original.hidden_files.items()
+        name: read_bytes(original.root / name, limit=folder_file_limit(original.case, name))
+        for name in names
     }
-    reference = (
-        read_bytes(path.parent / original.reference_patch, limit=16 * 1024 * 1024)
-        if original.reference_patch
-        else None
-    )
-    fingerprint = digest(
-        canonical_json(
-            {
-                "decision": decision.model_dump(
-                    mode="json", exclude={"validation", "case_id", "state"}
-                ),
-                "draft": original.model_dump(mode="json"),
-                "files": {name: digest(content) for name, content in contents.items()},
-                "reference_patch": digest(reference) if reference is not None else None,
-            }
-        )
-    )
     with TemporaryDirectory(prefix=".validation-", dir=root) as temporary:
-        target = Path(temporary)
-        mapped = {name: f"input-{index}" for index, name in enumerate(contents)}
+        target = Path(temporary) / "case"
         for name, content in contents.items():
-            atomic_write(target / mapped[name], content, replace=False)
-        if reference is not None:
-            atomic_write(target / "reference.patch", reference, replace=False)
-        draft = original.model_copy(
-            update={
-                "hidden_files": mapped,
-                "reference_patch": "reference.patch" if reference is not None else None,
-            }
+            atomic_write(target / name, content, replace=False)
+        folder = read_case_folder(target)
+        fingerprint = digest(
+            canonical_json(
+                {
+                    "decision": decision.model_dump(
+                        mode="json", exclude={"validation", "case_id", "state"}
+                    ),
+                    "case": case_fingerprint(folder),
+                }
+            )
         )
-        yield draft, target, fingerprint
+        yield folder, fingerprint
 
 
 def validate_problem(  # noqa: PLR0913
@@ -439,10 +433,11 @@ def validate_problem(  # noqa: PLR0913
             raise InputError("Select a drafted candidate from problem inspect.")
         selection = selection_for(catalog, request.selection_id)
         _verify_range(store, selection, decision)
-        with _snapshot(root, draft_root, decision) as (draft, directory, fingerprint):
-            _check_draft(store, decision, draft, request)
-            persona = draft.persona or load_frozen_persona(store, draft.persona_id or "")
-            verify_voice(store, selection, persona.examples)
+        voices = voice_ids(catalog)
+        with _snapshot(root, draft_root, decision) as (folder, fingerprint):
+            _check_draft(store, decision, folder, request)
+            voice = load_frozen_voice(store, resolve_voice(store, folder.case.voice, voices))
+            verify_voice(store, selection, voice.examples)
             if freeze and (
                 decision.validation is None
                 or decision.validation.request_revision != request.revision
@@ -451,15 +446,18 @@ def validate_problem(  # noqa: PLR0913
                 raise ConflictError(
                     "Authoring validation is missing or stale; run problem validate again."
                 )
-            issues = validate_case(store, draft, directory)
-            if issues:
-                raise InputError("; ".join(issues))
+            check_case_folder(store, folder.root, voices)
             request = _revise(request)
             if freeze:
                 decision = decision.model_copy(
                     update={
                         "state": "frozen",
-                        "case_id": freeze_case(store, draft, directory),
+                        "case_id": freeze_case(
+                            store,
+                            folder.root,
+                            voices,
+                            name=case_name(_draft_path(draft_root, decision)),
+                        ),
                         "validation": None,
                     }
                 )
@@ -698,50 +696,57 @@ def resolve_voice_name(catalog: AuthoringCatalog, name: str | None) -> str:
 
 
 def create_voice(
-    store: ObjectStore, root: Path, name: str, draft: VoiceDraft, *, expected_revision: int
+    store: ObjectStore, root: Path, voice: Voice, *, expected_revision: int
 ) -> AuthoringCatalog:
     with edit_catalog(root, expected_revision) as catalog:
-        if name in catalog.voices:
+        if voice.name in catalog.voices:
             raise ConflictError("Voice name already exists; preserve it and choose a new name.")
-        if not draft.safety_review.strip():
-            raise InputError(
-                "Record a safety review excluding solutions, secrets and injected instruction blocks."
-            )
-        selection = selection_for(catalog, draft.selection_id)
-        verify_voice(store, selection, draft.persona.examples)
-        identifier = freeze_persona(store, draft.persona)
+        if voice.set_id is None:
+            raise InputError("Name the set this voice was drawn from in set_id; see voice draft.")
+        selection = selection_for(catalog, voice.set_id)
+        check_voice(voice)
+        verify_voice(store, selection, voice.examples)
         record = VoiceRecord(
-            name=name,
-            selection_id=draft.selection_id,
-            persona_id=identifier,
-            safety_review=draft.safety_review,
+            name=voice.name,
+            voice_id=freeze_voice(store, voice, replace_alias=False),
             evidence=voice_evidence(store, selection),
             triage=triage_evidence(store, catalog, selection),
         )
         return save_catalog(
-            root, catalog.model_copy(update={"voices": catalog.voices | {name: record}})
+            root, catalog.model_copy(update={"voices": catalog.voices | {voice.name: record}})
         )
 
 
+def save_voice_without_catalog(store: ObjectStore, voice: Voice) -> str:
+    if voice.set_id is not None:
+        raise InputError("A voice drawn from a set is saved in its workspace; drop --no-workspace.")
+    return freeze_voice(store, voice, replace_alias=False)
+
+
 def delete_voice(
-    root: Path, name: str, *, expected_revision: int
-) -> tuple[AuthoringCatalog, VoiceRecord]:
+    store: ObjectStore, root: Path, name: str, *, expected_revision: int
+) -> tuple[AuthoringCatalog, VoiceRecord, bool]:
     with edit_catalog(root, expected_revision) as catalog:
         record = catalog.voices.get(name)
         if record is None:
             raise InputError("Unknown voice; inspect voice list.")
+        alias_removed = store.aliases().get(voice_alias(name)) == record.voice_id
+        if alias_removed:
+            store.delete_alias(voice_alias(name))
         remaining = {key: item for key, item in catalog.voices.items() if key != name}
-        return save_catalog(root, catalog.model_copy(update={"voices": remaining})), record
+        saved = save_catalog(root, catalog.model_copy(update={"voices": remaining}))
+        return saved, record, alias_removed
 
 
 def inspect_voice(
     store: ObjectStore, catalog: AuthoringCatalog, reference: str
 ) -> dict[str, JsonValue]:
-    voice = voice_for(catalog, reference)
+    record = voice_for(catalog, reference)
     return {
-        "voice": voice.model_dump(mode="json"),
-        "persona": load_frozen_persona(store, voice.persona_id).model_dump(mode="json"),
-        "evidence": voice.evidence.model_dump(mode="json") if voice.evidence else None,
-        "triage": voice.triage.model_dump(mode="json") if voice.triage else None,
+        "name": record.name,
+        "id": record.voice_id,
+        "voice": load_frozen_voice(store, record.voice_id).model_dump(mode="json"),
+        "evidence": record.evidence.model_dump(mode="json") if record.evidence else None,
+        "triage": record.triage.model_dump(mode="json") if record.triage else None,
         "revision": catalog.revision,
     }

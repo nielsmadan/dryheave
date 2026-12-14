@@ -1,12 +1,12 @@
 import pytest
 
 from conftest import HOST
-from dryheave.controller_models import ControllerRecipe, RoleCall
 from dryheave.drivers.models import NativeEvent, NativeUsage, UsageObservation
 from dryheave.experiment_models import LongPromptRates, PriceRate, PriceTable
 from dryheave.experiments import create_experiment
-from dryheave.metrics import call_metrics, subject_metrics
+from dryheave.metrics import agent_metrics, call_metrics
 from dryheave.models import CommandSpec, TokenUsage
+from dryheave.role_models import RoleCall, RoleRecipe
 from dryheave.runner import load_capture, run_experiment
 from dryheave.runner_models import RunOptions
 
@@ -59,7 +59,7 @@ def test_cumulative_deltas_resets_and_descendant_model_attribution(store, benchm
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, summary.pending_assessment[0])
+    capture = load_capture(store, summary.pending_grading[0])
     launch = capture.launch.model_copy(
         update={"observed_session_id": "root", "observed_model": "root-model"}
     )
@@ -80,7 +80,7 @@ def test_cumulative_deltas_resets_and_descendant_model_attribution(store, benchm
             ),
         }
     )
-    metrics = subject_metrics(capture, table(), requested_model="root-model")
+    metrics = agent_metrics(capture, table(), requested_model="root-model")
     assert metrics.known_tokens.uncached_input == 30
     assert metrics.known_cost == 69 / 1e6
     assert metrics.coverage == "partial"
@@ -90,7 +90,7 @@ def test_cumulative_deltas_resets_and_descendant_model_attribution(store, benchm
     event = NativeEvent(
         kind="metadata", session_id="child", source="native", line=0, data={"model": "root-model"}
     )
-    priced = subject_metrics(capture, table(), (event,), "root-model")
+    priced = agent_metrics(capture, table(), (event,), "root-model")
     assert priced.known_cost == 90 / 1e6
     assert priced.records[-1].model_basis == "observed"
     assert priced.records[0].price_version == "fixture-2026-v1"
@@ -104,7 +104,7 @@ def test_response_dedupe_supersedes_cumulative_and_does_not_invent_unknown_cost(
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, summary.pending_assessment[0])
+    capture = load_capture(store, summary.pending_grading[0])
     record = native("response", 10, accounting="response")
     capture = capture.model_copy(
         update={
@@ -117,14 +117,14 @@ def test_response_dedupe_supersedes_cumulative_and_does_not_invent_unknown_cost(
             ),
         }
     )
-    metrics = subject_metrics(capture, None)
+    metrics = agent_metrics(capture, None)
     assert len(metrics.records) == 1
     assert metrics.known_tokens.output == 10
     assert metrics.known_cost is None
 
 
 def test_failed_role_calls_retain_known_spend_and_unknown_calls_are_not_zero():
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         model="root-model",
@@ -357,7 +357,7 @@ def test_charge_leaves_a_record_not_known_to_be_one_request_of_a_tiered_model_un
 
 
 def test_role_calls_of_a_tiered_model_stay_unpriced():
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         model="root-model",
@@ -374,14 +374,14 @@ def test_role_calls_of_a_tiered_model_stay_unpriced():
     "accounting,expected",
     [("response", (1001 * 5.0 + 1001 * 10.0) / 1e6), ("cumulative", None)],
 )
-def test_subject_metrics_tiers_only_single_response_records(store, benchmark, accounting, expected):
+def test_agent_metrics_tiers_only_single_response_records(store, benchmark, accounting, expected):
     summary = run_experiment(
         store,
         create_experiment(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, summary.pending_assessment[0])
+    capture = load_capture(store, summary.pending_grading[0])
     capture = capture.model_copy(
         update={
             "mode": "native",
@@ -396,21 +396,19 @@ def test_subject_metrics_tiers_only_single_response_records(store, benchmark, ac
             ),
         }
     )
-    metrics = subject_metrics(capture, _tiered_table(), requested_model="root-model")
+    metrics = agent_metrics(capture, _tiered_table(), requested_model="root-model")
     assert metrics.records[0].cost == (pytest.approx(expected) if expected else None)
 
 
 @pytest.mark.integration
-def test_subject_metrics_derives_the_1h_split_from_raw_usage_evidence_when_missing(
-    store, benchmark
-):
+def test_agent_metrics_derives_the_1h_split_from_raw_usage_evidence_when_missing(store, benchmark):
     summary = run_experiment(
         store,
         create_experiment(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, summary.pending_assessment[0])
+    capture = load_capture(store, summary.pending_grading[0])
     launch = capture.launch.model_copy(
         update={"observed_session_id": "root", "observed_model": "root-model"}
     )
@@ -461,6 +459,6 @@ def test_subject_metrics_derives_the_1h_split_from_raw_usage_evidence_when_missi
             ),
         ),
     )
-    metrics = subject_metrics(capture, rate_table, requested_model="root-model")
+    metrics = agent_metrics(capture, rate_table, requested_model="root-model")
     assert metrics.records[0].usage.cache_write_1h == 40
     assert metrics.known_cost == (60 * 1.0 + 40 * 2.0) / 1e6

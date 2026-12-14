@@ -4,8 +4,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from dryheave.authoring_catalog import ProblemDecision, VoiceDraft, read_catalog
-from dryheave.cases import FactVerifier, TaskFact, draft_case, load_frozen_case
+from conftest import write_case
+from dryheave.authoring_catalog import ProblemDecision, read_catalog, voice_ids
+from dryheave.case_file import Phase, read_case_folder, write_case_toml
+from dryheave.cases import draft_case, load_frozen_case
 from dryheave.errors import ConflictError, InputError
 from dryheave.logs.base import EvidenceExcerpt, LogEvent, Session
 from dryheave.logs.service import import_session
@@ -26,6 +28,7 @@ from dryheave.mining import (
     record_gap,
     record_triage,
     resolve_voice_name,
+    save_voice_without_catalog,
     select_logs,
     triage_decision,
     triage_evidence,
@@ -33,9 +36,10 @@ from dryheave.mining import (
     validate_problem,
     voice_evidence,
 )
-from dryheave.models import AgentKind, CommandSpec, ObjectKind
-from dryheave.personas import Persona, load_frozen_persona
+from dryheave.models import AgentKind, ObjectKind
+from dryheave.red_green import run_red_green
 from dryheave.repositories import capture_repository
+from dryheave.voices import Voice, freeze_voice, load_frozen_voice
 
 FIXTURE = Path("tests/fixtures/codex-recorded.jsonl")
 
@@ -56,18 +60,20 @@ def mining_context(store, tmp_path):
     session = store.load(session_id, Session, kind=ObjectKind.SESSION)
     user = next(event for event in session.events if event.kind == "user")
     evidence = EvidenceExcerpt(
-        session_id=session_id, event_id=user.event_id, visibility="subject", excerpt=user.text
+        session_id=session_id, event_id=user.event_id, visibility="agent", excerpt=user.text
     )
     catalog = create_request(
         root, "tasks", "chosen", "Find a greeting change", micro_bug=False, expected_revision=1
     )
-    persona = Persona(
-        name="Fixture voice",
+    voice = Voice(
+        name="voice",
         instructions="Answer directly.",
         disclosure_policy="Use approved case facts only.",
         unknown_answer_policy="Say when unknown.",
         examples=(evidence,),
-        reviewed_subject_safe=True,
+        reviewed_agent_safe=True,
+        set_id=selection.identifier,
+        safety_review="Reviewed exact user wording for safe style only.",
     )
     decision = ProblemDecision(
         name="greeting",
@@ -80,11 +86,11 @@ def mining_context(store, tmp_path):
         evidence=(evidence,),
         rationale="An explicit command request.",
         boundary_rationale="The selected exchange covers the command request.",
-        baseline_rationale="Needs historical repository evidence.",
+        starting_rationale="Needs historical repository evidence.",
         dirty_state="unknown",
         dirty_state_rationale="Not established from the selected log.",
     )
-    return root, selection, session, persona, decision
+    return root, selection, session, voice, decision
 
 
 def test_selection_pins_ids_and_refuses_replacement_without_editing_sources(
@@ -209,17 +215,16 @@ def test_metadata_pagination_preserves_large_values_and_targeted_keys(store, min
     ["empty", "assistant", "outside", "fabricated", "whitespace", "unsafe", "policy", "review"],
 )
 def test_voice_requires_safe_exact_selected_actual_user_evidence(store, mining_context, fault):
-    root, selection, session, persona, _ = mining_context
-    example = persona.examples[0]
-    review = "Reviewed ordinary user wording; excludes answers and injected blocks."
+    root, _, session, voice, _ = mining_context
+    example = voice.examples[0]
     if fault == "empty":
-        persona = persona.model_copy(update={"examples": ()})
+        voice = voice.model_copy(update={"examples": ()})
     elif fault == "unsafe":
-        persona = persona.model_copy(update={"reviewed_subject_safe": False})
+        voice = voice.model_copy(update={"reviewed_agent_safe": False})
     elif fault == "policy":
-        persona = persona.model_copy(update={"unknown_answer_policy": ""})
+        voice = voice.model_copy(update={"unknown_answer_policy": ""})
     elif fault == "review":
-        review = ""
+        voice = voice.model_copy(update={"safety_review": ""})
     else:
         if fault == "assistant":
             event = next(event for event in session.events if event.kind == "assistant")
@@ -230,15 +235,9 @@ def test_voice_requires_safe_exact_selected_actual_user_evidence(store, mining_c
             example = example.model_copy(
                 update={"excerpt": " " if fault == "whitespace" else "invented user words"}
             )
-        persona = persona.model_copy(update={"examples": (example,)})
+        voice = voice.model_copy(update={"examples": (example,)})
     with pytest.raises(InputError):
-        create_voice(
-            store,
-            root,
-            "voice",
-            VoiceDraft(selection_id=selection.identifier, persona=persona, safety_review=review),
-            expected_revision=2,
-        )
+        create_voice(store, root, voice, expected_revision=2)
     assert read_catalog(root).voices == {}
     assert read_catalog(root).revision == 2
 
@@ -420,13 +419,8 @@ def test_voice_evidence_calls_a_selection_sufficient_only_at_the_threshold(store
 
 
 def test_voice_record_persists_computed_evidence_for_later_inspection(store, mining_context):
-    root, selection, _, persona, _ = mining_context
-    draft = VoiceDraft(
-        selection_id=selection.identifier,
-        persona=persona,
-        safety_review="Reviewed exact user wording for safe style only.",
-    )
-    catalog = create_voice(store, root, "voice", draft, expected_revision=2)
+    root, selection, _, voice, _ = mining_context
+    catalog = create_voice(store, root, voice, expected_revision=2)
     evidence = catalog.voices["voice"].evidence
     assert evidence == voice_evidence(store, selection)
     assert evidence is not None
@@ -439,20 +433,11 @@ def test_voice_record_persists_computed_evidence_for_later_inspection(store, min
 
 
 def test_default_voice_name_is_used_once_and_then_demands_an_explicit_name(store, mining_context):
-    root, selection, _, persona, _ = mining_context
+    root, _, _, voice, _ = mining_context
     assert resolve_voice_name(read_catalog(root), None) == "default"
     assert resolve_voice_name(read_catalog(root), "chosen-name") == "chosen-name"
-    create_voice(
-        store,
-        root,
-        resolve_voice_name(read_catalog(root), None),
-        VoiceDraft(
-            selection_id=selection.identifier,
-            persona=persona,
-            safety_review="Reviewed exact user wording for safe style only.",
-        ),
-        expected_revision=2,
-    )
+    named = voice.model_copy(update={"name": resolve_voice_name(read_catalog(root), None)})
+    create_voice(store, root, named, expected_revision=2)
     catalog = read_catalog(root)
     assert "default" in catalog.voices
     with pytest.raises(InputError, match="name this voice explicitly"):
@@ -460,17 +445,14 @@ def test_default_voice_name_is_used_once_and_then_demands_an_explicit_name(store
     assert resolve_voice_name(catalog, "second") == "second"
 
 
-def test_voice_freezes_compatible_persona_and_preserves_names(store, mining_context):
-    root, selection, _, persona, _ = mining_context
-    draft = VoiceDraft(
-        selection_id=selection.identifier,
-        persona=persona,
-        safety_review="Reviewed exact user wording for safe style only.",
-    )
-    catalog = create_voice(store, root, "voice", draft, expected_revision=2)
-    assert load_frozen_persona(store, catalog.voices["voice"].persona_id) == persona
+def test_voice_freezes_with_its_alias_and_preserves_names(store, mining_context):
+    root, _, _, voice, _ = mining_context
+    catalog = create_voice(store, root, voice, expected_revision=2)
+    identifier = catalog.voices["voice"].voice_id
+    assert load_frozen_voice(store, identifier) == voice
+    assert store.resolve("voice/voice") == identifier
     with pytest.raises(ConflictError, match="already exists"):
-        create_voice(store, root, "voice", draft, expected_revision=3)
+        create_voice(store, root, voice, expected_revision=3)
     assert read_catalog(root).revision == 3
 
 
@@ -513,7 +495,7 @@ def test_rejections_and_coverage_gaps_remain_explicit(store, mining_context):
         root,
         "tasks",
         decision.model_copy(
-            update={"state": "rejected", "rationale": "Cannot independently recover the baseline."}
+            update={"state": "rejected", "rationale": "Cannot independently recover the starting."}
         ),
         expected_revision=2,
         draft_root=root,
@@ -528,79 +510,78 @@ def test_rejections_and_coverage_gaps_remain_explicit(store, mining_context):
 
 @pytest.fixture
 def drafted_problem(store, historical_repo, mining_context):
-    root, _, _, persona, decision = mining_context
-    source, baseline, _, _ = historical_repo
-    repository = capture_repository(store, source, baseline)
+    root, _, _, voice, decision = mining_context
+    source, starting, _, _ = historical_repo
+    repository = capture_repository(store, source, starting)
     draft = draft_case(
         store,
         decision.session_id,
         repository_id=repository,
+        voice=freeze_voice(store, voice, replace_alias=False),
         start=decision.start_event,
         end=decision.end_event,
     )
-    hidden = root / "hidden.py"
-    hidden.write_text('print("fixture verifier")\n')
-    reference = root / "reference.patch"
-    reference.write_text("fixture reference bytes\n")
-    draft = draft.model_copy(
-        update={
-            "persona": persona,
-            "intent_confirmed": True,
-            "facts_reviewed": True,
-            "unresolved_issues": (),
-            "hidden_files": {"hidden.py": "hidden.py"},
-            "reference_patch": "reference.patch",
-            "phases": ("fix",),
-            "allowed_facts": (
-                TaskFact(
-                    fact_id="check",
-                    phase="fix",
-                    text="Greet with a comma and keep the name.",
-                    curator_authored=True,
-                    verifier=FactVerifier(
-                        command=CommandSpec(argv=("python3", "{verifier}/hidden.py")),
-                        entrypoint="hidden.py",
-                        expected_stdout="fixture verifier",
-                    ),
-                ),
-            ),
-        }
+    phase = Phase.model_validate_json(
+        json.dumps(
+            {
+                "name": "fix",
+                "criterion": [
+                    {
+                        "id": "check",
+                        "must": True,
+                        "user_knows": "Greet with a comma and keep the name.",
+                        "verifier": {
+                            "script": "graders/hidden.py",
+                            "run": ["python3", "{script}"],
+                            "pass_marker": "fixture verifier",
+                        },
+                    }
+                ],
+            }
+        )
     )
-    path = root / "case.json"
-    path.write_text(draft.model_dump_json())
+    folder = write_case(
+        root / "greeting",
+        draft.case.model_copy(update={"phase": (phase,)}),
+        draft.source.model_copy(update={"written_by_hand": ("check",)}),
+        {
+            "graders/hidden.py": 'print("fixture verifier")\n',
+            "solution.patch": "fixture solution bytes\n",
+        },
+    )
     decision = decision.model_copy(
         update={
             "state": "drafted",
-            "draft_path": "case.json",
+            "draft_path": "greeting",
             "dirty_state": "clean",
-            "dirty_state_rationale": "Fixture baseline starts with no initial patch.",
-            "baseline_rationale": f"Fixture baseline commit {baseline}.",
+            "dirty_state_rationale": "Fixture starting starts with no initial patch.",
+            "starting_rationale": f"Fixture starting commit {starting}.",
         }
     )
     record_decision(store, root, "tasks", decision, expected_revision=2, draft_root=root)
-    return root, decision, path, hidden, reference
+    return root, decision, folder, folder / "graders/hidden.py", folder / "solution.patch"
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("changed", ["draft", "hidden", "reference", "request"])
+@pytest.mark.parametrize("changed", ["draft", "hidden", "solution", "request"])
 def test_freeze_rejects_stale_validation_for_every_content_boundary(
     store, drafted_problem, changed
 ):
-    root, decision, path, hidden, reference = drafted_problem
+    root, decision, folder, hidden, solution = drafted_problem
     catalog = validate_problem(
         store, root, "tasks", decision.name, expected_revision=3, draft_root=root
     )
     assert catalog.requests["tasks"].decisions[decision.name].validation is not None
     revision = 4
     if changed == "draft":
-        payload = json.loads(path.read_text())
-        payload["title"] = "Edited title after validation"
-        path.write_text(json.dumps(payload))
+        case = read_case_folder(folder).case
+        edited = case.model_copy(update={"title": "Edited title after validation"})
+        (folder / "case.toml").write_text(write_case_toml(edited))
     elif changed == "request":
         record_gap(root, "tasks", "A new coverage decision", expected_revision=4)
         revision = 5
     else:
-        selected = hidden if changed == "hidden" else reference
+        selected = hidden if changed == "hidden" else solution
         selected.write_text(selected.read_text() + "changed bytes\n")
     with pytest.raises(ConflictError, match="stale"):
         validate_problem(
@@ -619,38 +600,57 @@ def test_freeze_rejects_stale_validation_for_every_content_boundary(
 
 @pytest.mark.integration
 def test_validate_freeze_uses_reviewed_snapshot_and_pins_case(store, drafted_problem):
-    root, decision, _, hidden, reference = drafted_problem
+    root, decision, folder, hidden, solution = drafted_problem
     with pytest.raises(ConflictError, match="missing or stale"):
         validate_problem(
             store, root, "tasks", decision.name, expected_revision=3, freeze=True, draft_root=root
         )
     validate_problem(store, root, "tasks", decision.name, expected_revision=3, draft_root=root)
+    with pytest.raises(InputError, match=f"run case red-green {folder.name} first"):
+        validate_problem(
+            store, root, "tasks", decision.name, expected_revision=4, freeze=True, draft_root=root
+        )
+    voices = voice_ids(read_catalog(root))
+    checked = run_red_green(store, folder, voices)
     catalog = validate_problem(
         store, root, "tasks", decision.name, expected_revision=4, freeze=True, draft_root=root
     )
     frozen = catalog.requests["tasks"].decisions[decision.name]
     assert frozen.state == "frozen"
     case = load_frozen_case(store, frozen.case_id)
-    assert (case.source_session_id, case.source_start_event, case.source_end_event) == (
+    assert (case.source.session, case.source.from_event, case.source.to_event) == (
         decision.session_id,
         decision.start_event,
         decision.end_event,
     )
-    assert store.read_blob(frozen.case_id, "verifiers/hidden.py") == hidden.read_bytes()
-    assert store.read_blob(frozen.case_id, "reference.patch") == reference.read_bytes()
+    assert store.read_blob(frozen.case_id, "graders/hidden.py") == hidden.read_bytes()
+    assert store.read_blob(frozen.case_id, "solution.patch") == solution.read_bytes()
+    assert case.red_green_id == checked
     with pytest.raises(ConflictError, match="retained"):
         record_decision(store, root, "tasks", decision, expected_revision=5, draft_root=root)
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("fault", ["provenance", "evidence", "dirty", "patch", "micro"])
-def test_drafted_candidates_require_matching_case_baseline_and_scope(store, drafted_problem, fault):
-    root, decision, path, _, _ = drafted_problem
-    payload = json.loads(path.read_text())
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("provenance", "Case provenance must match"),
+        ("quote", "Case quotes must stay inside"),
+        ("dirty", "Resolve the historical dirty state"),
+        ("patch", "Dirty-state decision must match"),
+        ("micro", "Micro-bug requests require"),
+    ],
+)
+def test_drafted_candidates_require_matching_case_starting_and_scope(
+    store, drafted_problem, fault, message
+):
+    root, decision, folder, _, _ = drafted_problem
+    source = read_case_folder(folder).source
     if fault == "provenance":
-        payload["end_event"] = decision.start_event
-    elif fault == "evidence":
-        payload["evidence"][0]["session_id"] = "a" * 64
+        source = source.model_copy(update={"to_event": decision.start_event})
+    elif fault == "quote":
+        quote = source.quotes["opening_prompt"][0].model_copy(update={"event": "elsewhere"})
+        source = source.model_copy(update={"quotes": {"opening_prompt": (quote,)}})
     elif fault == "dirty":
         decision = decision.model_copy(update={"dirty_state": "unknown"})
     elif fault == "patch":
@@ -659,8 +659,8 @@ def test_drafted_candidates_require_matching_case_baseline_and_scope(store, draf
         create_request(
             root, "micro", "chosen", "One small bug", micro_bug=True, expected_revision=3
         )
-    path.write_text(json.dumps(payload))
-    with pytest.raises(InputError):
+    (folder / "source.json").write_text(source.model_dump_json())
+    with pytest.raises(InputError, match=message):
         record_decision(
             store,
             root,
@@ -669,6 +669,24 @@ def test_drafted_candidates_require_matching_case_baseline_and_scope(store, draf
             expected_revision=4 if fault == "micro" else 3,
             draft_root=root,
         )
+
+
+@pytest.mark.integration
+def test_validate_refuses_a_voice_outside_the_selection(store, drafted_problem):
+    root, decision, folder, _, _ = drafted_problem
+    outsider = Voice(
+        name="outside",
+        instructions="Answer directly.",
+        disclosure_policy="Use approved case facts only.",
+        unknown_answer_policy="Say when unknown.",
+        reviewed_agent_safe=True,
+        safety_review="Hand-written voice outside the set.",
+    )
+    case = read_case_folder(folder).case
+    edited = case.model_copy(update={"voice": freeze_voice(store, outsider, replace_alias=False)})
+    (folder / "case.toml").write_text(write_case_toml(edited))
+    with pytest.raises(InputError, match="1-32 reviewed actual user excerpts"):
+        validate_problem(store, root, "tasks", decision.name, expected_revision=3, draft_root=root)
 
 
 @pytest.mark.integration
@@ -707,42 +725,70 @@ def triaged_selection(store, root, name, sessions, *, expected_revision):
     ).selections[name]
 
 
-def test_voice_delete_removes_only_the_catalog_entry_and_frees_its_name(store, mining_context):
-    root, selection, _, persona, _ = mining_context
-    draft = VoiceDraft(
-        selection_id=selection.identifier,
-        persona=persona,
-        safety_review="Reviewed exact user wording for safe style only.",
-    )
-    catalog = create_voice(store, root, "voice", draft, expected_revision=2)
-    persona_id = catalog.voices["voice"].persona_id
-    catalog, removed = delete_voice(root, "voice", expected_revision=3)
-    assert removed.persona_id == persona_id
+def test_voice_delete_removes_the_catalog_entry_and_its_alias_and_frees_the_name(
+    store, mining_context
+):
+    root, _, _, voice, _ = mining_context
+    catalog = create_voice(store, root, voice, expected_revision=2)
+    voice_id = catalog.voices["voice"].voice_id
+    catalog, removed, alias_removed = delete_voice(store, root, "voice", expected_revision=3)
+    assert removed.voice_id == voice_id
+    assert alias_removed
     assert catalog.voices == {}
     assert read_catalog(root).voices == {}
     assert read_catalog(root).revision == 4
-    assert load_frozen_persona(store, persona_id) == persona
-    again = create_voice(store, root, "voice", draft, expected_revision=4)
-    assert again.voices["voice"].persona_id == persona_id
+    assert load_frozen_voice(store, voice_id) == voice
+    assert store.aliases() == {}
+    again = create_voice(store, root, voice, expected_revision=4)
+    assert again.voices["voice"].voice_id == voice_id
+    assert store.resolve("voice/voice") == voice_id
+
+
+def test_voice_delete_keeps_an_alias_that_names_another_voice(store, mining_context):
+    root, _, _, voice, _ = mining_context
+    create_voice(store, root, voice, expected_revision=2)
+    other = freeze_voice(
+        store,
+        voice.model_copy(update={"set_id": None, "examples": (), "instructions": "Be brief."}),
+        replace_alias=True,
+    )
+    assert store.resolve("voice/voice") == other
+    catalog, _, alias_removed = delete_voice(store, root, "voice", expected_revision=3)
+    assert not alias_removed
+    assert catalog.voices == {}
+    assert store.resolve("voice/voice") == other
+
+
+def test_a_catalog_voice_cannot_take_a_name_held_by_another_voice(store, mining_context):
+    root, _, _, voice, _ = mining_context
+    hand_written = voice.model_copy(update={"set_id": None, "examples": ()})
+    held = save_voice_without_catalog(store, hand_written)
+    with pytest.raises(ConflictError, match=held):
+        create_voice(store, root, voice, expected_revision=2)
+    assert read_catalog(root).voices == {}
+    assert store.resolve("voice/voice") == held
+
+
+def test_a_set_voice_needs_the_catalog_and_a_catalog_voice_needs_a_set(store, mining_context):
+    root, _, _, voice, _ = mining_context
+    with pytest.raises(InputError, match="drop --no-workspace"):
+        save_voice_without_catalog(store, voice)
+    with pytest.raises(InputError, match="set_id"):
+        create_voice(store, root, voice.model_copy(update={"set_id": None}), expected_revision=2)
+    assert store.aliases() == {}
+    hand_written = voice.model_copy(update={"set_id": None, "examples": ()})
+    identifier = save_voice_without_catalog(store, hand_written)
+    assert store.aliases() == {"voice/voice": identifier}
+    assert read_catalog(root).voices == {}
 
 
 def test_voice_delete_refuses_an_unknown_name_and_a_stale_revision(store, mining_context):
-    root, selection, _, persona, _ = mining_context
-    create_voice(
-        store,
-        root,
-        "voice",
-        VoiceDraft(
-            selection_id=selection.identifier,
-            persona=persona,
-            safety_review="Reviewed exact user wording for safe style only.",
-        ),
-        expected_revision=2,
-    )
+    root, _, _, voice, _ = mining_context
+    create_voice(store, root, voice, expected_revision=2)
     with pytest.raises(InputError, match="Unknown voice"):
-        delete_voice(root, "absent", expected_revision=3)
+        delete_voice(store, root, "absent", expected_revision=3)
     with pytest.raises(ConflictError, match="expected 2"):
-        delete_voice(root, "voice", expected_revision=2)
+        delete_voice(store, root, "voice", expected_revision=2)
     assert list(read_catalog(root).voices) == ["voice"]
     assert read_catalog(root).revision == 3
 
@@ -897,23 +943,20 @@ def test_voice_record_persists_the_triage_folded_from_its_selection(store, tmp_p
     excerpt = EvidenceExcerpt(
         session_id=session_id,
         event_id=session.events[0].event_id,
-        visibility="subject",
+        visibility="agent",
         excerpt=session.events[0].text,
     )
-    persona = Persona(
-        name="Triaged voice",
+    voice = Voice(
+        name="before",
         instructions="Answer directly.",
         disclosure_policy="Use approved case facts only.",
         unknown_answer_policy="Say when unknown.",
         examples=(excerpt,),
-        reviewed_subject_safe=True,
-    )
-    draft = VoiceDraft(
-        selection_id=selection.identifier,
-        persona=persona,
+        reviewed_agent_safe=True,
+        set_id=selection.identifier,
         safety_review="Reviewed exact user wording for safe style only.",
     )
-    untriaged = create_voice(store, root, "before", draft, expected_revision=1)
+    untriaged = create_voice(store, root, voice, expected_revision=1)
     assert untriaged.voices["before"].triage is not None
     assert untriaged.voices["before"].triage.untriaged == (session_id,)
     record_triage(
@@ -923,7 +966,9 @@ def test_voice_record_persists_the_triage_folded_from_its_selection(store, tmp_p
         triage_decision(session_id, "feature", "medium", chosen=True, reason="A two-turn feature."),
         expected_revision=2,
     )
-    catalog = create_voice(store, root, "after", draft, expected_revision=3)
+    catalog = create_voice(
+        store, root, voice.model_copy(update={"name": "after"}), expected_revision=3
+    )
     triage = catalog.voices["after"].triage
     assert triage is not None
     assert triage == triage_evidence(store, catalog, selection)

@@ -55,7 +55,7 @@ def _commit(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValu
     return {
         "resolution": resolution.model_dump(mode="json"),
         "commit": resolution.commit,
-        "baseline": resolution.parent,
+        "starting_parent": resolution.parent,
         "join": resolution.join,
         "next": _next(resolution.sessions, resolution.parent),
     }
@@ -92,7 +92,7 @@ def register_commit_survey(
     survey.add_argument("--max-candidates", type=int, default=DEFAULT_CANDIDATE_LIMIT)
     registry.handler(survey, _survey)
     commit = commands.add_parser(
-        "commit", help="Resolve one remembered commit to its baseline parent and session."
+        "commit", help="Resolve one remembered commit to its starting parent and session."
     )
     commit.add_argument("sha")
     _register_shared(commit)

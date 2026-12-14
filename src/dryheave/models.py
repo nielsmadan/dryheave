@@ -22,6 +22,11 @@ from dryheave.constants import MAX_RELATIVE_PATH_LENGTH
 ObjectId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 RunId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 Name = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")]
+EnvName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
+AliasName = Annotated[
+    str,
+    StringConstraints(pattern=r"^(?:[a-z][a-z0-9-]{0,31}/)?[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"),
+]
 PositiveInt = Annotated[int, Field(gt=0)]
 NonnegativeInt = Annotated[int, Field(ge=0)]
 
@@ -58,17 +63,18 @@ class StrictModel(BaseModel):
 class ObjectKind(StrEnum):
     SESSION = "session"
     REPOSITORY = "repository"
-    PERSONA = "persona"
+    VOICE = "voice"
     CASE = "case"
     PROFILE = "profile"
     EXPERIMENT = "experiment"
-    STAND_IN = "stand-in"
+    SIMULATED_USER = "simulated-user"
     SCORING = "scoring"
     RESULT = "result"
     CAPTURE = "capture"
     QUARANTINE = "quarantine"
-    ASSESSMENT_EVIDENCE = "assessment-evidence"
-    CALIBRATION = "calibration"
+    GRADING_EVIDENCE = "grading-evidence"
+    RED_GREEN = "red-green"
+    RED_GREEN_EVIDENCE = "red-green-evidence"
     PORTABLE_REPORT = "portable-report"
 
 
@@ -91,7 +97,7 @@ class TrialStage(StrEnum):
     INTERACTING = "interacting"
     STOPPING = "stopping"
     CAPTURED = "captured"
-    AUDITED = "audited"
+    CHECKED = "checked"
     GRADING = "grading"
     FINISHED = "finished"
 
@@ -122,11 +128,11 @@ class Manifest(StrictModel):
 
 class AliasIndex(StrictModel):
     schema_version: Literal[1] = 1
-    aliases: dict[Name, ObjectId] = Field(default_factory=dict)
+    aliases: dict[AliasName, ObjectId] = Field(default_factory=dict)
 
 
 class EnvironmentReference(StrictModel):
-    name: Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
+    name: EnvName
     source: Literal["inherited"] = "inherited"
 
 
@@ -157,7 +163,7 @@ class CommandSpec(StrictModel):
 class EvidenceReference(StrictModel):
     session_id: ObjectId
     event_id: Name
-    visibility: Literal["subject", "curator", "judge"]
+    visibility: Literal["agent", "curator", "judge"]
 
 
 class TokenUsage(StrictModel):

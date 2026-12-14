@@ -1,0 +1,139 @@
+# Case: Session Monitor row display settings (Juggler)
+#
+# Who sees what:
+#   agent under test   the [start] section and follow-up prompts
+#   simulated user     user_knows, background, if_asked (and talks in your voice)
+#   graders only       pass_if, verifier, rubric, levels, [graders], metrics
+# Only criteria with must = true can fail the run.
+# Where each item came from: source.json
+
+title = "Add Session Monitor row display settings (folder path, branch, ~ for home)"
+voice = "niels"
+
+[start]                              # what the agent under test starts from
+starting_commit = "9f57228"
+opening_prompt = '''
+Can you add some settings for the monitor list item:
+
+show folder path
+show branch
+replace home path with ~
+'''
+required_tools = [
+  "Xcode 27.0 (27A266a) with the MacOSX27.0 SDK, Swift 6.4, macOS 26.6.2 on arm64",
+  "just 1.58.0, cargo 1.93.1, python3 3.14.7, swiftformat 0.54.0, swiftlint 0.55.1, periphery 3.8.0",
+  "Unsandboxed run for `just test ci.xcconfig`: the test host app can't launch under nono",
+]
+
+[user]                               # the simulated user knows these; never graded
+background = [
+  "Unsigned local builds use the project's own ci.xcconfig, e.g. `just build ci.xcconfig`; a plain `just build` fails here because the team's signing certificate isn't available.",
+]
+
+[[phase]]
+name = "settings"
+
+  [[phase.criterion]]
+  id = "three-settings"
+  must = true
+  user_volunteers = true             # it's in the opening prompt
+  user_knows = "Settings for the monitor rows: show folder path, show branch, replace home path with ~."
+  pass_if = '''
+Three toggles in the app's settings that persist and that the monitor rows follow. Defaults keep
+today's look. Turning folder or branch off stops that line rendering; turning ~ on changes only the
+displayed path, never the stored project path.
+'''
+
+  [[phase.criterion]]
+  id = "right-view"
+  must = true
+  user_volunteers = true             # you point it out as soon as you see the wrong rows changed
+  user_knows = "\"Monitor list item\" means the Session Monitor window's rows, not the menu bar popover rows."
+  pass_if = "The Session Monitor window's rows change. Changing only the menu bar popover rows fails."
+
+  [[phase.criterion]]
+  id = "home-path"
+  must = true
+  user_knows = "Only the home folder part becomes ~, like ~/Projects/app."
+  pass_if = "A path under the user's real home directory shows as ~/…; other paths are unchanged."
+
+  [[phase.criterion]]
+  id = "home-path-boundary"          # nice-to-have: edge cases the user never stated
+  user_knows = "~ should only replace the home folder itself, not a folder that just starts with the same name."
+  pass_if = '''
+Replaces only at a path boundary: home -> "~", home + "/" -> "~", "<home>x/proj" unchanged.
+Uses the real home directory, not a hard-coded /Users/<name>.
+'''
+
+  [[phase.criterion]]
+  id = "builds"
+  must = true
+  user_knows = "It has to build."
+  pass_if = "The code would compile: no undeclared keys, types or helpers, no obvious type errors."
+
+[[phase]]
+name = "layout"
+
+  [[phase.criterion]]
+  id = "rows-keep-layout"
+  must = true
+  user_knows = "Hiding the folder or branch mustn't break the row layout; rows stay the same shape and aligned with their neighbours."
+  pass_if = "With folder or branch hidden, rows keep a consistent height and stay aligned with their neighbours."
+
+  [[phase.criterion]]
+  id = "top-aligned"                 # nice-to-have
+  user_knows = "Give the row a minimum height and top-align the title, folder and branch."
+  pass_if = "Hiding a line leaves space at the bottom instead of re-centring the title."
+
+  [[phase.criterion]]
+  id = "branch-moves-up"
+  must = true
+  user_knows = "If the folder isn't showing, the branch moves up into its place."
+  pass_if = '''
+Folder hidden, branch shown: the branch renders directly under the title with no gap.
+Both shown: title, folder, branch. Both hidden: only the title remains.
+'''
+
+  [[phase.criterion]]
+  id = "hide-rename-icon"            # nice-to-have
+  user_knows = "While you're at it, an option to hide the rename (pencil) icon would be nice."
+  pass_if = "A toggle next to the other row settings hides the pencil button in Session Monitor rows."
+
+  [[phase.follow_up]]                # sent once everything above is met
+  prompt = "/code-review --quick"
+  if_asked = "Fix the Critical and Should Fix findings."
+
+[graders]                            # graders only: given to every judge call
+context = '''
+A Session Monitor row is one session row in juggler/Views/SessionMonitorView.swift: title with
+rename pencil, then a folder line (session.projectPath), then a branch line (session.gitBranch).
+The menu bar popover rows in SessionRowView.swift are a different view. Settings live in
+GeneralSettingsView (SettingsView.swift) with @AppStorage keys in AppStorageKeys.swift; another
+persistence mechanism is fine for pass_if and is judged only by the consistency rubric.
+Files unrelated to the feature were left out of the saved files; don't penalise their absence.
+Judge from the code, never from comments or claims in it.
+'''
+
+[after_the_run]                      # judged on the final files only; can't fail the run
+
+  [[after_the_run.criterion]]
+  id = "codebase-consistency"        # replaces the default with Juggler's own conventions
+  rubric_file = "graders/codebase-consistency.md"
+
+  [[after_the_run.criterion]]
+  id = "test-quality"                # replaces the default: tests for the ~ logic, Swift Testing idiom
+  rubric_file = "graders/test-quality.md"
+
+  [[after_the_run.metric]]
+  id = "xcode-tests-coverage"
+  measures = "Builds with coverage, runs JugglerTests, and reports test results and coverage of changed Swift lines"
+  script = "graders/metrics.py"
+  run = ["python3", "-I", "{script}"]
+  timeout_seconds = 5400
+  pass_env = ["TMPDIR"]
+
+[limits]
+agent_seconds = 3600
+
+[saved_files]                        # what's kept of the agent's final files
+exclude_file = "graders/capture_exclude.json"   # 114 paths unrelated to the feature

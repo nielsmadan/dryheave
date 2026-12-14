@@ -5,7 +5,7 @@ import pytest
 
 from conftest import survey_commit as commit
 from conftest import survey_repo as make_repo
-from conftest import write_baseline_log as write_codex_log
+from conftest import write_starting_log as write_codex_log
 from dryheave.cli import main
 
 pytestmark = pytest.mark.integration
@@ -56,7 +56,7 @@ def test_survey_command_reports_tier_signal_bounds_and_session_join(tmp_path, ca
     assert candidate["signal"].startswith("Bug-indicating words")
 
 
-def test_commit_command_resolves_the_baseline_and_hands_over_to_problem_request(
+def test_commit_command_resolves_the_starting_parent_and_hands_over_to_problem_request(
     tmp_path, capsys
 ) -> None:
     git = make_repo(tmp_path, "source")
@@ -82,7 +82,7 @@ def test_commit_command_resolves_the_baseline_and_hands_over_to_problem_request(
     )
     assert code == 0
     data = response["data"]
-    assert (data["commit"], data["baseline"], data["join"]) == (target, parent, "unique")
+    assert (data["commit"], data["starting_parent"], data["join"]) == (target, parent, "unique")
     assert data["resolution"]["sessions"][0]["path"] == str(logs / "matching.jsonl")
     assert "collect select" in data["next"]
     assert "problem request" in data["next"]

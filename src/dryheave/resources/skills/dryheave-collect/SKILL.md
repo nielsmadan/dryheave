@@ -22,13 +22,13 @@ description: Discover and import Codex, Claude, Droid, Pi or OpenCode sessions a
    Save `data.id`, then run `dryheave --store STORE collect show SESSION_ID --json`.
    Read `data.session.events` and warnings before proposing a task boundary.
 4. Propose an initial user event, an inclusive final event, task intent and an
-   explicitly verified historical commit. Never infer a missing baseline from
+   explicitly verified historical commit. Never infer a missing starting commit from
    current HEAD. Claude, Droid, Pi and OpenCode logs record no repository commit,
-   so their `baseline_commit` is always `null`. Preserve ambiguity as an unresolved draft
+   so their `starting_commit` is always `null`. Preserve ambiguity as an unresolved draft
    issue.
-5. Hand off to `dryheave-case` with session ID, event IDs and baseline evidence.
+5. Hand off to `dryheave-case` with session ID, event IDs and starting-commit evidence.
    Full transcripts stay curator evidence. Review every excerpt separately before
-   declaring it safe for a user stand-in or subject.
+   declaring it safe for a simulated user or agent.
 
 All structured commands return `{ "ok": true, "data": ... }` on stdout;
 errors have `ok: false` and `error.code/message` on stderr with nonzero exit.
@@ -58,12 +58,12 @@ what the task was and why it fits, and let the user pick. Look in this order:
 
 For “find a reusable task in these Codex logs”, scan the selected directory,
 import one candidate and show its events. Return its immutable session ID, a
-proposed event range, exact baseline evidence and unresolved questions. An import
+proposed event range, exact starting-commit evidence and unresolved questions. An import
 success establishes retained source bytes; it does not establish a valid case.
 
 ## Troubleshooting
 
-- `baseline_unknown`: locate an explicit historical SHA in trusted task evidence;
+- `starting_commit_unknown`: locate an explicit historical SHA in trusted task evidence;
   leave the draft unresolved until verified.
 - Malformed, truncated or conflicting records: retain the warnings and choose a
   bounded supported source; do not silently fill missing conversation.

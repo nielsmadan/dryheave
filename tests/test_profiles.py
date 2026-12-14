@@ -231,7 +231,7 @@ def test_runtime_references_store_only_names_and_write_acknowledgement(store) ->
         runtime_files=(
             RuntimeFileReference(
                 name="subscription",
-                source_path_environment=EnvironmentReference(name="SUBJECT_AUTH_PATH"),
+                source_path_environment=EnvironmentReference(name="AGENT_AUTH_PATH"),
                 acknowledge_source_writes=True,
             ),
         ),
@@ -241,7 +241,7 @@ def test_runtime_references_store_only_names_and_write_acknowledgement(store) ->
     assert manifest.files == {}
     assert (
         load_profile(store, identifier).recipe.runtime_files[0].source_path_environment.name
-        == "SUBJECT_AUTH_PATH"
+        == "AGENT_AUTH_PATH"
     )
     assert manifest.payload["recipe"]["environment"] == [
         {"name": "CODEX_ACCESS_TOKEN", "source": "inherited"}

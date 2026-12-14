@@ -31,7 +31,7 @@ def _tool(executable: str) -> dict[str, JsonValue]:
         "path": str(Path(resolved).absolute()),
         "status": "available",
         "version": None,
-        "action": "Record this executable's version; profile preflight --probe-version verifies the selected subject.",
+        "action": "Record this executable's version; profile preflight --probe-version verifies the selected agent.",
     }
 
 

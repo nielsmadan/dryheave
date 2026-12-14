@@ -2,10 +2,11 @@ from datetime import UTC, datetime
 
 import pytest
 
-from dryheave.cases import CaseContent, FactVerifier, PromptStep, TaskFact
+from conftest import build_case, with_phases
+from dryheave.cases import FollowUpStep, GradedCriterion, follow_ups
 from dryheave.errors import MissingSkillError
-from dryheave.judges import FactInspection, FactJudgment, RaiseEvent
-from dryheave.models import CommandSpec, JournalEvent
+from dryheave.judges import FactInspection, FactJudgment, NudgeEvent
+from dryheave.models import JournalEvent
 from dryheave.workflow import (
     InspectionRecord,
     blocking_phase,
@@ -14,55 +15,52 @@ from dryheave.workflow import (
     inspection_verdict,
     missing_skills,
     next_workflow_action,
-    raise_events,
-    raised_facts,
+    nudge_events,
+    nudged_criteria,
     require_workflow_skills,
     slash_steps,
     workflow_steps,
 )
 
-PROMPT = PromptStep(step_id="review", prompt="/code-review --quick", after_phase="fix")
-DOCS = PromptStep(step_id="docs", prompt="Update the docs.", after_phase="fix")
-SUMMARY = PromptStep(step_id="summary", prompt="Summarize.", after_phase="docs")
+PROMPT = FollowUpStep("fix-follow-up-1", "fix", "/code-review --quick", None)
 
 
-def fact(fact_id: str, phase: str, kind: str = "requirement") -> TaskFact:
-    return TaskFact(
-        fact_id=fact_id,
-        kind=kind,
-        phase=phase,
-        text=f"{fact_id} text",
-        check=f"{fact_id} check",
-        curator_authored=True,
-    )
+def criterion(identifier: str, *, must: bool = True) -> dict:
+    return {
+        "id": identifier,
+        "must": must,
+        "user_knows": f"{identifier} text",
+        "pass_if": f"{identifier} check",
+    }
 
 
-COMMA = fact("comma", "fix")
-TONE = fact("tone", "fix", "optional")
-README = fact("readme", "docs")
-STYLE = fact("style", "docs", "optional")
-CASE = CaseContent(
-    schema_version=2,
-    title="t",
-    initial_prompt="p",
-    phases=("fix", "docs"),
-    allowed_facts=(COMMA, TONE, README, STYLE),
-    workflow=(DOCS, SUMMARY),
+CASE = build_case(
+    {
+        "name": "fix",
+        "criterion": [criterion("comma"), criterion("tone", must=False)],
+        "follow_up": [{"prompt": "Update the docs."}],
+    },
+    {
+        "name": "docs",
+        "criterion": [criterion("readme"), criterion("style", must=False)],
+        "follow_up": [{"prompt": "Summarize."}],
+    },
 )
+DOCS, SUMMARY = follow_ups(CASE)
 
 
 @pytest.mark.parametrize(
     ("position", "verdicts", "expected"),
     [
-        (0, {"comma": "unmet", "readme": "unmet"}, "raise"),
+        (0, {"comma": "unmet", "readme": "unmet"}, "nudge"),
         (0, {"comma": "met", "readme": "unmet"}, "deliver_prompt"),
         (0, {"comma": "unclear", "readme": "unmet"}, "deliver_prompt"),
-        (1, {"comma": "met", "readme": "unmet"}, "raise"),
-        (1, {"comma": "unmet", "readme": "met"}, "raise"),
+        (1, {"comma": "met", "readme": "unmet"}, "nudge"),
+        (1, {"comma": "unmet", "readme": "met"}, "nudge"),
         (1, {"comma": "met", "readme": "met"}, "deliver_prompt"),
         (2, {"comma": "met", "readme": "unclear"}, "complete"),
         (2, {"comma": "met", "readme": "met", "tone": "unmet"}, "complete"),
-        (2, {"comma": "met", "readme": "unmet"}, "raise"),
+        (2, {"comma": "met", "readme": "unmet"}, "nudge"),
     ],
 )
 def test_next_workflow_action_table(position, verdicts, expected) -> None:
@@ -80,29 +78,45 @@ def test_the_earliest_phase_with_an_unmet_requirement_blocks() -> None:
     assert blocking_phase(CASE, {"comma": "unclear", "readme": "met", "style": "unmet"}) is None
 
 
-def test_raised_facts_are_the_unmet_requirements_and_optionals_of_one_phase() -> None:
+def test_nudged_criteria_are_the_unmet_musts_and_nice_to_haves_of_one_phase() -> None:
     verdicts = {"comma": "unmet", "tone": "unmet", "readme": "unmet", "style": "met"}
-    assert raised_facts(CASE, "fix", verdicts) == (COMMA, TONE)
-    assert raised_facts(CASE, "docs", verdicts) == (README,)
+    fix, docs = CASE.phase
+    assert nudged_criteria(CASE, "fix", verdicts) == tuple(
+        GradedCriterion("fix", item) for item in fix.criterion
+    )
+    assert nudged_criteria(CASE, "docs", verdicts) == (GradedCriterion("docs", docs.criterion[0]),)
 
 
-VERIFIED = CASE.model_copy(
-    update={
-        "allowed_facts": (
-            COMMA.model_copy(
-                update={
-                    "verifier": FactVerifier(
-                        command=CommandSpec(argv=("python3", "{verifier}/comma.py")),
-                        entrypoint="comma.py",
-                        expected_stdout="CHECK_RAN",
-                    )
-                }
-            ),
-            TONE,
-            README,
-            STYLE,
-        )
-    }
+def test_follow_up_ids_number_each_phase_from_one() -> None:
+    case = with_phases(
+        CASE,
+        CASE.phase[0].model_copy(
+            update={"follow_up": (*CASE.phase[0].follow_up, *CASE.phase[1].follow_up)}
+        ),
+        CASE.phase[1],
+    )
+    assert [(item.follow_up_id, item.phase) for item in follow_ups(case)] == [
+        ("fix-follow-up-1", "fix"),
+        ("fix-follow-up-2", "fix"),
+        ("docs-follow-up-1", "docs"),
+    ]
+
+
+VERIFIER = {"script": "graders/comma.py", "run": ["python3", "{script}"], "pass_marker": "RAN"}
+VERIFIED = build_case(
+    {
+        "name": "fix",
+        "criterion": [
+            {"id": "comma", "must": True, "user_knows": "comma text", "verifier": VERIFIER},
+            criterion("tone", must=False),
+        ],
+        "follow_up": [{"prompt": "Update the docs."}],
+    },
+    {
+        "name": "docs",
+        "criterion": [criterion("readme"), criterion("style", must=False)],
+        "follow_up": [{"prompt": "Summarize."}],
+    },
 )
 
 
@@ -115,7 +129,7 @@ def inspection(status: str = "completed", **verdicts: str) -> FactInspection:
         status=status,
         error=None if status == "completed" else "deadline_exhausted",
         judgments=tuple(
-            FactJudgment(fact_id=key, verdict=value, observation="seen", evidence="e")
+            FactJudgment(criterion_id=key, verdict=value, observation="seen", evidence="e")
             for key, value in verdicts.items()
         ),
     )
@@ -130,7 +144,7 @@ def inspection(status: str = "completed", **verdicts: str) -> FactInspection:
         (CASE, inspection(comma="unclear", readme="unmet"), "passed"),
         (VERIFIED, inspection("unavailable"), "unavailable"),
     ],
-    ids=["met", "raise", "unchecked-verifier", "unclear-judged-fact", "unavailable"],
+    ids=["met", "nudge", "unchecked-verifier", "unclear-judged-criterion", "unavailable"],
 )
 def test_inspection_verdict_treats_an_unchecked_verifier_requirement_as_unavailable(
     case, result, expected
@@ -138,15 +152,13 @@ def test_inspection_verdict_treats_an_unchecked_verifier_requirement_as_unavaila
     assert inspection_verdict(case, 0, result) == expected
 
 
-def test_workflow_steps_are_the_prompt_steps_only_when_enabled() -> None:
+def test_workflow_steps_are_the_follow_ups_only_when_enabled() -> None:
     assert workflow_steps(CASE, enabled=True) == (DOCS, SUMMARY)
     assert workflow_steps(CASE, enabled=False) == ()
 
 
-def test_dialog_source_is_the_latest_prompt_step_before_the_end():
-    review = PromptStep(
-        step_id="review", prompt="/code-review --quick", answer_hint="Fix them.", after_phase="fix"
-    )
+def test_dialog_source_is_the_latest_follow_up_before_the_end():
+    review = FollowUpStep("fix-follow-up-1", "fix", "/code-review --quick", "Fix them.")
     steps = (review, DOCS)
     assert [dialog_source(steps, end) for end in range(4)] == [None, review, DOCS, DOCS]
 
@@ -170,7 +182,9 @@ def test_inspection_records_pair_each_intent_with_its_result_or_leave_it_unknown
         snapshot_digest="s",
         input_digest="d",
         status="completed",
-        judgments=(FactJudgment(fact_id="comma", verdict="met", observation="", evidence="x"),),
+        judgments=(
+            FactJudgment(criterion_id="comma", verdict="met", observation="", evidence="x"),
+        ),
     )
     events = (
         event(1, "inspection-intent", {"inspection_id": "i-1", "turn": 2, "private": []}),
@@ -184,15 +198,39 @@ def test_inspection_records_pair_each_intent_with_its_result_or_leave_it_unknown
     )
 
 
-def test_raise_events_are_read_back_for_one_attempt() -> None:
-    raised = RaiseEvent(
-        call_id="c-1", phase="fix", fact_ids=("comma",), cited=("tone",), cause="fallback", turn=3
+def test_nudge_events_are_read_back_for_one_attempt() -> None:
+    nudge = NudgeEvent(
+        call_id="c-1",
+        phase="fix",
+        criterion_ids=("comma",),
+        cited=("tone",),
+        cause="fallback",
+        turn=3,
+        accepted=False,
     )
     events = (
-        event(1, "raise", raised.model_dump(mode="json")),
-        event(2, "raise", raised.model_dump(mode="json"), attempt_id="a-2"),
+        event(1, "nudge", nudge.model_dump(mode="json")),
+        event(2, "nudge", nudge.model_dump(mode="json"), attempt_id="a-2"),
     )
-    assert raise_events(events, "a-1") == (raised,)
+    assert nudge_events(events, "a-1") == (nudge,)
+
+
+def test_a_nudge_journaled_twice_reads_back_once_with_its_latest_acceptance() -> None:
+    nudge = NudgeEvent(
+        call_id="c-1",
+        phase="fix",
+        criterion_ids=("comma",),
+        cited=("tone",),
+        cause="fix_request",
+        turn=3,
+        accepted=False,
+    )
+    accepted = nudge.model_copy(update={"accepted": True})
+    events = (
+        event(1, "nudge", nudge.model_dump(mode="json")),
+        event(2, "nudge", accepted.model_dump(mode="json")),
+    )
+    assert nudge_events(events, "a-1") == (accepted,)
 
 
 def test_missing_skills_names_every_skill_name_without_a_skill_once() -> None:
@@ -201,13 +239,9 @@ def test_missing_skills_names_every_skill_name_without_a_skill_once() -> None:
     assert missing_skills(names, ("code-review", "release-notes", "simplify")) == ()
 
 
-def test_slash_steps_keep_only_slash_prompt_steps_in_order() -> None:
-    notes = PromptStep(step_id="notes", prompt=" \n/release-notes", after_phase="fix")
-    steps = (
-        PROMPT,
-        PromptStep(step_id="docs", prompt="Update the docs.", after_phase="fix"),
-        notes,
-    )
+def test_slash_steps_keep_only_slash_follow_ups_in_order() -> None:
+    notes = FollowUpStep("fix-follow-up-3", "fix", " \n/release-notes", None)
+    steps = (PROMPT, FollowUpStep("fix-follow-up-2", "fix", "Update the docs.", None), notes)
     assert slash_steps(steps) == (PROMPT, notes)
 
 

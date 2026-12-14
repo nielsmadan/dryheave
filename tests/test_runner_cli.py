@@ -13,17 +13,17 @@ from dryheave.workspaces import Workspace, WorkspaceConfig, resolve_transport
 
 
 @pytest.mark.integration
-def test_assess_convenience_completes_existing_pipeline(store, graded_benchmark, capsys):
+def test_grade_convenience_completes_existing_pipeline(store, graded_benchmark, capsys):
     identifier = create_experiment(store, graded_benchmark)
     common = ["--store", str(store.root), "--json"]
-    assert main([*common, "run", identifier, "--mode", "offline-fixture", "--assess"]) == 0
+    assert main([*common, "run", identifier, "--mode", "offline-fixture", "--grade"]) == 0
     data = json.loads(capsys.readouterr().out)["data"]
-    assert len(data["assessments"]) == 1
-    assert data["attempts"][0]["assessment_id"] == data["assessments"][0]
-    assert data["pending_assessment"] == []
-    assert main([*common, "run", "--resume", data["run_id"], "--assess"]) == 0
+    assert len(data["grading_ids"]) == 1
+    assert data["attempts"][0]["grading_id"] == data["grading_ids"][0]
+    assert data["pending_grading"] == []
+    assert main([*common, "run", "--resume", data["run_id"], "--grade"]) == 0
     resumed = json.loads(capsys.readouterr().out)["data"]
-    assert resumed["assessments"] == data["assessments"]
+    assert resumed["grading_ids"] == data["grading_ids"]
 
 
 @pytest.mark.integration
@@ -36,7 +36,7 @@ def test_run_workflow_flag_reaches_run_options(store, benchmark, capsys):
 
 
 @pytest.mark.integration
-def test_status_rejects_assessment(store, benchmark, capsys):
+def test_status_rejects_grading(store, benchmark, capsys):
     result = run_experiment(
         store,
         create_experiment(store, benchmark),
@@ -45,7 +45,7 @@ def test_status_rejects_assessment(store, benchmark, capsys):
     )
     assert capsys.readouterr().err == f"dryheave run reserved: {result.run_id}\n"
     assert (
-        main(["--store", str(store.root), "--json", "run", "--status", result.run_id, "--assess"])
+        main(["--store", str(store.root), "--json", "run", "--status", result.run_id, "--grade"])
         == 2
     )
     assert "status cannot" in json.loads(capsys.readouterr().err)["error"]["message"]
@@ -55,11 +55,11 @@ def test_status_rejects_assessment(store, benchmark, capsys):
     "failure",
     ["unstarted", "missing-capture", "capture-error", "input-error", "cleanup", "cancelled"],
 )
-def test_assess_guard_preserves_run_identity_without_spending(
-    store, assessed, capsys, monkeypatch, failure
+def test_grade_guard_preserves_run_identity_without_spending(
+    store, graded_run, capsys, monkeypatch, failure
 ):
-    identifier = assessed.experiment_id
-    summary = assessed
+    identifier = graded_run.experiment_id
+    summary = graded_run
     capture = load_capture(store, summary.attempts[0].capture_id)
     if failure == "unstarted":
         summary = summary.model_copy(update={"unstarted_trials": ("pending-trial",)})
@@ -82,12 +82,12 @@ def test_assess_guard_preserves_run_identity_without_spending(
             kwargs["cancelled"].set()
         return summary
 
-    def assess(*_args, **_kwargs):
-        pytest.fail("Guarded incomplete execution must not start assessment.")
+    def grade(*_args, **_kwargs):
+        pytest.fail("Guarded incomplete execution must not start grading.")
 
     monkeypatch.setattr("dryheave.runner_cli.run_experiment", launch)
     monkeypatch.setattr("dryheave.runner_cli.load_capture", lambda *_args: capture)
-    monkeypatch.setattr("dryheave.runner_cli.assess_run", assess)
+    monkeypatch.setattr("dryheave.runner_cli.grade_run", grade)
     assert (
         main(
             [
@@ -98,18 +98,18 @@ def test_assess_guard_preserves_run_identity_without_spending(
                 identifier,
                 "--mode",
                 "offline-fixture",
-                "--assess",
+                "--grade",
             ]
         )
         == 2
     )
     error = json.loads(capsys.readouterr().err)["error"]["message"]
     assert f"Run {summary.run_id} retains its evidence" in error
-    assert f"dryheave assess {summary.run_id}" in error
+    assert f"dryheave grade {summary.run_id}" in error
 
 
 @pytest.mark.integration
-def test_assess_guard_reserves_an_executed_run_before_refusing_it(
+def test_grade_guard_reserves_an_executed_run_before_refusing_it(
     store, benchmark, capsys, monkeypatch
 ):
     identifier = create_experiment(store, benchmark)
@@ -123,12 +123,12 @@ def test_assess_guard_reserves_an_executed_run_before_refusing_it(
     capture = load_capture(store, summary.attempts[0].capture_id)
     guarded = summary.model_copy(update={"unstarted_trials": ("pending-trial",)})
 
-    def assess(*_args, **_kwargs):
-        pytest.fail("Guarded incomplete execution must not start assessment.")
+    def grade(*_args, **_kwargs):
+        pytest.fail("Guarded incomplete execution must not start grading.")
 
     monkeypatch.setattr("dryheave.runner_cli.run_experiment", lambda *_args, **_kwargs: guarded)
     monkeypatch.setattr("dryheave.runner_cli.load_capture", lambda *_args: capture)
-    monkeypatch.setattr("dryheave.runner_cli.assess_run", assess)
+    monkeypatch.setattr("dryheave.runner_cli.grade_run", grade)
     assert (
         main(
             [
@@ -139,19 +139,19 @@ def test_assess_guard_reserves_an_executed_run_before_refusing_it(
                 identifier,
                 "--mode",
                 "offline-fixture",
-                "--assess",
+                "--grade",
             ]
         )
         == 2
     )
     error = json.loads(capsys.readouterr().err)["error"]["message"]
     assert f"Run {summary.run_id} retains its evidence" in error
-    assert f"dryheave assess {summary.run_id}" in error
+    assert f"dryheave grade {summary.run_id}" in error
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("error", [InputError("synthetic assessment failure"), KeyboardInterrupt()])
-def test_assessment_failure_keeps_run_id_and_recovery_command(
+@pytest.mark.parametrize("error", [InputError("synthetic grading failure"), KeyboardInterrupt()])
+def test_grading_failure_keeps_run_id_and_recovery_command(
     store, benchmark, capsys, monkeypatch, error
 ):
     identifier = create_experiment(store, benchmark)
@@ -164,10 +164,10 @@ def test_assessment_failure_keeps_run_id_and_recovery_command(
     assert capsys.readouterr().err == f"dryheave run reserved: {summary.run_id}\n"
     monkeypatch.setattr("dryheave.runner_cli.run_experiment", lambda *_args, **_kwargs: summary)
 
-    def assess(*_args, **_kwargs):
+    def grade(*_args, **_kwargs):
         raise error
 
-    monkeypatch.setattr("dryheave.runner_cli.assess_run", assess)
+    monkeypatch.setattr("dryheave.runner_cli.grade_run", grade)
     assert (
         main(
             [
@@ -178,7 +178,7 @@ def test_assessment_failure_keeps_run_id_and_recovery_command(
                 identifier,
                 "--mode",
                 "offline-fixture",
-                "--assess",
+                "--grade",
             ]
         )
         == 2

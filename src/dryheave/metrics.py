@@ -3,12 +3,12 @@ from collections.abc import Iterable
 
 from pydantic import JsonValue
 
-from dryheave.controller_models import ControllerRecipe, RoleCall
 from dryheave.drivers.models import NativeEvent, NativeUsage
 from dryheave.errors import DryheaveError
 from dryheave.experiment_models import PriceRate, PriceTable, TokenRates
 from dryheave.models import TokenUsage
 from dryheave.result_models import RoleMetrics, UsageCharge
+from dryheave.role_models import RoleCall, RoleRecipe
 from dryheave.runner_models import CapturedAttempt
 from dryheave.serialization import canonical_json, digest, parse_json
 
@@ -272,7 +272,7 @@ def _native_records(capture: CapturedAttempt) -> tuple[list[NativeUsage], bool]:
     return output, reset
 
 
-def subject_metrics(
+def agent_metrics(
     capture: CapturedAttempt | None,
     table: PriceTable | None,
     events: tuple[NativeEvent, ...] = (),
@@ -280,17 +280,17 @@ def subject_metrics(
 ) -> RoleMetrics:
     if capture is None:
         return summarize_role(
-            "subject",
+            "agent",
             (),
             partial=True,
-            reason="No independently verified subject usage evidence is available.",
+            reason="No independently verified agent usage evidence is available.",
         )
     if capture.mode == "offline-fixture":
         return summarize_role(
-            "subject",
-            (fixture_charge("fixture-subject", "Explicit offline subject executed no model."),),
+            "agent",
+            (fixture_charge("fixture-agent", "Explicit offline agent executed no model."),),
             partial=False,
-            reason="Explicit offline subject fixture.",
+            reason="Explicit offline agent fixture.",
         )
     records, reset = _native_records(capture)
     charges = []
@@ -343,7 +343,7 @@ def subject_metrics(
             )
         )
     return summarize_role(
-        "subject",
+        "agent",
         tuple(charges),
         partial=True,
         reason=capture.usage.reason
@@ -358,7 +358,7 @@ def subject_metrics(
 def call_metrics(
     role: str,
     calls: tuple[RoleCall, ...],
-    recipe: ControllerRecipe | None,
+    recipe: RoleRecipe | None,
     table: PriceTable | None,
     raw_stdout: dict[str, bytes] | None = None,
 ) -> RoleMetrics:
@@ -377,7 +377,7 @@ def call_metrics(
     for call in calls:
         if recipe is not None and recipe.kind == "scripted" and call.status == "completed":
             charges.append(
-                fixture_charge(call.call_id, "Explicit scripted stand-in made no model call.")
+                fixture_charge(call.call_id, "Explicit scripted simulated user made no model call.")
             )
             continue
         usage = call_usage_with_raw_split(call.usage, (raw_stdout or {}).get(call.call_id))
@@ -404,7 +404,7 @@ def call_metrics(
         )
     if not calls and recipe is not None:
         charges.append(
-            fixture_charge("no-calls", "Durable assessment observed no calls for this role.")
+            fixture_charge("no-calls", "Durable grading observed no calls for this role.")
         )
     return summarize_role(
         role,

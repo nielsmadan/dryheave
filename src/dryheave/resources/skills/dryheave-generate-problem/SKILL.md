@@ -36,11 +36,11 @@ description: Mine and curate supported Dryheave benchmark problems from explicit
    It reports the commit's parent - the repository state the producing session recorded
    when it started - and every scanned session recording that parent, with each session's
    recorded `cwd` so the repository can be confirmed. `join: none` means no scanned log
-   records that baseline: the commit may be hand-written or its session deleted, and that
+   records that starting commit: the commit may be hand-written or its session deleted, and that
    is a reportable result, not a failure. `join: ambiguous` means several sessions started
    from the same state, so the commit cannot be attributed to one of them. A match
    identifies that session's *first* task only, because a session records just its
-   starting baseline; later commits from the same session do not join. Continue with the
+   starting commit; later commits from the same session do not join. Continue with the
    unchanged pipeline: `collect select NAME SESSION_PATH --agent AGENT`, then
    `problem request "DESCRIPTION" --selection NAME`. The reported parent remains an
    unverified claim until it is checked against the read-only source repository.
@@ -51,12 +51,12 @@ description: Mine and curate supported Dryheave benchmark problems from explicit
    skip injected harness instructions when inferring user intent.
    Inspect `collect metadata NAME --session ID --json` for recorded session context;
    Codex `session_meta` is stored here, outside the event stream. Use `--key cwd`
-   and `--key git` for the recorded repository path and `git.commit_hash` baseline.
+   and `--key git` for the recorded repository path and `git.commit_hash` starting commit.
    `metadata_json` is bounded serialized JSON: follow `text_next_offset` using
    `--text-offset N --text-limit 4000`, joining chunks before parsing. Record missing
    keys as evidence gaps; historical dirty state still needs independent evidence.
 4. Identify task category, exact user-start and inclusive end event, user intent,
-   independent grading opportunities (observable requirements), historical full baseline SHA and any initial
+   independent grading opportunities (observable requirements), historical full starting-commit SHA and any initial
    uncommitted patch. Verify the SHA against the read-only source repository and
    task history; current HEAD is not a substitute. Record explicit uncertainty.
    A micro-bug flag is a selection preference, never proof of scope or correctness.
@@ -67,7 +67,7 @@ description: Mine and curate supported Dryheave benchmark problems from explicit
    dryheave problem record REQUEST CANDIDATE --title "TITLE" --category "CATEGORY" \
      --state unresolved --session SESSION_ID --start START --end END \
      --evidence START "EXACT USER EXCERPT" --rationale "FIT OR REJECTION REASON" \
-     --boundary-rationale "WHY THIS RANGE" --baseline-rationale "SHA EVIDENCE OR GAP" \
+     --boundary-rationale "WHY THIS RANGE" --starting-rationale "SHA EVIDENCE OR GAP" \
      --dirty-state unknown --dirty-state-rationale "WHAT IS KNOWN OR MISSING" \
      --expect-revision REVISION --json
    ```
@@ -76,67 +76,69 @@ description: Mine and curate supported Dryheave benchmark problems from explicit
    decision is missing. Add `--micro-bug-rationale "BOUNDED SCOPE"` for a micro
    candidate. Record missing coverage with `problem gap REQUEST "REASON" --expect-revision REVISION`.
    Return no result when sources do not support a task. Never fill gaps with
-   fabricated provenance, prompts or baselines.
+   fabricated provenance, prompts or starting commits.
 6. Use `dryheave-voice-profile` for a reviewed selected-log voice. Resolve the
    voice by name, never by a pasted ID: run `dryheave voice inspect default --json`
    when the user names no voice, or `voice inspect NAME --json` when they name one.
-   Take `data.voice.persona_id` as the `persona_id`. `voice list --json` recovers existing names
+   Pass that voice name as `--voice` when drafting. `voice list --json` recovers existing names
    if `default` is absent. Read `data.evidence`: when `sufficient` is false, report
    `genuine` against `threshold` alongside the case rather than presenting the
    voice as characterized. Create a case
-   draft through `case draft SESSION_ID --repo SOURCE_REPO --commit FULL_SHA --start START --end END --name NAME --json`,
-   which writes `cases/NAME/case.json` in the workspace.
+   draft through `case draft SESSION_ID --repo SOURCE_REPO --commit FULL_SHA --start START --end END --name NAME --voice VOICE --json`,
+   which writes the case folder `cases/NAME/` (`case.toml`, `source.json`) in the workspace.
    Add `--initial-patch PATH` only for verified historical dirty state. Keep hidden
-   files and the reference patch beside the draft in `cases/NAME/`. In `ask` mode
+   files and the solution patch beside the draft in `cases/NAME/`. In `ask` mode
    offer to commit the reported `commit_paths` with `case: draft NAME`; in `auto`
    report `commit.state`; in `off` say nothing.
    Edit the generated JSON yourself using `dryheave-case` and the public packaged
    `real-workflow.md` (`example write --target FRESH_DIRECTORY`). Ordinary users
    describe preferences and review the result; they need no hand-authored JSON.
-7. Curate title, prompt, `phases` and `allowed_facts` as `dryheave-case` describes:
-   each requirement fact has a phase, the user-visible `text`, and a precise `check`
-   or a hidden `verifier`. Set `persona: null` and the resolved voice's
-   `persona_id`. Keep all case/fact excerpts inside this candidate's source range.
-   Hide future solution, tests, reference fixes and grading internals; they belong in
-   `check`, `hidden_files` and `reference_patch`, never in fact `text`. Resolve
+7. Curate title, prompt, phases and criteria as `dryheave-case` describes:
+   each must criterion has the user-visible `user_knows` and a precise `pass_if`
+   or a hidden `verifier`. Set `voice` to the resolved voice's name. Keep all case/fact excerpts inside this candidate's source range.
+   Hide future solution, tests, solution patches and grading internals; they belong in
+   `check`, `hidden_files` and `solution_patch`, never in fact `text`. Resolve
    issues before setting review flags. Deterministic verifiers need trusted hidden
    entrypoints, bounded argv, success and assertion-failure markers; syntax/import/
    runtime errors remain verifier errors.
 8. Look past this candidate's chosen end event for the author's actual
    follow-ups: skill invocations such as `/code-review` or `/qa`, docs requests,
    re-reviews, and how they answered any skill's dialogs. Encode them in order as
-   `workflow` prompt steps, each with an `after_phase` (the phase whose requirements
-   must be met before it is sent) and an `answer_hint` for any dialog it triggers.
-   There are no inspect steps: facts are inspected automatically. Ask the author
+   `[[phase.follow_up]]` entries under the phase whose must criteria have to be met
+   before each is sent, each with an `if_asked` for any dialog it triggers.
+   Criteria are checked automatically. Ask the author
    when a follow-up's intent is unclear rather than guessing one.
-9. Re-run `problem record` for the same candidate with `--state drafted --draft cases/NAME/case.json`,
+9. Re-run `problem record` for the same candidate with `--state drafted --draft cases/NAME`,
    all reviewed evidence/rationales, and `--dirty-state clean` or `patch` matching
    the repository snapshot. Then run `problem validate REQUEST CANDIDATE --expect-revision REVISION`.
-   Use its returned revision for `problem freeze REQUEST CANDIDATE --expect-revision REVISION`.
    These helpers bind draft and hidden-file bytes. Any request edit invalidates
-   prior validation; any file edit requires validation again. Freezing in `ask` mode
-   reports `commit_paths`: offer to commit them with `case: freeze NAME`. Freezing a
-   draft at `cases/NAME/case.json` also points the alias `NAME` at the frozen case
-   (reported as `data.alias`). `data.alias_error` means it did not move: when
+   prior validation; any file edit requires validation again. Before freezing, ask
+   which judge model to use and run the red/green check:
+   `dryheave case red-green cases/NAME --judge MODEL[@EFFORT] --json` (the judge is
+   required when any checked criterion has no verifier). It grades every phase
+   criterion, and every after-the-run criterion with `pass_if` or a verifier, on the
+   starting snapshot (red: it must be unmet) and with `solution.patch` applied
+   (green: it must be met). Retain `data.id` and review `data.red_green.status` and
+   `data.flagged`: `passed` means every checked criterion was unmet on red and met
+   on green; `failed` lists criteria met on red or unmet on green; `unavailable`
+   includes unclear verdicts, a missing `solution.patch` and verifier errors.
+   Inspect `case red-green --show RED_GREEN_ID --json` and its retained `files` with
+   `--evidence PATH` (paged using `--offset N --limit N`). Verifier copies do not run
+   `start.setup`; provide required tools and declared environment references.
+   Correct the folder or hidden verifier, validate and check again until it passes.
+   Then use the validated revision for
+   `problem freeze REQUEST CANDIDATE --expect-revision REVISION`; it refuses a case
+   without a current red/green check. Freezing in `ask` mode reports
+   `commit_paths`: offer to commit them with `case: freeze NAME`. Freezing a case
+   folder at `cases/NAME/` also points the alias `NAME` at the frozen case
+   (reported as `data.alias`). A freeze error starting `Froze case CASE_ID, but the
+   alias` means the case is frozen and the alias did not move: when
    `NAME` already points at another kind of object, rename the case folder or move
    that alias first, as the message says, and never `--replace` it; only after an
-   I/O failure run `dryheave store alias set NAME CASE_ID --replace`. Inspect the frozen
-   `case_id` and ask which judge model to use. Then run
-   `dryheave case calibrate NAME --judge MODEL[@EFFORT] --json` (the judge is
-   required when any fact has no verifier) before subject spend. Retain `data.id`
-   and review `data.calibration.status` and `data.flagged`: `demonstrated` means
-   every requirement and optional fact was unmet on the baseline and met on the
-   reference; `ineffective` lists facts met on the baseline or unmet on the
-   reference; `unavailable` includes unclear verdicts, missing references and
-   verifier errors. Inspect `case calibration CALIBRATION_ID --json` and its
-   retained `files` with `--evidence PATH` (paged using `--offset N --limit N`).
-   Verifier copies do not run `case.setup`; provide required tools and declared
-   environment references. Correct the draft/hidden verifier and freeze a new case
-   before recalibrating; an older calibration always describes its original
-   immutable case ID. Then pilot, review and iterate with `dryheave-case` (steps 11
-   to 15) before any benchmark.
+   I/O failure run `dryheave store alias set NAME CASE_ID --replace`. Then pilot,
+   review and iterate with `dryheave-case` (steps 11 to 15) before any benchmark.
 10. Return frozen/drafted/rejected/unresolved candidates separately, their scope
-   and baseline reasoning, gaps and next action. Use `problem inspect REQUEST` to
+   and starting-commit reasoning, gaps and next action. Use `problem inspect REQUEST` to
    recover progress and `problem list` to find requests. Changing sources requires
    a new selection/request. Use `dryheave-agent-profile` for launch inputs and
    `dryheave-results` for repeated comparisons; repeated trials reuse immutable
@@ -146,8 +148,8 @@ description: Mine and curate supported Dryheave benchmark problems from explicit
 
 For “find one small CLI bug”, create a request with `--micro-bug`, inspect actual
 requests and surrounding tool context, and reject broad refactors with reasons.
-If one task has a verified baseline and independent check, curate and freeze it.
-If the baseline cannot be recovered, retain an unresolved candidate and a gap.
+If one task has a verified starting commit and independent check, curate and freeze it.
+If the starting commit cannot be recovered, retain an unresolved candidate and a gap.
 
 For “give me varied tasks from these sessions”, seek different supported categories
 such as parsing, CLI behavior and UI state. Three strong tasks plus documented
@@ -159,5 +161,5 @@ coverage gaps are a valid result when no other categories are supported.
   evidence is needed. Do not run the synthetic offline example as a substitute.
 - Stale revision or validation: inspect the request and reconcile edits; validate
   the current draft and hidden bytes before freezing. Never overwrite a conflict.
-- Baseline or dirty-state ambiguity: retain `unresolved`; inspect only explicit
+- Starting-commit or dirty-state ambiguity: retain `unresolved`; inspect only explicit
   historical evidence, never infer a clean state from today's repository.

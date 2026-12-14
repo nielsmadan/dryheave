@@ -1,12 +1,7 @@
 from pydantic import JsonValue
 
-from dryheave.cases import (
-    DEFAULT_RUBRIC_IDS,
-    CaseContent,
-    FrozenCase,
-    RubricCriterion,
-    graded_facts,
-)
+from dryheave.case_file import DEFAULT_RUBRIC_IDS, CaseFile
+from dryheave.cases import GradedCriterion, LoadedCase, Rubric, after_run_checks, phase_criteria
 from dryheave.serialization import canonical_json, digest
 
 DEFAULT_RUBRIC_SET = "default-v1"
@@ -48,46 +43,59 @@ _DEFAULT_TEXTS = {
 }
 
 
-def default_rubrics() -> tuple[RubricCriterion, ...]:
+def default_rubrics() -> tuple[Rubric, ...]:
     return tuple(
-        RubricCriterion(criterion_id=name, rubric=_DEFAULT_TEXTS[name])
-        for name in DEFAULT_RUBRIC_IDS
+        Rubric(criterion_id=name, rubric=_DEFAULT_TEXTS[name]) for name in DEFAULT_RUBRIC_IDS
     )
 
 
-def graded_criteria(case: CaseContent, *, judged: bool) -> tuple[RubricCriterion, ...]:
+def _skipped(case: LoadedCase) -> set[str]:
+    return {
+        *(item.criterion_id for item in case.rubrics),
+        *(item.id for item in case.frozen.case.after_the_run.criterion),
+        *case.frozen.case.after_the_run.skip_defaults,
+    }
+
+
+def graded_criteria(case: LoadedCase, *, judged: bool) -> tuple[Rubric, ...]:
     if not judged:
-        return case.criteria
-    declared = {item.criterion_id for item in case.criteria}
+        return case.rubrics
+    skipped = _skipped(case)
     return (
-        *case.criteria,
-        *(
-            item
-            for item in default_rubrics()
-            if item.criterion_id not in declared and item.criterion_id not in case.disabled_rubrics
-        ),
+        *case.rubrics,
+        *(item for item in default_rubrics() if item.criterion_id not in skipped),
     )
 
 
-def uses_default_rubrics(case: CaseContent) -> bool:
-    declared = {item.criterion_id for item in case.criteria}
-    return any(
-        name not in declared and name not in case.disabled_rubrics for name in DEFAULT_RUBRIC_IDS
-    )
+def uses_default_rubrics(case: LoadedCase) -> bool:
+    skipped = _skipped(case)
+    return any(name not in skipped for name in DEFAULT_RUBRIC_IDS)
 
 
-def effective_rubrics(case: FrozenCase) -> tuple[RubricCriterion, ...]:
+def effective_rubrics(case: LoadedCase) -> tuple[Rubric, ...]:
     return graded_criteria(case, judged=True)
 
 
-def grading_identity(case: CaseContent, *, judged: bool) -> str:
+def grading_identity(case: LoadedCase, *, judged: bool) -> str:
+    content = case.frozen.case
     payload: dict[str, JsonValue] = {
-        "facts": [
-            item.model_dump(mode="json", include={"fact_id", "kind", "phase", "check", "verifier"})
-            for item in graded_facts(case)
+        "criteria": [
+            {
+                "phase": item.phase,
+                **item.criterion.model_dump(
+                    mode="json", include={"id", "must", "pass_if", "verifier"}
+                ),
+            }
+            for item in (*phase_criteria(content), *verifier_after_run(content))
         ],
-        "criteria": [item.model_dump(mode="json") for item in graded_criteria(case, judged=judged)],
+        "rubrics": [item.model_dump(mode="json") for item in graded_criteria(case, judged=judged)],
     }
-    if case.metrics:
-        payload["metrics"] = [item.model_dump(mode="json") for item in case.metrics]
+    if content.graders.context is not None:
+        payload["context"] = content.graders.context
+    if content.after_the_run.metric:
+        payload["metrics"] = [item.model_dump(mode="json") for item in content.after_the_run.metric]
     return digest(canonical_json(payload))
+
+
+def verifier_after_run(content: CaseFile) -> tuple[GradedCriterion, ...]:
+    return tuple(item for item in after_run_checks(content) if item.criterion.verifier is not None)

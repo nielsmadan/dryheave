@@ -1,6 +1,6 @@
-import json
 import os
 import re
+import shlex
 import shutil
 import tempfile
 from collections.abc import Iterable, Sequence
@@ -8,7 +8,14 @@ from pathlib import Path
 
 from pydantic import JsonValue
 
-from dryheave.errors import DryheaveError, InputError
+from dryheave.case_file import (
+    CASE_FILE,
+    SOURCE_FILE,
+    case_folder_files,
+    case_root,
+    read_case_folder,
+)
+from dryheave.errors import ConflictError, DryheaveError, InputError
 from dryheave.filesystem import atomic_write, read_bytes
 from dryheave.models import CommandSpec, ObjectKind
 from dryheave.processes import CommandResult, run_command
@@ -16,6 +23,8 @@ from dryheave.storage import ObjectStore
 from dryheave.workspaces import GitCommitMode, Workspace
 
 GITIGNORE = ".gitignore"
+GITATTRIBUTES = ".gitattributes"
+CASE_ATTRIBUTES = ("cases/**/*.patch -text",)
 GITIGNORE_LIMIT = 1024 * 1024
 GIT_TIMEOUT_SECONDS = 60
 GIT_OUTPUT_LIMIT = 256 * 1024
@@ -135,23 +144,30 @@ def missing_lines(existing: str, wanted: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(line for line in wanted if line not in present))
 
 
-def _read_gitignore(path: Path) -> str:
+def _read_text(path: Path) -> str:
     try:
         return read_bytes(path, limit=GITIGNORE_LIMIT).decode("utf-8")
     except FileNotFoundError:
         return ""
     except UnicodeDecodeError as error:
-        raise InputError(f"The workspace .gitignore is not UTF-8 text: {path}") from error
+        raise InputError(f"The workspace {path.name} is not UTF-8 text: {path}") from error
 
 
-def update_gitignore(workspace: Workspace) -> tuple[str, ...]:
-    path = workspace.root / GITIGNORE
-    existing = _read_gitignore(path)
-    added = missing_lines(existing, ignore_entries(workspace))
+def _append_lines(path: Path, wanted: Iterable[str]) -> tuple[str, ...]:
+    existing = _read_text(path)
+    added = missing_lines(existing, wanted)
     if added:
         separator = "" if not existing or existing.endswith("\n") else "\n"
         atomic_write(path, (existing + separator + "\n".join(added) + "\n").encode("utf-8"))
     return added
+
+
+def update_gitignore(workspace: Workspace) -> tuple[str, ...]:
+    return _append_lines(workspace.root / GITIGNORE, ignore_entries(workspace))
+
+
+def update_gitattributes(workspace: Workspace) -> tuple[str, ...]:
+    return _append_lines(workspace.root / GITATTRIBUTES, CASE_ATTRIBUTES)
 
 
 def setup_repository(workspace: Workspace) -> dict[str, JsonValue]:
@@ -160,6 +176,8 @@ def setup_repository(workspace: Workspace) -> dict[str, JsonValue]:
         "repository": state,
         "gitignore": str(workspace.root / GITIGNORE),
         "gitignore_added": list(update_gitignore(workspace)),
+        "gitattributes": str(workspace.root / GITATTRIBUTES),
+        "gitattributes_added": list(update_gitattributes(workspace)),
         "git_commit": workspace.config.git_commit,
     }
 
@@ -174,17 +192,14 @@ def relative_paths(root: Path, paths: Iterable[Path]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(inside))
 
 
-def case_paths(draft: Path) -> tuple[Path, ...]:
-    directory = draft.absolute().parent
+def case_paths(path: Path) -> tuple[Path, ...]:
+    root = case_root(path)
+    fixed = (root / CASE_FILE, root / SOURCE_FILE)
     try:
-        value = json.loads(read_bytes(draft.absolute(), limit=16 * 1024 * 1024))
-    except (OSError, ValueError, InputError):
-        return (draft,)
-    hidden = value.get("hidden_files") if isinstance(value, dict) else None
-    patch = value.get("reference_patch") if isinstance(value, dict) else None
-    names = (*(hidden.values() if isinstance(hidden, dict) else ()), patch)
-    referenced = tuple(directory / name for name in names if isinstance(name, str))
-    return (draft, *referenced)
+        files = case_folder_files(read_case_folder(root))
+    except (DryheaveError, OSError):
+        return fixed
+    return (*fixed, *(root / name for name in files))
 
 
 def _output(result: CommandResult) -> str:
@@ -373,26 +388,31 @@ def workspace_commit(
 
 
 def case_alias(
-    store: ObjectStore, workspace: Workspace | None, draft: Path, identifier: str
+    store: ObjectStore, workspace: Workspace | None, path: Path, identifier: str
 ) -> dict[str, JsonValue]:
     if workspace is None:
         return {}
-    resolved = draft.resolve()
-    if resolved.name != "case.json" or resolved.parent.parent != workspace.cases_dir.resolve():
+    root = case_root(path).resolve()
+    if root.parent != workspace.cases_dir.resolve() or not (root / CASE_FILE).is_file():
         return {}
-    name = resolved.parent.name
+    name = root.name
     try:
         existing = store.aliases().get(name)
-        if existing is not None:
-            kind = store.get(existing).kind
-            if kind != ObjectKind.CASE:
-                return {
-                    "alias_error": f"Alias {name!r} already points at a {kind.value} object; "
-                    "rename the case folder or move that alias first."
-                }
+        kind = store.get(existing).kind if existing is not None else ObjectKind.CASE
+        if kind != ObjectKind.CASE:
+            raise ConflictError(
+                f"alias {name!r} already points at a {kind.value} object; "
+                "rename the case folder or move that alias first"
+            )
         store.set_alias(name, identifier, replace=True)
     except (DryheaveError, OSError) as error:
-        return {"alias_error": str(error)}
+        retry = shlex.join(
+            ("dryheave", "--store", str(store.root), "store", "alias", "set", name, identifier)
+        )
+        raise ConflictError(
+            f"Froze case {identifier}, but the alias {name!r} was not set: {error}. "
+            f"Fix that, then retry with: {retry} --replace"
+        ) from error
     return {"alias": name}
 
 

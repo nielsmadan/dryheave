@@ -1,68 +1,68 @@
 import pytest
 
-from dryheave.cases import CaseContent, TaskFact
+from conftest import build_case
+from dryheave.cases import phase_criteria
 from dryheave.fact_metrics import (
     AttemptFacts,
     Exchange,
     attempt_outcome,
     corrections,
+    criterion_credits,
     derived_budget,
-    elicited_facts,
     fact_account,
-    fact_credits,
-    first_inspection,
-    independence_score,
+    mentioned_criteria,
     reached_phases,
     regressions,
+    right_first_time,
+    unaided_score,
 )
-from dryheave.judges import FactInspection, FactJudgment, RaiseEvent
-from dryheave.result_models import FactResult
+from dryheave.judges import FactInspection, FactJudgment, NudgeEvent
+from dryheave.result_models import CriterionResult
 from dryheave.runner_models import RunBudget
 
 
-def fact(fact_id, phase="fix", kind="requirement", disclosure="on_request"):
-    return TaskFact(
-        fact_id=fact_id,
-        kind=kind,
-        phase=phase,
-        text=f"The user wants {fact_id}.",
-        check=f"The work shows {fact_id}.",
-        disclosure=disclosure,
-        curator_authored=True,
-    )
+def criterion(identifier, *, must=True, volunteers=False):
+    return {
+        "id": identifier,
+        "must": must,
+        "user_knows": f"The user wants {identifier}.",
+        "user_volunteers": volunteers,
+        "pass_if": f"The work shows {identifier}.",
+    }
 
 
-CASE = CaseContent(
-    schema_version=2,
-    title="Greeting",
-    initial_prompt="Fix the greeting.",
-    phases=("fix", "docs"),
-    allowed_facts=(
-        fact("comma"),
-        fact("name"),
-        fact("tone", disclosure="proactive"),
-        fact("style", kind="optional"),
-        fact("readme", phase="docs"),
-    ),
+CASE = build_case(
+    {
+        "name": "fix",
+        "criterion": [
+            criterion("comma"),
+            criterion("name"),
+            criterion("tone", volunteers=True),
+            criterion("style", must=False),
+        ],
+    },
+    {"name": "docs", "criterion": [criterion("readme")]},
 )
+PHASES = {item.criterion.id: item.phase for item in phase_criteria(CASE)}
 
 
-def result(fact_id, verdict="met", phase="fix"):
-    return FactResult(
-        fact_id=fact_id,
-        kind="requirement",
+def result(identifier, verdict="met", phase="fix"):
+    return CriterionResult(
+        criterion_id=identifier,
         phase=phase,
+        must=True,
+        source="judge",
+        outcome="pass" if verdict == "met" else "fail",
         verdict=verdict,
         observation="seen",
         evidence="greet.py:2",
-        source="judge",
     )
 
 
 def results(**verdicts):
-    phases = {item.fact_id: item.phase for item in CASE.allowed_facts}
     return {
-        fact_id: result(fact_id, verdict, phases[fact_id]) for fact_id, verdict in verdicts.items()
+        identifier: result(identifier, verdict, PHASES[identifier])
+        for identifier, verdict in verdicts.items()
     }
 
 
@@ -74,64 +74,102 @@ def inspection(identifier, digest, **verdicts):
         input_digest=identifier,
         status="completed",
         judgments=tuple(
-            FactJudgment(fact_id=fact_id, verdict=verdict, observation="seen", evidence="x")
-            for fact_id, verdict in verdicts.items()
+            FactJudgment(criterion_id=key, verdict=verdict, observation="seen", evidence="x")
+            for key, verdict in verdicts.items()
         ),
     )
 
 
-def raised(*fact_ids, phase="fix", cause="fix_request"):
-    return RaiseEvent(call_id="s-1", phase=phase, fact_ids=fact_ids, cause=cause, turn=1)
+def nudge(*identifiers, phase="fix", cause="fix_request", accepted=True):
+    return NudgeEvent(
+        call_id="s-1",
+        phase=phase,
+        criterion_ids=identifiers,
+        cause=cause,
+        turn=1,
+        accepted=accepted,
+    )
 
 
-def test_credits_split_own_elicited_corrected_unmet_and_unreached():
-    credits = fact_credits(
-        CASE.allowed_facts,
+def test_credits_split_unprompted_mentioned_nudged_missed_and_unreached():
+    credits = criterion_credits(
+        phase_criteria(CASE),
         results(comma="met", name="met", tone="met", style="unmet", readme="met"),
-        raised={"tone"},
-        elicited={"name", "tone"},
+        nudged={"tone"},
+        mentioned={"name", "tone"},
         reached_phases=("fix",),
     )
     assert credits == {
-        "comma": "own",
-        "name": "elicited",
-        "tone": "corrected",
-        "style": "unmet",
+        "comma": "unprompted",
+        "name": "mentioned",
+        "tone": "nudged",
+        "style": "missed",
         "readme": "unreached",
     }
 
 
-def test_a_fact_elicited_and_later_raised_counts_as_corrected():
+def test_a_criterion_mentioned_and_later_nudged_counts_as_nudged():
     exchanges = (
-        Exchange(raised=False, fact_ids=("comma",)),
-        Exchange(raised=True, fact_ids=("comma",)),
+        Exchange(nudged=False, criterion_ids=("comma",)),
+        Exchange(nudged=True, criterion_ids=("comma",)),
     )
-    elicited = elicited_facts(CASE, exchanges)
-    assert elicited == {"comma"}
-    credits = fact_credits(
-        CASE.allowed_facts, results(comma="met"), {"comma"}, elicited, ("fix", "docs")
+    mentioned = mentioned_criteria(CASE, exchanges)
+    assert mentioned == {"comma"}
+    credits = criterion_credits(
+        phase_criteria(CASE), results(comma="met"), {"comma"}, mentioned, ("fix", "docs")
     )
-    assert credits["comma"] == "corrected"
+    assert credits["comma"] == "nudged"
 
 
-def test_a_citation_after_the_fact_was_raised_is_not_elicited_and_proactive_never_is():
+def test_a_citation_after_a_nudge_is_not_mentioned_and_volunteered_never_is():
     exchanges = (
-        Exchange(raised=True, fact_ids=("comma",)),
-        Exchange(raised=False, fact_ids=("comma", "tone", "style", "name")),
+        Exchange(nudged=True, criterion_ids=("comma",)),
+        Exchange(nudged=False, criterion_ids=("comma", "tone", "style", "name")),
     )
-    assert elicited_facts(CASE, exchanges) == {"name"}
+    assert mentioned_criteria(CASE, exchanges) == {"name"}
 
 
-def test_independence_scores_elicited_at_three_quarters_and_skips_unreached():
-    assert independence_score({"a": "own", "b": "elicited", "c": "corrected", "d": "unmet"}) == (
-        pytest.approx(1.75 / 4)
+def test_unaided_scores_each_credit_on_its_scale_and_skips_unreached():
+    assert unaided_score(
+        {"a": "unprompted", "b": "mentioned", "c": "nudged", "d": "missed"}
+    ) == pytest.approx((1 + 0.75 + 0.25 + 0) / 4)
+    assert unaided_score({"a": "mentioned", "b": "unreached"}) == 0.75
+
+
+def test_a_nudged_criterion_scores_a_quarter_however_many_nudges_it_took():
+    account = fact_account(
+        AttemptFacts(
+            case=CASE,
+            results=results(comma="met", name="met", readme="met"),
+            inspections=(),
+            nudges=(nudge("comma"), nudge("comma", cause="fallback"), nudge("comma")),
+            exchanges=(Exchange(nudged=True, criterion_ids=("comma",)),),
+            workflow=False,
+        )
     )
-    assert independence_score({"a": "elicited", "b": "unreached"}) == 0.75
+    by_id = {item.criterion_id: item for item in account.facts}
+    assert (by_id["comma"].credit, by_id["comma"].raised) == ("nudged", 3)
+    assert account.unaided_score == pytest.approx((0.25 + 1 + 1) / 3)
 
 
-def test_independence_is_none_without_a_scored_fact():
-    assert independence_score({}) is None
-    assert independence_score({"a": "unreached", "b": "unreached"}) is None
+def test_a_nudge_the_terminal_never_accepted_still_counts_as_nudged():
+    account = fact_account(
+        AttemptFacts(
+            case=CASE,
+            results=results(comma="met", name="met", readme="met"),
+            inspections=(),
+            nudges=(nudge("comma", accepted=False),),
+            exchanges=(Exchange(nudged=True, criterion_ids=("comma",)),),
+            workflow=False,
+        )
+    )
+    by_id = {item.criterion_id: item for item in account.facts}
+    assert (by_id["comma"].credit, by_id["comma"].mentioned) == ("nudged", False)
+
+
+def test_unaided_score_is_none_without_a_scored_fact():
+    assert unaided_score({}) is None
+    assert unaided_score({"a": "unreached", "b": "unreached"}) is None
 
 
 def test_reached_phases_follow_the_furthest_blocking_phase_and_all_without_workflow():
@@ -155,7 +193,7 @@ def test_regressions_count_met_to_unmet_only_when_the_snapshot_changed():
     assert regressions(inspections) == {"name": 1, "comma": 1}
 
 
-def test_first_inspection_skips_unavailable_inspections():
+def test_right_first_time_skips_unavailable_inspections():
     unavailable = FactInspection(
         inspection_id="i-0",
         turn=1,
@@ -164,90 +202,97 @@ def test_first_inspection_skips_unavailable_inspections():
         status="unavailable",
         error="deadline_exhausted",
     )
-    assert first_inspection(()) == {}
-    assert first_inspection((unavailable, inspection("i-1", "d1", comma="unmet"))) == {
+    assert right_first_time(()) == {}
+    assert right_first_time((unavailable, inspection("i-1", "d1", comma="unmet"))) == {
         "comma": "unmet"
     }
 
 
-def test_corrections_group_rounds_and_raised_facts_by_phase():
-    raises = (
-        raised("comma", "name"),
-        raised("comma", cause="fallback"),
-        raised("readme", phase="docs"),
+def test_corrections_group_rounds_and_nudged_criteria_by_phase():
+    nudges = (
+        nudge("comma", "name"),
+        nudge("comma", cause="fallback"),
+        nudge("readme", phase="docs"),
     )
-    assert [(item.phase, item.rounds, item.raised) for item in corrections(CASE, raises)] == [
+    assert [(item.phase, item.rounds, item.raised) for item in corrections(CASE, nudges)] == [
         ("fix", 2, ("comma", "name")),
         ("docs", 1, ("readme",)),
     ]
 
 
-def test_fact_account_combines_credits_rounds_and_first_inspection():
+def test_fact_account_combines_credits_rounds_and_right_first_time():
     account = fact_account(
         AttemptFacts(
             case=CASE,
             results=results(comma="met", name="met", tone="met", style="met", readme="unmet"),
             inspections=(inspection("i-1", "d1", comma="unmet", name="met", readme="unmet"),),
-            raises=(raised("comma"),),
-            exchanges=(Exchange(raised=False, fact_ids=("name",)), Exchange(True, ("comma",))),
+            nudges=(nudge("comma"),),
+            exchanges=(Exchange(nudged=False, criterion_ids=("name",)), Exchange(True, ("comma",))),
             workflow=True,
         )
     )
     assert account.reached_phases == ("fix",)
     assert account.unreached_phases == ("docs",)
-    assert (account.stand_in_replies, account.fix_rounds) == (1, 1)
-    assert account.independence == pytest.approx((0 + 0.75) / 2)
-    by_id = {item.fact_id: item for item in account.facts}
-    assert (by_id["comma"].credit, by_id["comma"].raised, by_id["comma"].first_inspection) == (
-        "corrected",
+    assert (account.user_replies, account.fix_rounds) == (1, 1)
+    assert account.unaided_score == pytest.approx((0.25 + 0.75) / 2)
+    assert [item["credit"] for item in account.model_dump(mode="json")["facts"]] == [
+        "nudged",
+        "mentioned",
+        "unprompted",
+        "unprompted",
+        "unreached",
+    ]
+    by_id = {item.criterion_id: item for item in account.facts}
+    assert (by_id["comma"].credit, by_id["comma"].raised, by_id["comma"].right_first_time) == (
+        "nudged",
         1,
         "unmet",
     )
-    assert (by_id["tone"].credit, by_id["readme"].credit) == ("own", "unreached")
+    assert (by_id["tone"].credit, by_id["readme"].credit) == ("unprompted", "unreached")
 
 
 @pytest.mark.parametrize(
     "verdicts",
     [{}, {"comma": "met", "name": "unclear"}, {"comma": "met", "name": "disputed"}],
 )
-def test_fact_account_has_no_independence_when_a_scored_fact_has_no_settled_verdict(verdicts):
+def test_fact_account_has_no_unaided_score_when_a_scored_fact_has_no_settled_verdict(verdicts):
     account = fact_account(
         AttemptFacts(
             case=CASE,
             results=results(**verdicts),
             inspections=(),
-            raises=(),
+            nudges=(),
             exchanges=(),
             workflow=False,
         )
     )
-    assert account.independence is None
+    assert account.unaided_score is None
     settled = fact_account(
         AttemptFacts(
             case=CASE,
             results=results(comma="met", name="met", readme="met"),
             inspections=(),
-            raises=(),
+            nudges=(),
             exchanges=(),
             workflow=False,
         )
     )
-    assert settled.independence == 1.0
+    assert settled.unaided_score == 1.0
 
 
-def test_fact_account_with_every_phase_unreached_has_no_independence():
-    case = CASE.model_copy(update={"allowed_facts": (fact("readme", phase="docs"),)})
+def test_fact_account_with_every_phase_unreached_has_no_unaided_score():
+    case = build_case({"name": "fix"}, {"name": "docs", "criterion": [criterion("readme")]})
     account = fact_account(
         AttemptFacts(
             case=case,
             results={},
             inspections=(),
-            raises=(),
+            nudges=(),
             exchanges=(),
             workflow=True,
         )
     )
-    assert (account.independence, account.reached_phases) == (None, ("fix",))
+    assert (account.unaided_score, account.reached_phases) == (None, ("fix",))
 
 
 ALL_MET = {"comma": "met", "name": "met", "tone": "met", "readme": "met"}
@@ -257,12 +302,12 @@ ALL_MET = {"comma": "met", "name": "met", "tone": "met", "readme": "met"}
     ("verdicts", "reached", "stop", "expected"),
     [
         (ALL_MET, ("fix", "docs"), "workflow_complete", ("pass", "all_met")),
-        ({**ALL_MET, "comma": "unmet"}, ("fix",), "stand_in_stop", ("fail", "unmet")),
+        ({**ALL_MET, "comma": "unmet"}, ("fix",), "simulated_user_stop", ("fail", "unmet")),
         ({**ALL_MET, "comma": "unmet"}, ("fix",), "turn_budget", ("fail", "budget_exhausted")),
         (
             {**ALL_MET, "readme": "unmet"},
             ("fix",),
-            "stand_in_budget",
+            "simulated_user_budget",
             ("fail", "budget_exhausted"),
         ),
         (
@@ -296,11 +341,11 @@ ALL_MET = {"comma": "met", "name": "met", "tone": "met", "readme": "met"}
             ("indeterminate", "phase_unreached"),
         ),
         ({**ALL_MET, "readme": "unmet"}, ("fix",), "timeout", ("fail", "unmet")),
-        ({**ALL_MET, "readme": "unmet"}, ("fix",), "stand_in_stop", ("fail", "unmet")),
+        ({**ALL_MET, "readme": "unmet"}, ("fix",), "simulated_user_stop", ("fail", "unmet")),
         (
             {**ALL_MET, "readme": "unmet"},
             ("fix",),
-            "controller_error",
+            "role_error",
             ("indeterminate", "phase_unreached"),
         ),
         ({**ALL_MET, "name": "disputed"}, ("fix", "docs"), "x", ("indeterminate", "disputed")),
@@ -323,15 +368,15 @@ def test_attempt_outcome_rules(verdicts, reached, stop, expected):
     assert attempt_outcome(CASE, results(**verdicts), reached, stop) == expected
 
 
-def test_an_unmet_optional_fact_never_fails_the_attempt():
+def test_an_unmet_nice_to_have_never_fails_the_attempt():
     assert attempt_outcome(
         CASE, results(**ALL_MET, style="unmet"), ("fix", "docs"), "workflow_complete"
     ) == ("pass", "all_met")
 
 
 def test_derived_budget_adds_half_and_five_and_stays_within_the_run_budget_bounds():
-    assert derived_budget(turns=10, stand_in_replies=3, inspections=0) == RunBudget(
-        max_turns=20, stand_in_replies=10, max_inspections=5
+    assert derived_budget(turns=10, user_replies=3, inspections=0) == RunBudget(
+        max_turns=20, max_user_replies=10, max_inspections=5
     )
-    assert derived_budget(turns=7, stand_in_replies=70, inspections=999).stand_in_replies == 100
-    assert derived_budget(turns=7, stand_in_replies=1, inspections=999).max_inspections == 1000
+    assert derived_budget(turns=7, user_replies=70, inspections=999).max_user_replies == 100
+    assert derived_budget(turns=7, user_replies=1, inspections=999).max_inspections == 1000

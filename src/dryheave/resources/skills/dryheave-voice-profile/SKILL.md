@@ -1,9 +1,9 @@
 ---
 name: dryheave-voice-profile
-description: Curate a reusable Dryheave user voice from explicitly selected imported coding-agent sessions. Use when asked to create a voice profile, capture my conversational style, or prepare the user stand-in for a mined benchmark. Do not infer native permissions from writing style.
+description: Curate a reusable Dryheave user voice from explicitly selected imported coding-agent sessions. Use when asked to create a voice profile, capture my conversational style, or prepare the simulated user for a mined benchmark. Do not infer native permissions from writing style.
 ---
 
-# Curate the user stand-in's voice
+# Curate the simulated user's voice
 
 ## Instructions
 
@@ -115,9 +115,9 @@ only the excerpts that survived.
    encoded as user events; anything the CLI reports as `unclassified` is yours to
    judge, not to assume; mention it under Based on only when it changes what the
    voice rests on. Select short conversational excerpts that
-   show a trait you can point at. Exclude secrets, solutions, reference fixes,
+   show a trait you can point at. Exclude secrets, solutions, solution patches,
    hidden tests and answers to the benchmark task. Do not copy full logs.
-11. Measure the user's typing mechanics before writing any trait. A stand-in
+11. Measure the user's typing mechanics before writing any trait. A simulated user
    copies surface form far more readily than it follows a description of style,
    so these carry most of the resemblance. Measure only text the user typed:
    the CLI's `genuine` set can still hold text the user did not write, such as a
@@ -159,7 +159,7 @@ only the excerpts that survived.
      together, think aloud across clauses joined by "and", "so" or "then", or give
      a reason for an ask ("If I have to check it by hand anyway, no point in...").
      Read the messages for these moves rather than searching for set phrases;
-   - the user's actual wording in each situation the stand-in answers: approving
+   - the user's actual wording in each situation the simulated user answers: approving
      a proposal, telling the agent to go on, correcting a misunderstanding,
      steering a change the user already has in mind, and reporting a problem after
      trying the result. Measure each situation's traits within that situation, not
@@ -206,23 +206,23 @@ only the excerpts that survived.
    rules for examples apply: chosen sessions only, exact text, no secrets and no
    solution content.
 13. Edit the returned internal draft yourself; do not ask the user to hand-author
-   JSON. Keep `selection_id`. Fill `persona.instructions`, `disclosure_policy`,
-   `unknown_answer_policy`, and `examples` as steps 14 to 18 describe; set `reviewed_subject_safe: true` only
+   JSON. Keep `name` and `set_id`. Fill `instructions`, `disclosure_policy`,
+   `unknown_answer_policy`, and `examples` as steps 14 to 18 describe; set `reviewed_agent_safe: true` only
    after review. Examples use exactly
-   `{"session_id":"ID","event_id":"EVENT","visibility":"subject","excerpt":"EXACT USER TEXT"}`.
+   `{"session_id":"ID","event_id":"EVENT","visibility":"agent","excerpt":"EXACT USER TEXT"}`.
    At least one actual user-role excerpt is required. Write `safety_review`
    explaining why each retained excerpt demonstrates voice without injected
    instructions or solution content.
-14. Write `persona.instructions` in this order: VOICE, MECHANICS, SITUATIONS, a
-   NEVER line and AUTHORITY. The stand-in reads every rule as applying to the
+14. Write `instructions` in this order: VOICE, MECHANICS, SITUATIONS, a
+   NEVER line and AUTHORITY. The simulated user reads every rule as applying to the
    reply in hand, so write each block for that reader.
 
    VOICE comes first, in four to six sentences, each with a quoted message: how
    the user thinks and steers, from the step 11 moves. Say whether they propose
    the change they want or describe what they saw, whether they say "we" for the
    shared work, whether they float statements as questions or chain short
-   questions, and how they give reasons. A persona that opens with statistics
-   reads as a rulebook, and the stand-in answers it with careful, correct and
+   questions, and how they give reasons. A voice that opens with statistics
+   reads as a rulebook, and the simulated user answers it with careful, correct and
    generic replies that a reader still recognizes as a model.
 
    MECHANICS follows, built from step 11, kept to about a dozen lines:
@@ -232,7 +232,7 @@ only the excerpts that survived.
      marks and `...`; never an em dash, en dash or semicolon". State the majority
      behavior as the rule and an exception as an exception with its frequency.
    - Never summarize mechanics with a loose label such as "lowercase-leaning",
-     "casual", "terse" or "types fast". A stand-in exaggerates a label into a
+     "casual", "terse" or "types fast". A simulated user exaggerates a label into a
      style the user does not have; lowercase starts and a lowercase `i` are the
      usual result.
    - Give typos as a rate with the slip kinds you found ("about one message in
@@ -249,89 +249,89 @@ only the excerpts that survived.
 
    SITUATIONS follows MECHANICS:
    - Give the problem report shape from step 11 its own rule, with its length. A
-     stand-in handed a list of facts writes all of them up as one polished
-     specification unless the persona says how much this user puts in one
+     simulated user handed a list of facts writes all of them up as one polished
+     specification unless the voice says how much this user puts in one
      message, how loosely they word it and whether they hedge.
    - Give asking for a change its own rule, separate from reporting a symptom.
      Case facts often state how something should behave, which is what the user
      already has in mind. If step 11 found the user proposing changes when
-     steering, tell the stand-in to say such a fact as this user's suggestion in
+     steering, tell the simulated user to say such a fact as this user's suggestion in
      their own proposal forms ("We should...", "So can we...?", "I think we...?"),
      and that a suggestion is already the ask, with no "Can you fix..." to close
-     it. Without this rule a stand-in lists every symptom it was shown and asks
+     it. Without this rule a simulated user lists every symptom it was shown and asks
      the agent to work out the fix, which is a bug report, not this user.
-   - Write that choice as a test on the facts the stand-in holds, not as two
+   - Write that choice as a test on the facts the simulated user holds, not as two
      options side by side: when a fact the reply may share says how the thing
      should behave, propose that; describe the symptom only when no such fact
-     applies. Offered "report the symptom, or propose the change", a stand-in
+     applies. Offered "report the symptom, or propose the change", a simulated user
      takes the first every time, and every reply after an inspection comes out
      in the same symptom frame.
    - Say how much of the symptom survives next to a proposal, from step 11:
      usually a few loose words or none, since the suggestion implies what went
-     wrong. The protocol has the stand-in say what it saw, and it is handed an
+     wrong. The protocol has the simulated user say what it saw, and it is handed an
      inspection written by a careful tester, so without this rule it repeats
      that tester's detail, which element overlaps which and where, and then
      adds the proposal as a polished closing question. The user never measured
      those details and does not type them.
-   - Give one rule per stand-in situation with two to four of the user's own
+   - Give one rule per simulated user situation with two to four of the user's own
      variants, quoted, with the situation's own rates from step 11, and tell the
-     stand-in to pick one variant and adapt it rather than blend them. List
+     simulated user to pick one variant and adapt it rather than blend them. List
      the variants and proposal forms most common first, each with its count:
-     a stateless stand-in takes the first form it is shown every time, so a
+     a stateless simulated user takes the first form it is shown every time, so a
      form the user typed twice in a hundred messages, listed first, becomes
      every reply's opening. Otherwise
      an approval comes out as a polite "Yes, please apply it" that mixes a rare
      "Please do both." into the common "yes, do it.", and a single prescribed
      form such as "ask for the fix as a Can you question" becomes the closing
      line of every reply.
-   - The stand-in protocol forces some elements into every reply of a
+   - The simulated user protocol forces some elements into every reply of a
      situation, such as asking for a fix after an inspection. Give the user's
      own ways of doing that, and name the bare form a model defaults to ("Can you
      fix that?") as not the user's unless step 11 found it common there.
    - Use step 12's reactions: how this user sounds after the agent repeats a
      mistake or does more than asked, and how they move on from a result that
-     works. Leave what they look out for out of the persona: the stand-in raises
+     works. Leave what they look out for out of the voice: the simulated user raises
      only case facts, and a habit such as checking error handling would make it
      raise checks the case does not hold.
-   - Tell the stand-in not to reuse the frame of its own earlier messages in the
-     dialogue. A stand-in that found one shape that satisfies the persona writes
+   - Tell the simulated user not to reuse the frame of its own earlier messages in the
+     dialogue. A simulated user that found one shape that satisfies the voice writes
      every reply in it, and a run of replies all built as symptom, symptom, "Can
      you fix...?" is a template no person types.
 
    Close with a NEVER line naming every stock phrase step 11 found absent; a
-   model falls back on those defaults whenever the persona is silent. A ban
+   model falls back on those defaults whenever the voice is silent. A ban
    alone does not hold for the openers a model reaches for most, "Wait,"
    before a correction and "Thanks" or "Better" before a new problem, so put
    the user's own replacement next to each in the situation where it occurs:
    what the user opens a correction with ("No,", "Uhm,", or the fact itself),
    and that a new problem after a partial fix starts with the problem, or with
    the user's own acknowledgement such as "Alright,", never with praise.
-15. Write every persona field in the user's own mechanics. The stand-in copies
-   the register of the whole persona, not only the examples: a dash or semicolon
+15. Write every voice field in the user's own mechanics. The simulated user copies
+   the register of the whole voice, not only the examples: a dash or semicolon
    in `instructions`, `disclosure_policy` or `unknown_answer_policy` reappears in
    its replies. Use in your own sentences only the punctuation the user types,
    and before creating the voice search all three fields for each mark that step
    11 found absent, typographic dashes and curly quotes above all. In
-   `disclosure_policy`, tell the stand-in to put a disclosed fact in the user's
+   `disclosure_policy`, tell the simulated user to put a disclosed fact in the user's
    own loose words, never in the fact's text: case facts are precise curator
-   prose, and a stand-in that repeats them sounds like the curator. Say in
+   prose, and a simulated user that repeats them sounds like the curator. Say in
    particular that a fact's summary phrase for an outcome ("keep a consistent
    shape", "stay aligned") becomes the concrete change or symptom the user would
    mention, in the way step 11 found the user proposing fixes. Do not tell the
-   stand-in never to volunteer a fix when the facts state behavior the user
+   simulated user never to volunteer a fix when the facts state behavior the user
    wants: the protocol already decides when a fact may be shared, and once it may,
    a fact about how something should behave is the user's own idea and comes out
    as their suggestion. Keep the ban for causes, code, file contents and tests.
-   Pacing is the harness's job, so do not tell the stand-in how many facts to
+   Pacing is the harness's job, so do not tell the simulated user how many facts to
    share at once.
 16. Choose examples whose mechanics match the measured proportions. If most typed
    messages start with a capital letter, most examples must too; a set dominated
    by short lowercase acknowledgements teaches a lowercase voice. Include several
-   multi-sentence messages so the stand-in sees how the user capitalizes and
+   multi-sentence messages so the simulated user sees how the user capitalizes and
    punctuates within a message, keep typo-bearing examples near the measured
    rate, and keep each opener near its measured share. Include the user's own
    problem reports and fix requests when the chosen sessions have them, since
-   those are the replies a stand-in writes most often after an inspection, and
+   those are the replies a simulated user writes most often after an inspection, and
    messages where the user proposes a change, thinks aloud or chains questions,
    since those show the voice that mechanics rules cannot. Include step 12's
    quintessential messages where they fit those proportions.
@@ -357,14 +357,14 @@ only the excerpts that survived.
      changes `[git] commit` first.
 
    On "Change something", ask what to change if they have not said, revise the
-   persona, the examples and the How you sound portrait, show only what changed and
+   voice instructions, the examples and the How you sound portrait, show only what changed and
    ask again. On "Not yet", stop without creating anything and point to
    `collect scan` and `collect select NEW_NAME FILE FILE FILE --agent AGENT`.
    Create the voice only after a yes: a created voice is immutable, and changing it
    later means deleting it or creating another under a new name.
 20. Read `collect selections --json` for the latest catalog `revision`, then run
    `dryheave voice create [NAME] DRAFT_PATH --expect-revision REVISION --json`.
-   Omit NAME for the default voice; otherwise pass the name the user chose. The
+   Omit NAME to keep the draft's `name`; otherwise pass the name the user chose. The
    response repeats `evidence`, `warnings` and `triage`, and the record keeps the
    evidence and the triage. Inspect with `voice inspect NAME --json`, which
    reports the same computed evidence and the same triage from the record, and
@@ -376,10 +376,10 @@ only the excerpts that survived.
    (`committed`, `nothing_to_commit` or `failed` with its `error`); in `off` say
    nothing.
    Wording problems found later in a pilot are tested without a new run:
-   `dryheave replay RUN_ID --attempt ATTEMPT_ID --all-stand-in --voice NEW_NAME`.
+   `dryheave replay RUN_ID --attempt ATTEMPT_ID --all-simulated-user --voice NEW_NAME`.
    Pass the voice **name** to `dryheave-generate-problem`, which resolves `default`
    when none is given. A later voice change needs a new name; existing
-   experiments retain their frozen persona.
+   experiments retain their frozen voice.
 21. Close with the next step: find a first case with the `dryheave-collect` skill
    (`/dryheave-collect` in Claude Code, `$dryheave-collect` in Codex). Suggest two
    or three sessions from this triage that fit the criteria in that skill's
@@ -418,7 +418,7 @@ of printing them.
      immutable. The user may still proceed.
 4. The question from step 19.
 
-After creating, give the voice name and `persona_id` in one line, the commit
+After creating, give the voice name and its `id` in one line, the commit
 outcome in one line unless `[git] commit` is `off`, and the next step from step 21.
 
 ## Examples
@@ -463,9 +463,9 @@ repositories into a new, wider selection before the voice is used.
   pass `--name NAME` to draft and `NAME` to create. Never reuse or rename.
 - A voice was created from the wrong draft or the wrong selection: discard it with
   `dryheave voice delete NAME --expect-revision N --json`, which removes the
-  catalog entry only. Its frozen persona object stays in the store, so any case or
+  catalog entry and its `voice/NAME` alias. Its frozen voice object stays in the store, so any case or
   experiment that froze it keeps its original behavior, and the name becomes free
-  again — a later voice of the same name is a different persona, so say which one a
+  again — a later voice of the same name is a different voice, so say which one a
   report describes. Ask before deleting a voice you did not just create.
 - Exact-text or membership rejection: re-read the selected event and preserve its
   original wording. A new source requires a new selection and a new draft.

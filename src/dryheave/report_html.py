@@ -15,9 +15,14 @@ from dryheave.report_models import (
     RunReport,
     RunSetup,
 )
-from dryheave.result_models import Assessment, CriterionResult, PhaseCorrections
+from dryheave.result_models import CriterionResult, Grading, PhaseCorrections
 from dryheave.runner_models import RunBudget
-from dryheave.viewer_models import CaseFactView, CaseView, CriterionReasoning, JudgeReasoningView
+from dryheave.viewer_models import (
+    CaseCriterionView,
+    CaseView,
+    CriterionReasoning,
+    JudgeReasoningView,
+)
 
 UNKNOWN = "unknown"
 NO_VARIANT = "(no variant)"
@@ -25,7 +30,7 @@ RUN_ID_CHARS = 8
 ATTEMPT_ID_CHARS = 10
 CASE_ID_CHARS = 12
 RETAINED = "all retained attempts, retries included"
-ELIGIBLE = "eligible attempts only"
+COUNTED = "counted attempts only"
 
 
 def _esc(value: object) -> str:
@@ -194,17 +199,18 @@ OUTCOME_CLASSES = {"pass": "pass", "fail": "fail", "indeterminate": ""}
 INSPECTION_MARKS = {"passed": "✓", "failed": "✗", "unavailable": "?"}
 INSPECTION_CLASSES = {"passed": "pass", "failed": "fail", "unavailable": "unavailable"}
 TOPLINE_LEGEND = (
-    "Outcome comes from final grading: ✓ every requirement met, ✗ a requirement unmet at the "
-    "end, ? indeterminate (disputed, unclear, a phase never reached, or a grading error); "
-    "variant rows count passes, independence and corrections over eligible attempts. "
-    "Independence is the mean credit over "
-    "the requirements the user did not volunteer: 1 solved on its own, 0.75 asked for, 0 "
-    "pointed out by the user or unmet. Turns, time, tokens and cost are the agent's alone, "
-    "without the user stand-in and the judge, and time excludes inspection; tokens include "
-    "cache reads and writes, and cost is an API list-price estimate. First check is the "
-    f"workflow's first inspection (✓ passed, ✗ failed, ? unavailable, {DASH} no inspection); "
-    "corrections count rounds in which the user pointed out unmet requirements; workflow "
-    f"shows delivered over declared prompt steps, or {DASH} without a workflow. Variant rows "
+    "Outcome comes from final grading: ✓ every must criterion met, ✗ a must criterion unmet "
+    "at the end, ? indeterminate (disputed, unclear, a phase never reached, or a grading error); "
+    "variant rows count passes, unaided score and corrections over counted attempts. "
+    "Unaided score is the mean credit over "
+    "the must criteria the user did not volunteer: 1 unprompted, 0.75 mentioned by the user "
+    "in a reply, 0.25 nudged (met after the user pointed it out, even when the agent's "
+    "terminal never accepted that nudge), 0 missed. Turns, time, tokens and cost are the agent's alone, "
+    "without the simulated user and the judge, and time excludes inspection; tokens include "
+    "cache reads and writes, and cost is an API list-price estimate. Right first time is the "
+    f"workflow's first inspection result (✓ passed, ✗ failed, ? unavailable, {DASH} no inspection); "
+    "corrections count rounds in which the user pointed out unmet criteria; workflow "
+    f"shows delivered over declared follow-ups, or {DASH} without a workflow. Variant rows "
     "average the attempts below them; retried attempts are left out. A floor row is the "
     "pilot run the budget was derived from."
 )
@@ -257,7 +263,7 @@ def _resource_cells(
     )
 
 
-def _first_inspection_cell(value: str | None) -> str:
+def _right_first_time_cell(value: str | None) -> str:
     if value is None or value == "none":
         return _cell(DASH)
     return _cell(INSPECTION_MARKS[value], f"check {INSPECTION_CLASSES[value]}")
@@ -274,7 +280,7 @@ def _outcome_cell(outcome: str | None, reason: str | None) -> str:
     return _cell(text, f"check {OUTCOME_CLASSES[outcome]}".strip())
 
 
-def _independence_cell(value: float | None) -> str:
+def _unaided_score_cell(value: float | None) -> str:
     return _cell(DASH) if value is None else _cell(_fmt_number(value), "number")
 
 
@@ -287,7 +293,7 @@ def _group_outcome_cell(passes: int, graded: int) -> str:
 
 def _budget_text(budget: RunBudget) -> str:
     return (
-        f"{budget.max_turns} turns, {budget.stand_in_replies} stand-in replies, "
+        f"{budget.max_turns} turns, {budget.max_user_replies} simulated user replies, "
         f"{budget.max_inspections} inspections"
     )
 
@@ -296,7 +302,7 @@ def _workflow_cell(value: str | None) -> str:
     return _cell(DASH) if value is None else _cell(value)
 
 
-def _group_first_inspection_cell(passes: int, attempts: int) -> str:
+def _group_right_first_time_cell(passes: int, attempts: int) -> str:
     if attempts == 0:
         return _cell(DASH)
     tone = "pass" if passes == attempts else "fail" if passes == 0 else ""
@@ -335,10 +341,10 @@ def _variant_row(label: str, topline: GroupTopline, run_cell: str) -> str:
         + run_cell
         + _cell(label, "label")
         + _group_outcome_cell(topline.passes, topline.graded)
-        + _independence_cell(topline.independence)
+        + _unaided_score_cell(topline.unaided_score)
         + _turns_cell(topline.turns)
-        + _group_first_inspection_cell(
-            topline.first_inspection_passes, topline.first_inspection_attempts
+        + _group_right_first_time_cell(
+            topline.right_first_time_passes, topline.right_first_time_attempts
         )
         + _group_corrections_cell(topline.corrections)
         + _group_workflow_cell(topline.workflows_completed, topline.workflow_attempts)
@@ -389,9 +395,9 @@ def _group_rows(report: RunReport, setup: RunSetup | None, run_column: bool) -> 
             + f'<td class="attempt" title="{_esc(attempt_id)}">'
             + f"{_esc(_short(attempt_id, ATTEMPT_ID_CHARS))}</td>"
             + _outcome_cell(item.outcome, item.outcome_reason)
-            + _independence_cell(item.independence)
+            + _unaided_score_cell(item.unaided_score)
             + _turns_cell(item.turns)
-            + _first_inspection_cell(item.first_inspection)
+            + _right_first_time_cell(item.right_first_time)
             + _corrections_cell(item.corrections)
             + _workflow_cell(item.workflow)
             + _resource_cells(item.seconds, item.tokens, item.cost, item.currency)
@@ -412,9 +418,9 @@ def _topline_section(entries: Sequence[tuple[RunReport, RunSetup | None]]) -> st
         *(["Run"] if run_column else []),
         "Variant / attempt",
         "Outcome",
-        "Independence",
+        "Unaided score",
         "Turns",
-        "First check",
+        "Right first time",
         "Corrections",
         "Workflow",
         "Time",
@@ -453,9 +459,9 @@ _SETUP_FIELDS: tuple[
         lambda setup: ",".join(setup.case_ids) if setup.case_ids is not None else None,
     ),
     (
-        "user stand-in",
-        lambda setup: _model_text(setup.stand_in),
-        lambda setup: _role_identity(setup.stand_in),
+        "simulated user",
+        lambda setup: _model_text(setup.simulated_user),
+        lambda setup: _role_identity(setup.simulated_user),
     ),
     ("judge", lambda setup: _model_text(setup.judge), lambda setup: _role_identity(setup.judge)),
     (
@@ -581,12 +587,12 @@ def _results_section(report: RunReport) -> str:
     measures = [
         (f"Cost (API-equivalent estimate) total ({RETAINED})", money_cell(lambda g: g.costs)),
         (
-            f"Cost by role: subject (API-equivalent estimate, {RETAINED})",
-            money_cell(lambda g: g.cost_by_role.get("subject")),
+            f"Cost by role: agent (API-equivalent estimate, {RETAINED})",
+            money_cell(lambda g: g.cost_by_role.get("agent")),
         ),
         (
-            f"Cost by role: stand-in (API-equivalent estimate, {RETAINED})",
-            money_cell(lambda g: g.cost_by_role.get("stand_in")),
+            f"Cost by role: simulated user (API-equivalent estimate, {RETAINED})",
+            money_cell(lambda g: g.cost_by_role.get("simulated_user")),
         ),
         (
             f"Cost by role: judge (API-equivalent estimate, {RETAINED})",
@@ -609,24 +615,24 @@ def _results_section(report: RunReport) -> str:
             lambda g: _fmt_distribution(g.cache_write_tokens, _whole),
         ),
         (
-            f"Subject output tokens ({ELIGIBLE})",
+            f"Agent output tokens ({COUNTED})",
             lambda g: _fmt_distribution(g.output_tokens, _whole),
         ),
-        (f"Accepted turns ({ELIGIBLE})", lambda g: _fmt_distribution(g.accepted_turns, _whole)),
+        (f"Accepted turns ({COUNTED})", lambda g: _fmt_distribution(g.accepted_turns, _whole)),
         (
-            f"Subject duration ({ELIGIBLE})",
+            f"Agent duration ({COUNTED})",
             lambda g: _fmt_distribution(g.durations, _fmt_seconds),
         ),
         (
-            f"Ordinary stand-in replies, fix requests excluded ({ELIGIBLE})",
-            lambda g: _fmt_distribution(g.stand_in_replies, _whole),
+            f"Ordinary simulated user replies, fix requests excluded ({COUNTED})",
+            lambda g: _fmt_distribution(g.user_replies, _whole),
         ),
     ]
     rows = [[label, *[render(group) for group in groups]] for label, render in measures]
     caption = (
         "Cost is an API-equivalent estimate from a dated price table, not a provider invoice; "
         "each row's label states whether it covers every retained attempt (retries included) "
-        "or eligible attempts only."
+        "or counted attempts only."
     )
     return _section("Results", _table(caption, headers, rows))
 
@@ -649,19 +655,19 @@ def _fact_group_text(facts: FactGroup | None) -> list[str]:
     return [
         f"{outcomes or 'none'}" + (f" ({reasons})" if reasons else ""),
         UNKNOWN if facts.pass_rate is None else _fmt_rate(facts.pass_rate),
-        _fmt_distribution(facts.independence),
+        _fmt_distribution(facts.unaided_score),
         _fmt_distribution(facts.corrections, _whole),
         _fmt_count(facts.unreached_attempts),
-        _fmt_count(facts.uncovered),
+        _fmt_count(facts.other_problems),
     ]
 
 
-def _fact_cell(facts: FactGroup | None, case_id: str, fact_id: str) -> str:
+def _fact_cell(facts: FactGroup | None, case_id: str, criterion_id: str) -> str:
     row = next(
         (
             item
             for item in (facts.facts if facts else ())
-            if item.case_id == case_id and item.fact_id == fact_id
+            if item.case_id == case_id and item.criterion_id == criterion_id
         ),
         None,
     )
@@ -670,18 +676,18 @@ def _fact_cell(facts: FactGroup | None, case_id: str, fact_id: str) -> str:
     raised = UNKNOWN if row.raised_rate is None else _fmt_rate(row.raised_rate)
     first = (
         "no inspection"
-        if row.first_inspection_met_rate is None
-        else _fmt_rate(row.first_inspection_met_rate)
+        if row.right_first_time_met_rate is None
+        else _fmt_rate(row.right_first_time_met_rate)
     )
     return " · ".join(
         [
             f"met {row.met}/{row.attempts}",
             (
-                f"own {row.own}, asked {row.elicited}, corrected {row.corrected}, "
-                f"unmet {row.unmet}, unreached {row.unreached}"
+                f"unprompted {row.unprompted}, mentioned {row.mentioned}, "
+                f"nudged {row.nudged}, missed {row.missed}, unreached {row.unreached}"
             ),
             f"raised {raised}",
-            f"first check met {first}",
+            f"right first time met {first}",
             f"regressions {row.regressions}",
             f"disputed {row.disputed}, unclear {row.unclear}",
         ]
@@ -695,16 +701,16 @@ def _facts_section(report: RunReport) -> str:
     measures = [
         "Outcomes",
         "Pass rate",
-        "Independence",
+        "Unaided score",
         "Corrections",
         "Phases unreached",
-        "Uncovered problems",
+        "Other problems",
     ]
     columns = [_fact_group_text(group.facts) for group in groups]
     rows = [[label, *(column[index] for column in columns)] for index, label in enumerate(measures)]
     keys = list(
         dict.fromkeys(
-            (item.case_id, item.fact_id, item.kind, item.phase or DASH)
+            (item.case_id, item.criterion_id, _must_label(item.must), item.phase or DASH)
             for group in groups
             if group.facts
             for item in group.facts.facts
@@ -713,26 +719,26 @@ def _facts_section(report: RunReport) -> str:
     fact_rows = [
         [
             case_id,
-            fact_id,
+            criterion_id,
             kind,
             phase,
-            *(_fact_cell(group.facts, case_id, fact_id) for group in groups),
+            *(_fact_cell(group.facts, case_id, criterion_id) for group in groups),
         ]
-        for case_id, fact_id, kind, phase in keys
+        for case_id, criterion_id, kind, phase in keys
     ]
     headers = [_group_label(group) for group in groups]
     return _section(
         "Facts",
         _table(
-            "Outcomes over the latest attempt per trial; independence, corrections and facts "
-            "over eligible attempts.",
+            "Outcomes over the latest attempt per trial; unaided score, corrections and facts "
+            "over counted attempts.",
             ["Measure", *headers],
             rows,
         )
         + (
             _table(
                 "Per fact: final verdicts, how each met fact was reached, how often the user "
-                "stand-in raised it, and the first inspection's verdict.",
+                "simulated user raised it, and whether it was right first time.",
                 ["Case", "Fact", "Kind", "Phase", *headers],
                 fact_rows,
             )
@@ -759,7 +765,7 @@ def _criteria_summary_section(report: RunReport) -> str:
                 f"mean score {_fmt_number(item.scores.mean, 2)}"
             )
         rows.append(row)
-    caption = "Per-criterion pass rate and mean score by variant, among eligible attempts."
+    caption = "Per-criterion pass rate and mean score by variant, among counted attempts."
     return _section("Criteria", _table(caption, headers, rows))
 
 
@@ -784,7 +790,7 @@ def _metrics_summary_section(report: RunReport) -> str:
             item = _find_metric(group.metrics, case_id, metric_id)
             row.append("not measured" if item is None else _fmt_distribution(item.values))
         rows.append(row)
-    caption = "Per-metric value distribution by variant, among eligible attempts."
+    caption = "Per-metric value distribution by variant, among counted attempts."
     return _section("Metrics", _table(caption, headers, rows))
 
 
@@ -795,7 +801,7 @@ def _attempts_table(attempts: Sequence[AttemptReport]) -> str:
     for attempt in attempts:
         exclusions = [
             *attempt.current_exclusions,
-            *(attempt.result.exclusion_reasons if attempt.result else ()),
+            *(attempt.result.not_counted_reasons if attempt.result else ()),
         ]
         rows.append(
             [
@@ -805,7 +811,7 @@ def _attempts_table(attempts: Sequence[AttemptReport]) -> str:
                 attempt.stage,
                 attempt.mode or UNKNOWN,
                 _attempt_outcome(attempt.result),
-                attempt.eligibility or UNKNOWN,
+                attempt.counting or UNKNOWN,
                 "none" if not exclusions else ", ".join(exclusions),
                 attempt.raw_evidence,
             ]
@@ -818,16 +824,16 @@ def _attempts_table(attempts: Sequence[AttemptReport]) -> str:
         "Stage",
         "Mode",
         "Outcome",
-        "Eligibility",
+        "Counting",
         "Exclusions",
         "Raw evidence",
     ]
     return _table(caption, headers, rows)
 
 
-def _attempt_outcome(result: Assessment | None) -> str:
+def _attempt_outcome(result: Grading | None) -> str:
     if result is None:
-        return "no assessment"
+        return "no grading"
     if result.outcome_reason is None or result.outcome == "pass":
         return result.outcome
     return f"{result.outcome} ({result.outcome_reason})"
@@ -838,41 +844,46 @@ def _criteria_rationale(items: Sequence[CriterionReasoning]) -> dict[str, str]:
 
 
 def _criterion_role(criterion: CriterionResult) -> str:
-    if criterion.kind == "judge":
+    if criterion.source == "rubric":
         return "rubric"
-    return "requirement" if criterion.required else "optional"
+    return _must_label(criterion.must)
 
 
-def _criteria_card(result: Assessment | None, reasoning_view: JudgeReasoningView | None) -> str:
+def _criterion_rationale(criterion: CriterionResult, rationale: Mapping[str, str]) -> str:
+    text = rationale.get(criterion.criterion_id)
+    if text is not None:
+        return text
+    if criterion.source == "verifier":
+        return "not judged (deterministic)"
+    if criterion.source == "judge" and criterion.observation:
+        return criterion.observation
+    return "reasoning not included"
+
+
+def _criteria_card(result: Grading | None, reasoning_view: JudgeReasoningView | None) -> str:
     if result is None or not result.criteria:
         return _section("Criteria", _note("No criterion results are retained."))
     rationale = _criteria_rationale(reasoning_view.criteria if reasoning_view else ())
     rows = []
     for criterion in result.criteria:
-        text = rationale.get(criterion.criterion_id)
-        if text is None:
-            text = (
-                "not judged (deterministic)"
-                if criterion.kind == "deterministic"
-                else "reasoning not included"
-            )
         rows.append(
             [
                 criterion.criterion_id,
-                criterion.kind,
+                criterion.source,
                 _criterion_role(criterion),
                 criterion.outcome,
+                criterion.verdict or DASH,
                 UNKNOWN if criterion.score is None else _fmt_number(criterion.score, 3),
                 criterion.error or "none",
-                text,
+                _criterion_rationale(criterion, rationale),
             ]
         )
-    caption = "Criterion outcomes with the judge's reasoning."
-    headers = ["Criterion", "Kind", "Role", "Outcome", "Score", "Error", "Rationale"]
+    caption = "Criterion outcomes and verdicts with the judge's reasoning."
+    headers = ["Criterion", "Source", "Role", "Outcome", "Verdict", "Score", "Error", "Rationale"]
     return _section("Criteria", _table(caption, headers, rows))
 
 
-def _metrics_card(result: Assessment | None) -> str:
+def _metrics_card(result: Grading | None) -> str:
     metrics = result.metrics if result else ()
     if not metrics:
         return _section("Metrics", _note("No case metrics are retained for this attempt."))
@@ -904,35 +915,44 @@ def _metrics_card(result: Assessment | None) -> str:
     return _section("Metrics", "".join(parts))
 
 
-def _facts_card(result: Assessment | None) -> str:
-    if result is None or (not result.facts and result.fact_account is None):
+def _facts_card(result: Grading | None) -> str:
+    graded = {
+        item.criterion_id: item for item in (result.criteria if result else ()) if item.verdict
+    }
+    if result is None or (not graded and result.fact_account is None):
         return _section("Facts", _note("No fact results are retained for this attempt."))
     account = result.fact_account
-    progress = {item.fact_id: item for item in account.facts} if account else {}
-    graded = {item.fact_id: item for item in result.facts}
+    progress = {item.criterion_id: item for item in account.facts} if account else {}
     rows = [
         [
-            fact_id,
-            graded[fact_id].verdict if fact_id in graded else "not graded",
-            progress[fact_id].credit if fact_id in progress else UNKNOWN,
-            _fmt_count(progress[fact_id].raised) if fact_id in progress else UNKNOWN,
-            (progress[fact_id].first_inspection or DASH) if fact_id in progress else UNKNOWN,
-            graded[fact_id].observation if fact_id in graded else "",
-            graded[fact_id].evidence if fact_id in graded else "",
+            criterion_id,
+            (graded[criterion_id].verdict or "not graded")
+            if criterion_id in graded
+            else "not graded",
+            progress[criterion_id].credit if criterion_id in progress else UNKNOWN,
+            _fmt_count(progress[criterion_id].raised) if criterion_id in progress else UNKNOWN,
+            (progress[criterion_id].right_first_time or DASH)
+            if criterion_id in progress
+            else UNKNOWN,
+            graded[criterion_id].observation if criterion_id in graded else "",
+            graded[criterion_id].evidence if criterion_id in graded else "",
         ]
-        for fact_id in dict.fromkeys((*graded, *progress))
+        for criterion_id in dict.fromkeys((*graded, *progress))
     ]
     summary = [
         ("Outcome", _attempt_outcome(result)),
         (
-            "Independence",
+            "Unaided score",
             UNKNOWN
-            if account is None or account.independence is None
-            else _fmt_number(account.independence),
+            if account is None or account.unaided_score is None
+            else _fmt_number(account.unaided_score),
         ),
         ("Corrections", _fmt_count(account.fix_rounds) if account else UNKNOWN),
         ("Corrections by phase", _phase_corrections(account.corrections) if account else UNKNOWN),
-        ("Ordinary stand-in replies", _fmt_count(account.stand_in_replies) if account else UNKNOWN),
+        (
+            "Ordinary simulated user replies",
+            _fmt_count(account.user_replies) if account else UNKNOWN,
+        ),
         (
             "Phases reached",
             ", ".join(account.reached_phases) if account and account.reached_phases else "none",
@@ -942,22 +962,22 @@ def _facts_card(result: Assessment | None) -> str:
             ", ".join(account.unreached_phases) if account and account.unreached_phases else "none",
         ),
     ]
-    uncovered = (
-        "<h3>Problems no fact covers</h3>" + _bullets(result.uncovered) if result.uncovered else ""
+    other_problems = (
+        "<h3>Other problems</h3>" + _bullets(result.other_problems) if result.other_problems else ""
     )
     return _section(
         "Facts",
         _definitions(summary)
         + _table(
-            "Final verdict, credit, times raised and first inspection per fact.",
-            ["Fact", "Verdict", "Credit", "Raised", "First check", "Observation", "Evidence"],
+            "Final verdict, credit, times raised and right first time per fact.",
+            ["Fact", "Verdict", "Credit", "Raised", "Right first time", "Observation", "Evidence"],
             rows,
         )
-        + uncovered,
+        + other_problems,
     )
 
 
-def _workflow_card(result: Assessment | None) -> str:
+def _workflow_card(result: Grading | None) -> str:
     workflow = result.workflow if result else None
     if workflow is None:
         return _section("Workflow", _note("No workflow is retained for this attempt."))
@@ -968,7 +988,7 @@ def _workflow_card(result: Assessment | None) -> str:
         ("Fix requests", _fmt_count(workflow.fix_requests)),
         ("Fallback replies", _fmt_count(workflow.fallbacks)),
         ("Dialogs answered", _fmt_count(workflow.dialogs_answered)),
-        ("First inspection", workflow.first_inspection),
+        ("Right first time", workflow.right_first_time),
         ("Final inspection", workflow.final_inspection),
         ("Completed", "yes" if workflow.completed else "no"),
         ("Inspection time", _fmt_seconds(workflow.inspection_seconds)),
@@ -981,7 +1001,7 @@ def _workflow_card(result: Assessment | None) -> str:
             ["Step", "Kind", "Outcome", "Turn", "Unmet facts"],
             [
                 [
-                    event.step_id,
+                    event.follow_up_id,
                     event.kind,
                     event.outcome,
                     str(event.turn),
@@ -1016,45 +1036,59 @@ def _attempts_section(report: RunReport, reasoning: Mapping[str, JudgeReasoningV
     return _section("Attempts", "".join(children))
 
 
-FACTS_CAPTION = (
-    "Requirements gate pass and fail, optional facts are graded but never gate, and context "
-    "is background the stand-in may mention. The stand-in sees the text; only the inspector "
-    "and judge see the check, and a verifier's hidden entrypoint is never shown."
+CRITERIA_CAPTION = (
+    "Must criteria gate pass and fail; nice-to-haves are graded but never gate. The simulated user "
+    "sees user_knows; only the inspector and judge see pass_if, and a verifier's hidden "
+    "script is never shown."
 )
 
 
-def _fact_check(fact: CaseFactView) -> str:
-    if fact.verifier is not None:
-        return "verifier: " + " ".join(fact.verifier.argv)
-    if fact.kind == "context":
-        return "not graded"
-    return fact.check or "judged against the text"
+def _must_label(must: bool) -> str:
+    return "must" if must else "nice-to-have"
 
 
-def _case_facts(view: CaseView) -> str:
-    if not view.facts:
-        return _section("Facts", _note("No allowed facts are recorded for this case."))
+def _criterion_check(item: CaseCriterionView) -> str:
+    if item.verifier is not None:
+        return "verifier: " + " ".join(item.verifier.argv)
+    return item.pass_if or DASH
+
+
+def _case_criteria(view: CaseView) -> str:
+    if not view.criteria:
+        return _section("Criteria", _note("No criteria are recorded for this case."))
     rows = [
-        [fact.fact_id, fact.kind, fact.phase or DASH, fact.disclosure, fact.text, _fact_check(fact)]
-        for fact in view.facts
+        [
+            item.criterion_id,
+            _must_label(item.must),
+            item.phase or "after the run",
+            "volunteers" if item.user_volunteers else "when asked",
+            item.user_knows or DASH,
+            _criterion_check(item),
+        ]
+        for item in view.criteria
     ]
-    headers = ["Fact", "Kind", "Phase", "Disclosure", "Text", "Check"]
-    return _section("Facts", _table(FACTS_CAPTION, headers, rows))
+    headers = ["Criterion", "Kind", "Phase", "User shares", "User knows", "Pass if"]
+    background = (
+        _note("Background the simulated user may mention: " + " / ".join(view.background))
+        if view.background
+        else ""
+    )
+    return _section("Criteria", _table(CRITERIA_CAPTION, headers, rows) + background)
 
 
-def _case_prompt_steps(view: CaseView) -> str:
-    if not view.workflow:
-        return _section("Prompt steps", _note("No prompt steps are declared for this case."))
+def _case_follow_ups(view: CaseView) -> str:
+    if not view.follow_ups:
+        return _section("Follow-ups", _note("No follow-ups are declared for this case."))
     rows = [
-        [item.step_id, item.after_phase, "slash command" if item.slash else "chat", item.prompt]
-        for item in view.workflow
+        [item.follow_up_id, item.phase, "slash command" if item.slash else "chat", item.prompt]
+        for item in view.follow_ups
     ]
     caption = (
-        "Prompts the user stand-in sends once no phase up to the step's after-phase has an "
-        "unmet requirement."
+        "Prompts the simulated user sends once no phase up to the follow-up's phase has an "
+        "unmet must criterion."
     )
-    headers = ["Step", "After phase", "Sent as", "Prompt"]
-    return _section("Prompt steps", _table(caption, headers, rows))
+    headers = ["Follow-up", "Phase", "Sent as", "Prompt"]
+    return _section("Follow-ups", _table(caption, headers, rows))
 
 
 def _case_section(case_id: str, view: CaseView | None) -> str:
@@ -1063,28 +1097,28 @@ def _case_section(case_id: str, view: CaseView | None) -> str:
     rows = [
         ("Case ID", case_id),
         ("Repository", view.repository_id),
-        ("Persona", view.persona_id),
-        ("Baseline commit", view.baseline_commit or UNKNOWN),
-        ("Reference patch", "present" if view.reference_patch else "none"),
+        ("Voice", view.voice_id),
+        ("Starting commit", view.starting_commit or UNKNOWN),
+        ("Solution patch", "present" if view.solution_patch else "none"),
         ("Phases", " \u2192 ".join(view.phases) if view.phases else "none"),
-        ("Subject seconds", _fmt_seconds(view.budgets.subject_seconds)),
-        ("Setup seconds", _fmt_seconds(view.budgets.setup_seconds)),
+        ("Agent seconds", _fmt_seconds(view.limits.agent_seconds)),
+        ("Setup seconds", _fmt_seconds(view.limits.setup_seconds)),
         (
-            "Tool requirements",
-            ", ".join(view.tool_requirements) if view.tool_requirements else "none",
+            "Required tools",
+            ", ".join(view.required_tools) if view.required_tools else "none",
         ),
     ]
     children = [
         _definitions(rows),
-        "<h3>Initial prompt</h3>",
-        f"<pre>{_esc(view.initial_prompt)}</pre>",
-        _case_facts(view),
-        _case_prompt_steps(view),
+        "<h3>Opening prompt</h3>",
+        f"<pre>{_esc(view.opening_prompt)}</pre>",
+        _case_criteria(view),
+        _case_follow_ups(view),
     ]
     rubric_children = [
-        _note("No default rubrics are disabled for this case.")
-        if not view.disabled_rubrics
-        else _note(f"Disabled default rubrics: {', '.join(view.disabled_rubrics)}.")
+        _note("No default rubrics are skipped for this case.")
+        if not view.skip_defaults
+        else _note(f"Skipped default rubrics: {', '.join(view.skip_defaults)}.")
     ]
     if not view.rubrics:
         rubric_children.append(_note("No rubric criteria are retained for this case."))

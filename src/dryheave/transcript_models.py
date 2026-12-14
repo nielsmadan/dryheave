@@ -2,13 +2,14 @@ from typing import Literal
 
 from pydantic import Field
 
-from dryheave.cases import FactKind
 from dryheave.models import Name, ObjectId, RunId, StrictModel
 from dryheave.result_models import AttemptOutcome, OutcomeReason
 
-type Author = Literal["initial", "stand_in", "fallback", "workflow", "unknown"]
-type SceneKind = Literal["stand_in", "fallback", "inspection", "correction", "prompt_step", "stop"]
-type StandInPurpose = Literal["reply", "fix_request", "dialog", "screen"]
+type Author = Literal["initial", "simulated_user", "fallback", "workflow", "unknown"]
+type SceneKind = Literal[
+    "simulated_user", "fallback", "inspection", "correction", "prompt_step", "stop"
+]
+type SimulatedUserPurpose = Literal["reply", "fix_request", "dialog", "screen"]
 
 
 class ConversationLine(StrictModel):
@@ -20,7 +21,7 @@ class ConversationLine(StrictModel):
 
 
 class InspectedFact(StrictModel):
-    fact_id: Name
+    criterion_id: Name
     verdict: Literal["met", "unmet", "unclear"]
     observation: str
     evidence: str
@@ -30,7 +31,7 @@ class SceneEntry(StrictModel):
     kind: SceneKind
     turn: int | None = Field(default=None, ge=0)
     call_id: Name | None = None
-    purpose: StandInPurpose | None = None
+    purpose: SimulatedUserPurpose | None = None
     status: str | None = None
     action: Literal["reply", "stop"] | None = None
     text: str | None = None
@@ -46,20 +47,20 @@ class SceneEntry(StrictModel):
 
 
 class GapFact(StrictModel):
-    fact_id: Name
-    kind: FactKind
+    criterion_id: Name
+    must: bool
     phase: Name
     verdict: Literal["unmet", "unclear", "disputed"]
-    text: str | None
+    user_knows: str | None
     observation: str
     evidence: str
     source: Literal["verifier", "judge"]
 
 
 class Gaps(StrictModel):
-    assessed: bool
+    graded: bool
     facts: tuple[GapFact, ...] = ()
-    uncovered: tuple[str, ...] = ()
+    other_problems: tuple[str, ...] = ()
     unreached_phases: tuple[Name, ...] = ()
 
 

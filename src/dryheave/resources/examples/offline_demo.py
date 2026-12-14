@@ -10,7 +10,7 @@ from typing import Any
 
 PROMPT = "Fix the greeting; ask me which punctuation."
 ANSWER = "Use a comma after Hello."
-BASELINE = 'def greet(name):\n    return "Hello " + name\n'
+STARTING = 'def greet(name):\n    return "Hello " + name\n'
 SOLUTION = 'def greet(name):\n    return "Hello, " + name\n'
 REPETITIONS = 2
 
@@ -92,17 +92,15 @@ class Demo:
         )
         self.git(repo, "add", "README.md")
         self.git(repo, "commit", "-m", "feat: add synthetic project")
-        (repo / "greet.py").write_text(BASELINE)
+        (repo / "greet.py").write_text(STARTING)
         self.git(repo, "add", "greet.py")
         self.git(repo, "commit", "-m", "feat: add synthetic greeting")
-        baseline = self.git(repo, "rev-parse", "HEAD")
+        starting = self.git(repo, "rev-parse", "HEAD")
         (repo / "greet.py").write_text(SOLUTION)
         self.git(repo, "add", "greet.py")
         self.git(repo, "commit", "-m", "fix: apply synthetic future solution")
         future = self.git(repo, "rev-parse", "HEAD")
-        (self.output / "reference.patch").write_text(
-            self.git(repo, "diff", baseline, future) + "\n"
-        )
+        (self.output / "solution.patch").write_text(self.git(repo, "diff", starting, future) + "\n")
         logs = self.output / "logs"
         logs.mkdir()
         records = [
@@ -112,7 +110,7 @@ class Demo:
                     "id": "synthetic-demo",
                     "cli_version": "0.153.4-synthetic",
                     "cwd": str(repo),
-                    "git": {"commit_hash": baseline},
+                    "git": {"commit_hash": starting},
                 },
             },
             *[
@@ -126,29 +124,28 @@ class Demo:
             ],
         ]
         (logs / "synthetic.jsonl").write_text("".join(json.dumps(item) + "\n" for item in records))
-        return repo, baseline, future
+        return repo, starting, future
 
-    def curate(self, repo: Path, baseline: str) -> dict[str, str]:
+    def curate(self, repo: Path, starting: str) -> dict[str, str]:
         self.run("collect", "scan", "--agent", "codex", "--root", str(self.output / "logs"))
         session = self.run(
             "collect", "import", str(self.output / "logs/synthetic.jsonl"), "--agent", "codex"
         )["id"]
         self.run("collect", "show", session)
-        persona_path = self.output / "persona.json"
-        self.run("persona", "draft", session, "--out", str(persona_path))
-        persona = json.loads(persona_path.read_text())
-        persona.update(
-            name="Synthetic concise user",
-            instructions="Give concise factual replies.",
-            disclosure_policy="Give approved facts only when asked.",
-            unknown_answer_policy="Say when a requested fact is unknown.",
-            examples=[],
-            reviewed_subject_safe=True,
+        voice_path = self.output / "voice.json"
+        write_json(
+            voice_path,
+            {
+                "name": "synthetic-concise",
+                "instructions": "Give concise factual replies.",
+                "disclosure_policy": "Give approved facts only when asked.",
+                "unknown_answer_policy": "Say when a requested fact is unknown.",
+                "reviewed_agent_safe": True,
+                "safety_review": "Hand-written synthetic text; no solution, secret or injected block.",
+            },
         )
-        write_json(persona_path, persona)
-        persona_id = self.run("persona", "create", str(persona_path))["id"]
-        self.run("persona", "inspect", persona_id)
-        case_path = self.output / "case.json"
+        voice_id = self.run("voice", "create", str(voice_path), "--no-workspace")["id"]
+        case_path = self.output / "case"
         drafted = self.run(
             "case",
             "draft",
@@ -156,55 +153,48 @@ class Demo:
             "--repo",
             str(repo),
             "--commit",
-            baseline,
+            starting,
             "--out",
             str(case_path),
+            "--voice",
+            "synthetic-concise",
         )
-        case = json.loads(case_path.read_text())
-        case.update(
-            title="Synthetic punctuation clarification",
-            intent_confirmed=True,
-            facts_reviewed=True,
-            unresolved_issues=[],
-            persona=None,
-            persona_id=persona_id,
-            phases=["fix"],
-            allowed_facts=[
-                {
-                    "fact_id": "punctuation",
-                    "kind": "requirement",
-                    "phase": "fix",
-                    "text": ANSWER,
-                    "curator_authored": True,
-                    "verifier": {
-                        "entrypoint": "check.py",
-                        "command": {
-                            "argv": [sys.executable, "{verifier}/check.py"],
-                            "timeout_seconds": 30,
-                            "max_output_bytes": 65536,
-                        },
-                        "expected_stdout": "GREETING_CHECK_PASSED",
-                        "expected_failure_stdout": "GREETING_ASSERTION_FAILED",
-                    },
-                }
-            ],
-            hidden_files={"check.py": "check.py"},
-            reference_patch="reference.patch",
-        )
-        write_json(case_path, case)
-        (self.output / "check.py").write_text(
+        with (case_path / "case.toml").open("a") as case_file:
+            case_file.write(
+                "\n[[phase]]\n"
+                'name = "fix"\n\n'
+                "  [[phase.criterion]]\n"
+                '  id = "punctuation"\n'
+                "  must = true\n"
+                f"  user_knows = {json.dumps(ANSWER)}\n"
+                "  verifier = { "
+                'script = "graders/check.py", '
+                f'run = [{json.dumps(sys.executable)}, "{{script}}"], '
+                "timeout_seconds = 30, "
+                'pass_marker = "GREETING_CHECK_PASSED", '
+                'fail_marker = "GREETING_ASSERTION_FAILED" }\n'
+            )
+        source = json.loads((case_path / "source.json").read_text())
+        source["written_by_hand"] = ["punctuation"]
+        write_json(case_path / "source.json", source)
+        (case_path / "graders").mkdir()
+        (case_path / "graders/check.py").write_text(
             'import runpy\ngreet = runpy.run_path("greet.py")["greet"]\n'
             'try:\n    assert greet("Ada") == "Hello, Ada"\n    assert greet("") == "Hello, "\n'
             'except AssertionError:\n    print("GREETING_ASSERTION_FAILED", flush=True)\n    raise SystemExit(1)\n'
             'print("GREETING_CHECK_PASSED", flush=True)\n'
         )
+        shutil.copyfile(self.output / "solution.patch", case_path / "solution.patch")
         self.run("case", "validate", str(case_path))
+        checked = self.run("case", "red-green", str(case_path))
+        if checked["red_green"]["status"] != "passed":
+            raise ValueError("The red/green check did not pass.")
         case_id = self.run("case", "freeze", str(case_path))["id"]
         self.run("case", "inspect", case_id)
         self.run("store", "verify", drafted["repository_id"])
         return {
             "session_id": session,
-            "persona_id": persona_id,
+            "voice_id": voice_id,
             "case_id": case_id,
             "repository_id": drafted["repository_id"],
         }
@@ -278,7 +268,7 @@ class Demo:
             ],
             "repetitions": REPETITIONS,
             "seed": 17,
-            "stand_in": {
+            "simulated_user": {
                 "kind": "scripted",
                 "script": [
                     {
@@ -286,7 +276,7 @@ class Demo:
                         "decision": {
                             "action": "reply",
                             "text": ANSWER,
-                            "fact_ids": ["punctuation"],
+                            "criterion_ids": ["punctuation"],
                             "reason": "The approved fact answers the question.",
                         },
                     },
@@ -294,7 +284,7 @@ class Demo:
                         "assistant": "Done.",
                         "decision": {
                             "action": "stop",
-                            "reason": "The synthetic subject reported its change.",
+                            "reason": "The synthetic agent reported its change.",
                         },
                     },
                 ],
@@ -336,10 +326,10 @@ class Demo:
         run = self.run("run", experiment, "--mode", "offline-fixture")
         run_id = run["run_id"]
         self.run("run", "--status", run_id)
-        for capture in run["pending_assessment"]:
+        for capture in run["pending_grading"]:
             self.run("capture", capture)
         self.run("run", "--resume", run_id)
-        self.run("assess", run_id)
+        self.run("grade", run_id)
         report = self.run("report", run_id)
         comparison = self.run(
             "compare", run_id, run_id, "--before-variant", "base", "--after-variant", "changed"
@@ -363,10 +353,10 @@ class Demo:
             store=imported,
         )
         if comparison["paired_count"] != REPETITIONS or any(
-            group["eligible_passes"] != REPETITIONS for group in report["groups"]
+            group["counted_passes"] != REPETITIONS for group in report["groups"]
         ):
             raise ValueError(
-                "Synthetic fixture did not produce two eligible passing pairs; inspect saved evidence."
+                "Synthetic fixture did not produce two counted passing pairs; inspect saved evidence."
             )
         return {
             "run_id": run_id,
@@ -382,15 +372,15 @@ class Demo:
             timeout=10,
             check=True,
         ).stdout.strip()
-        repo, baseline, future = self.prepare_source()
-        ids = self.curate(repo, baseline)
+        repo, starting, future = self.prepare_source()
+        ids = self.curate(repo, starting)
         profiles = self.profiles()
         experiment = self.experiment(ids["case_id"], profiles)
         results = self.execute(experiment)
         if self.git(repo, "rev-parse", "HEAD") != future or self.git(repo, "status", "--porcelain"):
             raise ValueError("Synthetic source repository changed after preparation.")
         summary = {
-            "evidence": "synthetic logs, scripted stand-in and offline-fixture subject; no model calls",
+            "evidence": "synthetic logs, scripted simulated user and offline-fixture agent; no model calls",
             "pricing": "synthetic saved rates, not current model prices; fixture roles incur no model spend",
             "version": version,
             "python": sys.version,
@@ -398,7 +388,7 @@ class Demo:
             "output": str(self.output),
             "store": str(self.store),
             "source_repo": str(repo),
-            "baseline_commit": baseline,
+            "starting_commit": starting,
             "future_commit": future,
             "source_preserved": True,
             **ids,
@@ -408,13 +398,12 @@ class Demo:
             "inputs": {
                 name: str(self.output / name)
                 for name in (
-                    "case.json",
-                    "persona.json",
+                    "case",
+                    "voice.json",
                     "capture.json",
                     "derive.json",
                     "experiment.json",
-                    "check.py",
-                    "reference.patch",
+                    "solution.patch",
                 )
             },
             "command_records": str(self.output / "commands"),

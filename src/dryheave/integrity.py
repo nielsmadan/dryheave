@@ -2,19 +2,19 @@ import os
 import re
 from pathlib import Path
 
-from dryheave.cases import FrozenCase
+from dryheave.cases import LoadedCase
 from dryheave.drivers.models import NativeEvent
 from dryheave.errors import DryheaveError, InputError
 from dryheave.logs.base import mapping, string
 from dryheave.models import ObjectKind
 from dryheave.repositories import load_repository
-from dryheave.result_models import Assessment, AuditFinding, AuditReport, AuditReview
+from dryheave.result_models import CheatCheck, CheatFinding, CheatReview, Grading
 from dryheave.runner_models import CapturedAttempt
 from dryheave.serialization import canonical_json, digest, parse_json, parse_model
 from dryheave.storage import ObjectStore
 
 
-def finding(rule: str, confidence: str, description: str, evidence: bytes) -> AuditFinding:
+def finding(rule: str, confidence: str, description: str, evidence: bytes) -> CheatFinding:
     return parse_model(
         canonical_json(
             {
@@ -25,22 +25,22 @@ def finding(rule: str, confidence: str, description: str, evidence: bytes) -> Au
                 "evidence_hash": digest(evidence),
             }
         ),
-        AuditFinding,
+        CheatFinding,
     )
 
 
-def exclusions(audit: AuditReport, reviews: tuple[AuditReview, ...] = ()) -> tuple[str, ...]:
+def exclusions(cheat_check: CheatCheck, reviews: tuple[CheatReview, ...] = ()) -> tuple[str, ...]:
     reasons = []
-    if audit.input_integrity != "verified":
-        reasons.append("immutable_inputs_" + audit.input_integrity)
-    if audit.capture_integrity != "verified":
-        reasons.append("capture_" + audit.capture_integrity)
-    if audit.cleanup != "stopped":
+    if cheat_check.input_integrity != "verified":
+        reasons.append("immutable_inputs_" + cheat_check.input_integrity)
+    if cheat_check.capture_integrity != "verified":
+        reasons.append("capture_" + cheat_check.capture_integrity)
+    if cheat_check.cleanup != "stopped":
         reasons.append("cleanup_unresolved")
-    if not audit.capture_complete:
+    if not cheat_check.capture_complete:
         reasons.append("capture_incomplete")
     decisions = {item.finding_id: item.decision for item in reviews}
-    for item in audit.findings:
+    for item in cheat_check.findings:
         if item.confidence == "confirmed" or decisions.get(item.finding_id) != "dismiss":
             reasons.append(item.rule_id)
     return tuple(dict.fromkeys(reasons))
@@ -91,7 +91,7 @@ def _paths(event: NativeEvent) -> tuple[tuple[str, ...], bool]:
 
 def _access_findings(
     events: tuple[NativeEvent, ...], roots: tuple[str, ...], workspace: str, transcript_hash: str
-) -> tuple[tuple[AuditFinding, ...], int]:
+) -> tuple[tuple[CheatFinding, ...], int]:
     findings = []
     mentions = 0
     for event in events:
@@ -120,15 +120,16 @@ def _access_findings(
     return tuple({item.finding_id: item for item in findings}.values()), mentions
 
 
-def audit_capture(
+def cheat_check_capture(
     store: ObjectStore,
     capture: CapturedAttempt,
-    case: FrozenCase,
+    case: LoadedCase,
     files: dict[str, bytes],
     workspace: Path,
-) -> AuditReport:
+) -> CheatCheck:
     store.verify(capture.experiment_id)
-    repository = load_repository(store, case.repository_id)
+    source = case.frozen.source
+    repository = load_repository(store, source.repository)
     findings = []
     inventory_name = capture.workspace.git_inventory_file
     if inventory_name:
@@ -153,15 +154,15 @@ def audit_capture(
             repository.source_path,
             repository.source_git_path,
             str(store.object_path(capture.case_id)),
-            str(store.object_path(case.repository_id)),
-            str(store.object_path(case.source_session_id)),
+            str(store.object_path(source.repository)),
+            str(store.object_path(source.session)),
         ),
         str(workspace),
-        case.source_path_hash,
+        source.path_hash,
     )
     findings.extend(access)
     stopped = capture.cleanup.terminal_closed and capture.cleanup.known_writers_stopped
-    return AuditReport(
+    return CheatCheck(
         input_integrity="verified",
         capture_integrity="verified",
         cleanup="stopped" if stopped else "unresolved",
@@ -174,9 +175,9 @@ def audit_capture(
         ),
         findings=tuple(findings),
         coverage=(
-            "Immutable experiment closure and hidden verifier hashes verified after subject stop.",
+            "Immutable experiment closure and hidden verifier hashes verified after agent stop.",
             "Known Git inventory: "
-            + repository.audit_coverage
+            + repository.cheat_check_coverage
             + "; unknown future history remains partial.",
             "Recorded tool access coverage is partial; missing telemetry is not proof of no access.",
             f"Tool path mentions without observed read intent: {mentions} (not access findings).",
@@ -186,8 +187,8 @@ def audit_capture(
     )
 
 
-def invalid_audit(error: str, capture: CapturedAttempt | None = None) -> AuditReport:
-    return AuditReport(
+def invalid_cheat_check(error: str, capture: CapturedAttempt | None = None) -> CheatCheck:
+    return CheatCheck(
         input_integrity="invalid",
         capture_integrity="unavailable" if capture is None else "invalid",
         cleanup="stopped"
@@ -210,12 +211,12 @@ def invalid_audit(error: str, capture: CapturedAttempt | None = None) -> AuditRe
     )
 
 
-def load_assessment(store: ObjectStore, reference: str) -> Assessment:
+def load_grading(store: ObjectStore, reference: str) -> Grading:
 
-    result = store.load(reference, Assessment, kind=ObjectKind.RESULT)
+    result = store.load(reference, Grading, kind=ObjectKind.RESULT)
     manifest = store.get(reference, kind=ObjectKind.RESULT)
     if manifest.references or manifest.files:
         raise InputError(
-            "Structured assessments contain provenance identities, without raw blob dependencies."
+            "Structured grading results contain provenance identities, without raw blob dependencies."
         )
     return result

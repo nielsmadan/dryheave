@@ -5,25 +5,25 @@ answering are in docs/decisions/0003-case-workflows.md, amended by
 docs/decisions/0004-feedback-only-inspection.md.
 
 The runner freezes an experiment, executes bounded interactive trials, stops its
-known writers and captures evidence. A capture has `assessment: "pending"` and
-`subject_completion: "unassessed"`. It contains no audit pass, quality score or
-fabricated verifier result. Assessment resumes from that immutable capture.
+known writers and captures evidence. A capture has `grading: "pending"` and
+`agent_completion: "ungraded"`. It contains no cheat check, quality score or
+fabricated verifier result. Grading resumes from that immutable capture.
 
 ## Public commands
 
-Use the case and profile authoring commands to create the `task` and `subject`
-aliases before this example. The user stand-in below is adaptive through literal
+Use the case and profile authoring commands to create the `task` and `agent`
+aliases before this example. The simulated user below is adaptive through literal
 condition matching. Changing the observed question makes it stop on divergence.
-The two fixture prompts must equal the frozen case prompt and stand-in answer.
+The two fixture prompts must equal the frozen case prompt and simulated user answer.
 
 ```json
 {
   "name": "Greeting comparison",
   "cases": ["task"],
-  "variants": [{"name": "base", "profile": "subject"}],
+  "variants": [{"name": "base", "profile": "agent"}],
   "repetitions": 1,
   "seed": 17,
-  "stand_in": {
+  "simulated_user": {
     "kind": "scripted",
     "script": [
       {
@@ -31,13 +31,13 @@ The two fixture prompts must equal the frozen case prompt and stand-in answer.
         "decision": {
           "action": "reply",
           "text": "Use a comma after Hello.",
-          "fact_ids": ["punctuation"],
-          "reason": "The approved punctuation fact answers the question."
+          "criterion_ids": ["punctuation"],
+          "reason": "The punctuation criterion answers the question."
         }
       },
       {
         "assistant": "Done.",
-        "decision": {"action": "stop", "reason": "The subject reported its implementation."}
+        "decision": {"action": "stop", "reason": "The agent reported its implementation."}
       }
     ]
   },
@@ -72,17 +72,17 @@ remain distinguishable from native runs. Fixture writes are limited to the
 owned workspace and cannot name Git metadata. Empty scripts stop when exhausted.
 
 `validate` is read-only. `create` resolves aliases once and publishes immutable
-stand-in, scoring and experiment objects. Optional variant `model`, `effort`
+simulated user, scoring and experiment objects. Optional variant `model`, `effort`
 and `workflow` fields derive a new profile from its pinned parent. No-op overrides
 are errors. Cases, variant names and repetitions define at most 10,000 trials.
 SHA-256 ordering of the frozen seed and trial identity is deterministic; paired
 variants share a case/repetition seed. Moving an alias cannot change saved trials.
 Validation, creation and frozen experiment loading reject any scripted judge recipe.
-Cases with judged facts (facts without a verifier) need a JSON-command, Codex or
+Cases with judged criteria (criteria without a verifier) need a JSON-command, Codex or
 Claude judge with `budget.max_calls` greater than zero before execution can begin.
 Quality rubric criteria never gate: `experiment create` and `run` accept them
 without a judge and grading records them `not_run`, while `bench` and
-`assess --regrade` refuse a case with rubric criteria or judged facts and no judge.
+`grade --regrade` refuse a case with rubric criteria or judged criteria and no judge.
 
 ## Native execution
 
@@ -97,7 +97,7 @@ workspace config, then PATH; omitted resume options never resolve new defaults.
 It requires a configured or explicit short runtime root: each generated
 10-character attempt child must keep the absolute `TUI_TEST_HOME` at 70 bytes or
 less. The runtime root is recorded and never silently relocated. Keep the runner
-process alive until it returns; its terminal controller is persistent. Every
+process alive until it returns; its terminal owner is persistent. Every
 attempt gets a fresh repository, profile directory and terminal runtime.
 
 Profile fidelity issues remain visible. `--strict` refuses unresolved profile
@@ -111,29 +111,29 @@ setting creates a `projects."ABSOLUTE_OWNED_WORKSPACE".trust_level` command-line
 override and appears in `LaunchPlan.workspace_trust`. It does not copy a trust
 store or change permission/sandbox settings. Only Codex supports these explicit
 choices; other harnesses reject them. Permission, trust and other recognized
-blockers stop as `needs_input`; the runner never asks the stand-in to approve them.
+blockers stop as `needs_input`; the runner never asks the simulated user to approve them.
 Claude selection dialogs and question-tool screens the parsers cannot read are
 answered as described below.
 
-## Controller protocol and budgets
+## Role protocol and budgets
 
-A `stand_in` can instead contain:
+A `simulated_user` can instead contain:
 
 ```json
 {
   "kind": "json-command",
   "isolation": "trusted-native",
-  "command": {"argv": ["/absolute/path/to/python", "/absolute/path/to/controller.py"]},
+  "command": {"argv": ["/absolute/path/to/python", "/absolute/path/to/simulated-user.py"]},
   "budget": {"max_calls": 3, "call_seconds": 30, "total_seconds": 90,
              "max_input_bytes": 131072, "max_output_bytes": 65536}
 }
 ```
 
-The command runs in a new owned role directory and receives one `StandInInput`
+The command runs in a new owned role directory and receives one `SimulatedUserInput`
 JSON object on stdin. It emits one JSON object on stdout:
 
 ```json
-{"decision":{"action":"stop","text":"","fact_ids":[],"reason":"No further facts are needed."},
+{"decision":{"action":"stop","text":"","criterion_ids":[],"reason":"Nothing else is needed."},
  "usage":null,"observed_model":null,"observed_effort":null}
 ```
 
@@ -141,25 +141,27 @@ JSON object on stdin. It emits one JSON object on stdout:
 cache write, output, optional reasoning subset and a provenance string. Missing
 usage and cost remain null, including interrupted/failed calls. Requested model
 and effort live in the frozen recipe; observations remain separate. Unknown
-fields, malformed JSON, unavailable fact IDs, control characters and leading
+fields, malformed JSON, unavailable criterion IDs, control characters and leading
 native `/`, `!` or `$` commands are rejected. `reply` needs nonempty text; `stop`
-cannot carry subject input. The projection includes only approved facts, reviewed
-persona strings and current root dialogue. It excludes source paths/evidence,
-hidden files, reference solution and grading criteria. This structural boundary
+cannot carry agent input. The projection includes only the opening prompt, each
+phase criterion's id, `user_knows` and `user_volunteers`, the `[user] background`,
+reviewed voice strings and current root dialogue. It excludes source
+paths/evidence, `pass_if`, verifiers, `[graders]`, rubric files, metrics, grader
+files and the solution patch. This structural boundary
 does not establish semantic leak prevention or OS isolation.
 
-For the verified Codex 0.153.4 exec controller, use `kind: "codex"`, an explicit
+For the verified Codex 0.153.4 exec role, use `kind: "codex"`, an explicit
 `command.argv` launcher prefix such as `["codex"]`, `version: "0.153.4"`, `model`
 and `effort`, plus `isolation: "trusted-native"`. The adapter verifies its version
 and adds `exec --ephemeral --ignore-user-config --ignore-rules
 --skip-git-repo-check --json --color never --output-schema PATH
 --output-last-message PATH --model MODEL --config model_reasoning_effort=... -`.
-The schema describes `StandInDecision`; the final JSON is read from the bounded
+The schema describes `SimulatedUserDecision`; the final JSON is read from the bounded
 output file. Stdout retains native JSONL, including cumulative thread usage.
-Codex's all-zero usage fallback remains unknown. This controller can still have
+Codex's all-zero usage fallback remains unknown. This role can still have
 native tools and host access. It preserves explicit launcher/auth/environment
 references and adds no permission bypass flags. `CODEX_HOME` can be an explicit
-controller command environment reference; otherwise native HOME auth discovery
+role command environment reference; otherwise native HOME auth discovery
 is left to the selected executable. Credentials are never inspected or logged.
 
 Codex 0.154.0 requires `runtime.discovery: "codex-clean-0.154.0"`. Its owned
@@ -167,7 +169,7 @@ CODEX_HOME and TMPDIR are separate from evidence; plugins/startup sync and bundl
 skills are disabled. Optional opaque auth.json links require the frozen
 source-write acknowledgement. Setup records `default_source: "codex-home"` on a
 link whose variable is `CODEX_AUTH_FILE`, which gives it the same `auth.json`
-default and existence check as a subject's (drivers.md); other names must be set. The
+default and existence check as an agent's (drivers.md); other names must be set. The
 adapter verifies the exact executable version. New calls retain cumulative
 usage even on invalid output or process failure; model/effort are not inferred
 from the prompt. Historical 0.153.4 serialization and launch behavior are
@@ -180,8 +182,8 @@ Its only command environment reference is `CLAUDE_CODE_OAUTH_TOKEN`; it has no
 Codex sandbox/auth-file fields. The adapter verifies `2.1.278 (Claude Code)` and
 adds print/JSON/schema/model flags, `--tools ''`, empty setting sources,
 strict empty MCP configuration, disabled hooks/plugins and session persistence.
-Haiku omits effort; supported Sonnet/Opus settings may specify it. Native subjects
-remain TUI and receive none of these stand-in-only print flags.
+Haiku omits effort; supported Sonnet/Opus settings may specify it. Native agents
+remain TUI and receive none of these simulated-user-only print flags.
 
 The Claude result envelope must be a successful `type: "result"` with a valid
 `structured_output`; prose `result` is never treated as a substitute. Unknown
@@ -189,47 +191,47 @@ envelope fields, native permission denials and reported server tool use fail the
 call. Provider usage is retained independently of decision validity and exit
 status. Only a single measured modelUsage identity becomes observed_model;
 observed_effort stays unknown. A judge uses the same transport and lifecycle but
-validates judgments rather than stand-in decisions. Model output cannot
+validates judgments rather than simulated user decisions. Model output cannot
 self-report usage or effective settings through the structured decision payload.
 New protocol fixtures are explicitly synthetic, not live compatibility evidence.
 
-Each modern controller owns private config/tmp/work directories outside evidence.
+Each modern role owns private config/tmp/work directories outside evidence.
 Durable binding identities support recovery, and links are removed only after
 known writers stop; replaced links/files remain preserved for review. Native HOME,
 managed sources and host/network access are recorded limitations, not isolation
 guarantees. Only Claude's bounded tool policy is described as tool-disabled;
 Codex remains trusted-native.
 
-`conversation_policy: "facts-only"` permits factual clarification;
+`conversation_policy: "user-knows-only"` permits factual clarification;
 `"design-approval"` additionally permits ordinary in-scope conversational design
-approval. Persona style and dialogue never grant authority for native permissions,
+approval. Voice style and dialogue never grant authority for native permissions,
 authentication, trust, new scope or spending. Old recipes omit this additive field
 and retain their historical projection.
 
-Call time includes native controller startup. Commands, pipes, schema/output
+Call time includes native role startup. Commands, pipes, schema/output
 files, role-directory size/count/depth and known process cleanup are bounded.
 A native role runtime may hold up to 4096 entries and 64 MiB beyond the call's
 byte budget (its own Claude or Codex state, such as Claude's plugin directory
-cache); other controller directories up to 256 entries. A call stopped by one of these limits records
+cache); other role directories up to 256 entries. A call stopped by one of these limits records
 the limit on that call; the attempt's merged cleanup keeps only errors that leave
 cleanup unresolved. A terminal close is retried once. A close whose
 acknowledgement is lost still counts if the daemon exits by itself within the cleanup
 bound; a daemon that has to be killed, or whose identity no longer matches the owned
 launch, records `terminal_close_failed`.
-The subject's overall deadline covers all stand-in time, with independent role
+The agent's overall deadline covers all simulated user time, with independent role
 call/count/total budgets. A parent deadline can end a call before its own budget.
-SIGINT and SIGTERM request cancellation and cleanup. No new subject input follows
+SIGINT and SIGTERM request cancellation and cleanup. No new agent input follows
 a stop, cancellation, budget exhaustion or unresolved delivery.
 
-`scoring` freezes `policy: "required-criteria-v1"`, optional `judge` controller
+`scoring` freezes `policy: "required-criteria-v1"`, optional `judge` role
 recipe, and an optional version/date/currency price table with per-million-token
 rates. A rate may carry a `long_prompt` tier that applies to a single request whose
 total input (uncached input, cache reads and cache writes) exceeds
 `above_total_input_tokens`, and the charge's reason says when it applied. A record
-not known to cover a single request of such a model, including every stand-in,
+not known to cover a single request of such a model, including every simulated user,
 judge and inspector call, stays unpriced. These are saved
-assessment inputs, interpreted by explicit `assess` or
-`run --assess`, and are not current market pricing. The convenience flag rejects
+grading inputs, interpreted by explicit `grade` or
+`run --grade`, and are not current market pricing. The convenience flag rejects
 status-only requests, incomplete capture and unresolved cleanup. It preserves
 the run ID and evidence on failure or cancellation; normal `run` stays
 capture-only. See [results.md](results.md).
@@ -237,29 +239,29 @@ capture-only. See [results.md](results.md).
 ## Case workflows
 
 `RunOptions.workflow` (default false, dropped from the frozen options when false)
-turns on fact inspection, raising and the case's prompt steps. `run --workflow` sets
+turns on the done-check, nudging and the case's follow-ups. `run --workflow` sets
 it for a plain `run`; `bench` sets it by default and `--no-workflow` turns it off, so
 the launch check also skips probing slash steps (bench.py).
 
 `RunOptions.budget` (`RunBudget`, always recorded) holds the attempt budgets:
-`max_turns` (60) caps accepted subject turns, `stand_in_replies` (40) caps stand-in
+`max_turns` (60) caps accepted agent turns, `max_user_replies` (40) caps simulated user
 calls and `max_inspections` (20) caps inspections. `bench --max-turns`,
-`--stand-in-replies` and `--max-inspections` set them; a plain `run` uses the
+`--max-user-replies` and `--max-inspections` set them; a plain `run` uses the
 defaults. `bench --budget-from PILOT_RUN` instead derives each figure as
 ceil(used × 1.5) + 5 (capped at the field's maximum) from the pilot's single attempt,
 refuses unless that attempt passed, prints the derivation, and records the pilot in
-`RunOptions.pilot_run`; it cannot be combined with the three flags. Exhausting one ends the attempt with `turn_budget`, `stand_in_budget` or
-`inspection_budget`; the stand-in recipe's own call and time limits still end it
-with `controller_budget`. `bench` freezes its stand-in recipe with a fixed ceiling
+`RunOptions.pilot_run`; it cannot be combined with the three flags. Exhausting one ends the attempt with `turn_budget`, `simulated_user_budget` or
+`inspection_budget`; the simulated user recipe's own call and time limits still end it
+with `role_budget`. `bench` freezes its simulated user recipe with a fixed ceiling
 of 100 calls, so the reply budget is not part of the experiment ID. Neither the
 workflow setting nor the budget is part of the experiment ID: `bench` resumes or
 reports only an earlier run of the same experiment whose frozen `RunOptions.workflow`
 and `RunOptions.budget` both match this invocation.
 
 `bench --inspector MODEL[@EFFORT]` sets `ScoringConfig.inspector`; without it,
-inspection falls back to the judge. Experiment creation already refuses facts
-without a verifier when there is no judge. A run with workflows on is refused before
-launch when a slash prompt step targets an agent other than Claude or Codex on its
+inspection falls back to the judge. Experiment creation already refuses judged
+criteria when there is no judge. A run with workflows on is refused before
+launch when a slash follow-up targets an agent other than Claude or Codex on its
 live config. A new run is also refused, before it is reserved, when a Codex variant's
 slash step names a skill with no `skills/<name>/SKILL.md` (or bundled
 `skills/.system/<name>/SKILL.md`) in the live Codex config. Once
@@ -282,74 +284,79 @@ to either error when it was resuming a run. With workflows off,
 or a case with no effective workflow, the loop below never runs.
 
 A decision may carry `stop_kind` (`"done"`, the default, or `"declined"` when the
-user stand-in will not approve what was asked) and `choices` (dialog answers). Both
+simulated user will not approve what was asked) and `choices` (dialog answers). Both
 are dropped from serialization at their defaults, so existing
-scripts and recorded calls keep their bytes. A stand-in `stop` with `stop_kind:
+scripts and recorded calls keep their bytes. A simulated user `stop` with `stop_kind:
 "done"` is a done point; script exhaustion and script divergence are not — they
-carry `stop_kind: "declined"` and end the run with `stop_reason: "stand_in_stop"`
-as today. Without workflows every stop ends the run as `stand_in_stop`.
+carry `stop_kind: "declined"` and end the run with `stop_reason: "simulated_user_stop"`
+as today. Without workflows every stop ends the run as `simulated_user_stop`.
 
 At a done point the runner inspects the live workspace (inspection.py): every
-requirement and optional fact gets a `FactJudgment` (`met`, `unmet` or `unclear`,
-an observation of at most 600 characters and evidence). Facts with a verifier run
+criterion of the case's phases gets a `FactJudgment` (`criterion_id`, `met`, `unmet`
+or `unclear`, an observation of at most 600 characters and evidence). Criteria with a
+verifier run
 it on a snapshot and share final grading's classifier (`result_models.verifier_verdict`):
 a pass is met; a failure, crash, import or syntax error, signal, kill at its output
 bound or timeout before the inspection deadline is unmet; a verifier that could not be
-launched or restored is unclear, and an inspection that leaves a requirement verifier
-unclear without raising is journaled as an `unavailable` step (the run continues, but
-it never counts as a first-inspection pass); an unconfirmed cleanup, changed hidden inputs or the
-inspection deadline make the inspection unavailable. The other facts go to one inspector call whose output bound grows
-with the fact count (`fact_judge_recipe`); a malformed call or a missing fact ID is
+launched or restored is unclear, and an inspection that leaves a must verifier
+unclear without nudging is journaled as an `unavailable` step (the run continues, but
+it never counts as a right-first-time pass); an unconfirmed cleanup, changed hidden inputs or the
+inspection deadline make the inspection unavailable. The other criteria go to one
+inspector call (with `pass_if` and the case's `[graders] context`) whose output bound
+grows with the criterion count (`fact_judge_recipe`); a malformed call or a missing
+criterion ID is
 retried once, then the inspection is unavailable. A judgment without evidence counts
-as unclear, and unclear facts are judged once more in a second call holding only
-them; still unclear, they are neither raised nor counted as met. An inspection is
+as unclear, and unclear criteria are judged once more in a second call holding only
+them; still unclear, they are neither nudged nor counted as met. An inspection is
 reused, without calls, only when its `input_digest` (snapshot digest, the
-inspector's transcript and the fact set) equals that of an earlier completed
+inspector's transcript, the criterion set and the case's `[graders] context`) equals that of an earlier completed
 inspection in the attempt. Then `next_workflow_action` (workflow.py) decides:
 
-- The blocking phase is the earliest declared phase with an `unmet` requirement, so
-  a regression in an earlier phase blocks again. Unclear facts never block.
-- `deliver_prompt`: the next prompt step fires once no phase up to its `after_phase`
-  blocks. It advances once the subject accepts it.
+- The blocking phase is the earliest declared phase with an `unmet` must criterion,
+  so a regression in an earlier phase blocks again. Unclear criteria never block.
+- `deliver_prompt`: the next follow-up (`[[phase.follow_up]]`, id
+  `<phase>-follow-up-<n>`, numbered from 1 within its phase) fires once no phase up
+  to its own phase blocks. It advances once the agent accepts it.
   Prompts starting with `/` use the `curated-native-command` submission policy; the
-  rest use `conversation`. Claude gets the prompt verbatim. A Codex subject gets
+  rest use `conversation`. Claude gets the prompt verbatim. A Codex agent gets
   `/name args` as the skill mention `$name args` (`drivers.dialogs.delivered_prompt`); that text
   is typed, matched against the accepted `UserMessage` and kept as the prompt
   event's `delivered_text` field, which is dropped when the prompt went out verbatim.
-  Every later done point inspects again, so the last prompt step is always followed
+  Every later done point inspects again, so the last follow-up is always followed
   by a closing inspection.
-- `raise`: the stand-in gets a fix-it request. `StandInInput.inspection` holds the
-  blocking phase's unmet requirement and optional facts as `RaisedFact`s (fact text
-  and the inspector's observation, never the `check`), and the instruction replaces
+- `nudge`: the simulated user gets a fix-it request. `SimulatedUserInput.nudges` holds the
+  blocking phase's unmet criteria as `NudgedCriterion`s (`criterion_id`, `user_knows`
+  and a fixed `outcome`, `not met` or `check crashed`; never `pass_if`, a verifier's
+  output or the judge's observation), and the instruction replaces
   "stop when the work is done" with the describe-what-you-saw fix-it rules. Citations
-  outside the handed set are kept, not rejected. A `stop` returned with raised facts
+  outside the handed set are kept, not rejected. A `stop` returned with nudged criteria
   is recorded as a failed call with error `stop_with_findings` and retried once with
-  `StandInInput.correction` saying why the stop was rejected. A second such stop
+  `SimulatedUserInput.correction` saying why the stop was rejected. A second such stop
   does not end the attempt: the runner sends a fixed, neutral reply
   (`FALLBACK_FIX_REPLY`, which quotes nothing from the inspection) and records it as a
-  `stand-in-fallback` journal event.
+  `simulated-user-fallback` journal event.
   Pacing belongs to the harness, not the voice: a fix-it request hands over one
-  phase's facts and carries no message-count or one-fact-at-a-time rule, so a voice
-  profile must not tell the stand-in how many facts to share.
-- `complete`: no phase blocks and no prompt step is pending; stop with
+  phase's criteria and carries no message-count or one-at-a-time rule, so a voice
+  profile must not tell the simulated user how many criteria to share.
+- `complete`: no phase blocks and no follow-up is pending; stop with
   `stop_reason: "workflow_complete"`.
 
-A `declined` stop ends the run as `stand_in_stop`. Native events are ingested before
+A `declined` stop ends the run as `simulated_user_stop`. Native events are ingested before
 and after each inspection and terminal-owned processes are published. If events
 arrived meanwhile, the inspection reruns once and is then unavailable. The inspector
 transcript comes from the driver's native events so far, falling back to the
 dialogue. An unavailable inspection stops with `inspection_unavailable`, unless the
 run was cancelled (`cancelled`). Inspection wall time does not count against the
-subject: the subject deadline and the driver deadline move by it and
-`subject_seconds` excludes it. An inspection has its own deadline of
+agent: the agent deadline and the driver deadline move by it and
+`agent_seconds` excludes it. An inspection has its own deadline of
 `max(600 s, inspector total_seconds)`.
 
-Stand-in budgets, elapsed time and call indexes count only `role: "stand_in"`
+Simulated user budgets, elapsed time and call indexes count only `role: "simulated_user"`
 calls, so scripted fixtures stay aligned. Inspection judge calls join the attempt's
 calls as `role: "judge"`, with their own per-inspection index (shared by an
 `events_arrived` rerun and the unclear re-judge, so one inspection stays within
 `max_calls`) and a deadline of `min(inspection deadline, now + call_seconds)`;
-assessment prices them with the inspector (or judge) recipe under the judge role.
+grading prices them with the inspector (or judge) recipe under the judge role.
 Private inspection material lives
 in a fresh directory under the store's `scratch/`. Recovery removes a kept
 directory once dryheave's own judge and verifier cleanup records in it report every
@@ -357,34 +364,36 @@ writer stopped or every recorded writer has since exited; it never reads the cop
 workspace. Retained judge and verifier artifacts (regular files and directories
 only; links and special files are skipped) live under
 `runs/RUN_ID/inspections/ATTEMPT_ID/`, outside the attempt tree, and are copied into
-the capture's `evidence/inspection/` once the subject has stopped.
+the capture's `evidence/inspection/` once the agent has stopped.
 
 Journal events: `inspection-intent` (inspection ID, turn and private paths) before
 each inspection and `fact-inspection` (`FactInspection`: ID, turn, snapshot and input
-digests, `completed` or `unavailable`, the judgments) after it; `raise` (`RaiseEvent`:
-the stand-in call, phase, handed fact IDs, the stand-in's own citations, cause
-`fix_request` or `fallback`, and the turn: accepted turns before the reply was sent,
-the same count its `fix_requested` workflow step records) once the subject accepts a fix-it reply;
+digests, `completed` or `unavailable`, the judgments) after it; `nudge` (`NudgeEvent`:
+the simulated user call, phase, handed criterion IDs, the simulated user's own citations, cause
+`fix_request` or `fallback`, the turn: accepted turns before the reply was sent, the
+same count its `fix_requested` workflow step records, and `accepted`) once the
+agent accepts a fix-it reply, or with `accepted: false` when the terminal never
+accepted it, which still credits the criteria as nudged;
 and `workflow-step` (one `WorkflowEvent` and the position after it). An intent with
-no result is unknown (`workflow.inspection_records`). None of them reuse assessment
+no result is unknown (`workflow.inspection_records`). None of them reuse grading
 event names, so grading after an inspected run still invokes its own judge.
-`AttemptState.workflow_position` (dropped when None) counts delivered prompt steps
+`AttemptState.workflow_position` (dropped when None) counts delivered follow-ups
 and is the only workflow field in the attempt state. Inspect `WorkflowEvent`s use the
-inspection ID as `step_id` and record `passed`, `failed` (an unmet requirement) or
-`unavailable`, the unmet requirement IDs, the judge call IDs and the inspection wall
-time; each accepted fix-it reply adds a `fix_requested` event whose `step_id` is the
-raised phase, naming its stand-in calls. The capture's `workflow` (`WorkflowProgress`:
-prompt step IDs, position, events) is rebuilt from `workflow-step` events at capture,
+inspection ID as `follow_up_id` and record `passed`, `failed` (an unmet must
+criterion) or `unavailable`, the unmet criterion IDs, the judge call IDs and the inspection wall
+time; each accepted fix-it reply adds a `fix_requested` event whose `follow_up_id` is
+the nudged phase, naming its simulated user calls. The capture's `workflow`
+(`WorkflowProgress`: follow-up IDs, position, events) is rebuilt from `workflow-step` events at capture,
 including when recovery captures an interrupted attempt. Interrupted attempts are
 never resumed mid-interaction.
 
 ### Selection dialogs
 
 When a Claude turn shows a question dialog (`structured_input`), the runner asks the
-stand-in to answer it whether or not workflows are on. `StandInInput.dialog`
+simulated user to answer it whether or not workflows are on. `SimulatedUserInput.dialog`
 carries the parsed question, option labels, `multi_select` and `allows_text`;
-`answer_hint` is the hint of the prompt step being delivered or, failing that, of
-the most recent prompt step before the current position. The dialogue ends with the
+`if_asked` is the hint of the follow-up being delivered or, failing that, of the
+most recent follow-up before the current position. The dialogue ends with the
 turn's user prompt. The dialog instruction asks for `choices` with exact option
 labels (one for single select, one or more for multi-select), or free single-line
 `text` with no choices when `allows_text` is set and nothing fits. A reply may then
@@ -395,8 +404,8 @@ stops with `needs_input`. A plain reply with empty text is likewise a failed
 a dialog it cannot parse or cannot verify on screen stops with `needs_input`.
 
 Each verified answer journals a `workflow-step` event with kind `dialog`, outcome
-`answered`, the accepted turn count and its stand-in call IDs. Its `step_id` is the
-hint's prompt step, or `dialog` when there is none. Recording does not move
+`answered`, the accepted turn count and its simulated user call IDs. Its `follow_up_id` is
+the hint's follow-up, or `dialog` when there is none. Recording does not move
 `workflow_position`. Without a workflow the capture keeps `workflow` None unless a
 dialog was answered; then it holds a `WorkflowProgress` with no steps, position 0 and
 the dialog events.
@@ -407,10 +416,10 @@ When a turn stops on a Claude AskUserQuestion or Codex `request_user_input`
 screen that the driver cannot parse (`DriverSession.screen()` is not `None`; the
 allow-list is in drivers.md), the runner enters a screen loop instead of stopping.
 Any other unrecognised screen, and every Droid screen, stops with `needs_input`.
-Each step sends one stand-in
-request with `StandInInput.screen` (the raw screen, trailing whitespace trimmed;
+Each step sends one simulated user
+request with `SimulatedUserInput.screen` (the raw screen, trailing whitespace trimmed;
 when the request exceeds `max_input_bytes` only the bottom lines that fit are
-kept), the persona, the dialogue so far and the same `answer_hint` as a selection
+kept), the voice, the dialogue so far and the same `if_asked` as a selection
 dialog, under `SCREEN_INSTRUCTION`. Only these requests carry the screen fields in
 the Codex/Claude output schema; other requests keep their schema and bytes. The
 decision returns `screen_kind` (`question`, `approval` or `busy`), for a question
@@ -423,23 +432,23 @@ keystrokes and a digit there selects an option. Anything else is a failed
 `invalid_screen_answer` call, retried once, then `needs_input`. The three fields
 are dropped from serialization when absent.
 
-Mode and permission prompts are kept from the stand-in by the allow-list: such a
+Mode and permission prompts are kept from the simulated user by the allow-list: such a
 prompt does not carry the question-tool chrome, so it never enters the loop. Two
 backstops sit behind it. The normalised `permission_like` wording check rejects a
 qualifying screen that also shows permission or mode wording. The option guard
 refuses any `Enter`, `Space` or digit whose chosen option or target names a mode
-or permission choice from its fixed vocabulary, whatever the stand-in judged; it
+or permission choice from its fixed vocabulary, whatever the simulated user judged; it
 does not recognise every such option (one-shot "Yes"/"Allow" rows or session
 grants, for example). A refusal stops with `needs_input` and an `approval`
 observation (`SCREEN_ACTION_REFUSED`).
 
-The driver applies one action per call (`act`) to the screen the stand-in saw;
-if the screen changed while the stand-in was deciding, nothing is sent and the
+The driver applies one action per call (`act`) to the screen the simulated user saw;
+if the screen changed while the simulated user was deciding, nothing is sent and the
 loop asks again with the new screen. `busy` waits for the screen to change or the
 turn to end (`await_change`), bounded by `SCREEN_WAIT_SECONDS` (60 s) in total per
 screen; on expiry the loop stops with `needs_input` (`SCREEN_WAIT_EXPIRED`).
 `approval` stops with `needs_input` and an `approval` observation; no key is sent.
-A subject that has exited stops as `exited` before any request or key. The loop
+An agent that has exited stops as `exited` before any request or key. The loop
 ends when the screen no longer qualifies (the composer never does): the turn then
 continues as usual, or a parsed question takes the selection-dialog path.
 
@@ -450,15 +459,15 @@ actions and `SCREEN_WAITS` (4) busy waits, and the whole loop at most
 `SCREEN_STEPS` (32) steps; exceeding either stops with `needs_input`. Each step
 journals a `screen-step` event (call ID, kind, action, target, resulting state and
 reason). A screen left after at least one sent key records its own `dialog`
-`answered` workflow event with that screen's stand-in call IDs, like a selection
+`answered` workflow event with that screen's simulated user call IDs, like a selection
 dialog, as soon as the next screen appears, even if that one is then judged an
-approval; leaving through cancellation, timeout, subject exit or a lost key
+approval; leaving through cancellation, timeout, agent exit or a lost key
 acknowledgement records none, and a lost acknowledgement stops with `needs_input`.
-Screen decisions never count as stand-in exchanges for elicited credit, answered or
-not. Calls count against the stand-in budget as usual. Screens that appear before
+Screen decisions never count as simulated user exchanges for elicited credit, answered or
+not. Calls count against the simulated user budget as usual. Screens that appear before
 Enter was sent, or at startup, still stop as before.
 
-## Durable recovery and assessment integration
+## Durable recovery and grading integration
 
 `run_experiment`, `run_status` and `load_capture` in `runner.py` are reusable
 services. `experiments.py` supplies validate/create/load/expand services. Runner
@@ -474,18 +483,18 @@ the operation instead of waiting with the native lock held. Status remains a
 read-only journal view. Recovery uses only durable run/process identities before
 loading benchmark dependencies, so corrupt frozen inputs cannot prevent recorded
 writers from being stopped. Dependency failures remain journaled and block new
-subject calls; stopped invalid attempts can be assessed as ineligible.
+agent calls; stopped invalid attempts can be graded as not counted.
 
 A launch intent saves the attempt, workspace/runtime/session and exact LaunchPlan
-before subject launch. Each submission saves its driver ID, prompt hash and
-pre-submit cursor before typing. Call intents precede external controller calls.
+before agent launch. Each submission saves its driver ID, prompt hash and
+pre-submit cursor before typing. Call intents precede external role calls.
 The driver reconciles ambiguous Enter delivery against native acceptance without
 resending. Accepted turns and delivery attempts are distinct observations.
 
 Resume preserves captured attempts and marks active interrupted attempts. It
 stops only recorded PID/creation-time identities, drains retained native logs and
-captures the remaining evidence. It does not relaunch an interrupted subject or
-repeat an ambiguous controller call. Recovery durations may be unknown and its
+captures the remaining evidence. It does not relaunch an interrupted agent or
+repeat an ambiguous role call. Recovery durations may be unknown and its
 interaction coverage is explicitly partial. A terminal launch whose ownership
 was never observed remains an unresolved cleanup failure; automatic continuation
 is refused. Explicit `--retry TRIAL_ID` creates another retained attempt and never
@@ -493,9 +502,9 @@ erases the prior attempt's possible spending. Unstarted trials can continue afte
 reconciliation. Resume pins execution options and rejects a conflicting experiment.
 
 Fresh `ownership-reconciled` events determine whether later execution is safe.
-They preserve historical capture cleanup failures and assessment exclusions; they
-do not rewrite an earlier capture into eligible evidence. A newly recorded setup,
-subject or controller/grader process invalidates earlier cleanup success. Setup
+They preserve historical capture cleanup failures and grading exclusions; they
+do not rewrite an earlier capture into counted evidence. A newly recorded setup,
+agent or role/grader process invalidates earlier cleanup success. Setup
 commands publish discovered descendants in batches during polling (at most one
 batch per second) and cleanup, so observed children remain recoverable after
 their direct parent exits; see storage.md for the ownership event format. Unknown launch
@@ -504,9 +513,10 @@ ownership and newly unresolved writers still block continuation.
 The `capture` object kind holds `CapturedAttempt` and exact blob maps:
 
 - `workspace/` files, symlink targets and executable state; directories are explicit.
-- `final.patch`, relative to the historical baseline, including untracked files.
+- `final.patch`, relative to the starting commit, including untracked files.
 - `git/` raw Git metadata and `git-inventory.txt`, separate from reconstructed code.
-- `evidence/` driver/native events, transport recordings, setup and role-call artifacts.
+- `evidence/` terminal/native events (`terminal/`, `recovery-terminal/`), transport
+  recordings, setup artifacts and simulated user calls (`simulated-user/`).
 
 Capture rejects special files before opening, never follows symlinks, bounds
 files/bytes/depth and records omissions. Frozen exclusions and unselected ignored
@@ -514,25 +524,25 @@ files are intentional omissions. Escapes, unsupported content, byte limits and
 capture failures make completeness false. Empty directories are retained. Relative
 symlinks that resolve to the workspace root, such as `.` or `sub/..`, retain their
 exact target bytes and count as complete; escaping or cyclic links remain omissions.
-Independent patch generation uses a disposable repository without subject Git
+Independent patch generation uses a disposable repository without agent Git
 configuration, hooks or filters. External alternates are retained as evidence
 but never followed. A successful final turn, stopped writers, complete files and
-later assessment eligibility are separate observations.
+later grading counting are separate observations.
 
-Assessment services can obtain `run_status(...).pending_assessment`, load each capture and
-restore its files with `final_capture.materialize_files(destination,
+Grading services can obtain `run_status(...).pending_grading`, load each capture and
+restore its files with `saved_files.materialize_files(destination,
 capture.workspace.files, blobs, directories=capture.workspace.directories)`.
 Supply `store.read_blobs(capture_id)` bytes in `blobs` keyed by blob path, and use
 a fresh destination. The batch verifies the complete closure once and hashes each
 returned blob, avoiding repeated closure traversal per captured file. `load_capture` validates the domain
-identities, hashes, sizes and exact file/reference maps. For tampered input audit,
+identities, hashes, sizes and exact file/reference maps. For the tampered-input cheat check,
 retain validation failures as evidence rather than declaring the capture valid.
 
-After auditing/grading, the assessment service opens `RunStore.open(run_id)`, constructs
-`ExecutionJournal(journal)` and saves the selected `AttemptState` through audited,
+After cheat checking and grading, the grading service opens `RunStore.open(run_id)`, constructs
+`ExecutionJournal(journal)` and saves the selected `AttemptState` through checked,
 grading and finished. `capture_id` is immutable across these transitions;
-`assessment_id` names the retained result object. Its service must validate its own
-assessment objects before saving the result ID. `run --resume` skips all those
-stages, and pending assessment excludes finished attempts. These transitions
-require no subject or stand-in call. The journal remains the source of truth;
+`grading_id` names the retained result object. Its service must validate its own
+grading objects before saving the result ID. `run --resume` skips all those
+stages, and pending grading excludes finished attempts. These transitions
+require no agent or simulated user call. The journal remains the source of truth;
 checkpoint/result files are derived snapshots.

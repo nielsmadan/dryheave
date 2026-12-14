@@ -4,14 +4,13 @@ import { test } from "node:test";
 import {
   chipTitle,
   contentNotes,
-  describeCalibration,
+  describeRedGreen,
   describeDetail,
   describeGroup,
   describePairing,
   describePriceBasis,
   describeRoleTotal,
   describeRunRow,
-  describeScan,
   describeSpend,
   errorMessage,
   formatCost,
@@ -133,7 +132,7 @@ test("describeSpend counts every retained attempt including unknown costs", () =
   );
 });
 
-test("groupDefinitions scopes the token distributions to the subject role", () => {
+test("groupDefinitions scopes the token distributions to the agent role", () => {
   const distribution = {
     count: 1,
     unknown: 0,
@@ -153,10 +152,10 @@ test("groupDefinitions scopes the token distributions to the subject role", () =
   assert.deepEqual(
     entries.map(([label]) => label),
     [
-      "Subject duration (eligible)",
-      "Subject uncached input tokens (eligible)",
-      "Subject total output tokens (eligible)",
-      "Accepted turns (eligible)",
+      "Agent duration (counted)",
+      "Agent uncached input tokens (counted)",
+      "Agent total output tokens (counted)",
+      "Accepted turns (counted)",
       "Per-attempt cost (API-equivalent estimate) across every role "
         + "(single currency, complete telemetry only)",
     ],
@@ -222,38 +221,38 @@ test("tokenLines keeps reasoning as a subset of total output", () => {
   assert.deepEqual(tokenLines(null), []);
 });
 
-test("describeGroup keeps finished, scored and eligible distinct", () => {
+test("describeGroup keeps finished, scored and counted distinct", () => {
   const text = describeGroup({
     attempts: 6,
     completed: 5,
     scored: 4,
-    eligible: 3,
-    eligible_passes: 1,
-    eligible_completion_rate: 1 / 3,
-    audit_excluded: 2,
-    subjects_reporting_completion: 7,
+    counted: 3,
+    counted_passes: 1,
+    counted_completion_rate: 1 / 3,
+    cheat_check_excluded: 2,
+    agents_reporting_completion: 7,
   });
   assert.equal(parts(text).length, 8);
   assert.match(part(text, /attempt\(s\)$/), /^6 /);
   assert.match(part(text, /finished$/), /^5 /);
   assert.match(part(text, /scored$/), /^4 /);
-  assert.match(part(text, /^\d+ eligible$/), /^3 /);
+  assert.match(part(text, /^\d+ counted$/), /^3 /);
   assert.match(part(text, /pass\(es\)$/), /^1 /);
-  assert.match(part(text, /^completion rate /), /33\.3% of eligible$/);
-  assert.match(part(text, /audit-excluded$/), /^2 /);
+  assert.match(part(text, /^completion rate /), /33\.3% of counted$/);
+  assert.match(part(text, /cheat-check excluded$/), /^2 /);
   assert.match(part(text, /claiming completion$/), /^7 /);
   assert.match(
     describeGroup({
       attempts: 1,
       completed: 0,
       scored: 0,
-      eligible: 0,
-      eligible_passes: 0,
-      eligible_completion_rate: null,
-      audit_excluded: 1,
-      subjects_reporting_completion: 0,
+      counted: 0,
+      counted_passes: 0,
+      counted_completion_rate: null,
+      cheat_check_excluded: 1,
+      agents_reporting_completion: 0,
     }),
-    /completion rate unknown of eligible/,
+    /completion rate unknown of counted/,
   );
 });
 
@@ -428,7 +427,7 @@ test("roleTotals sums spend per currency and counts unknown costs", () => {
     {
       roles: [
         {
-          role: "subject",
+          role: "agent",
           coverage: "fixture",
           known_tokens: { uncached_input: 5, output: null, reasoning: null },
           records: [{ cost: 0.25, currency: "USD" }],
@@ -439,33 +438,33 @@ test("roleTotals sums spend per currency and counts unknown costs", () => {
   ]);
   assert.deepEqual(
     totals.map((total) => total.role),
-    ["subject", "judge"],
+    ["agent", "judge"],
   );
   const judge = totals[1];
   assert.deepEqual(judge.spend, { USD: 0.5 });
   assert.equal(judge.unknownCostRecords, 1);
   assert.equal(judge.knownOutput, 100);
   assert.equal(judge.knownReasoning, 40);
-  const subject = totals[0];
-  assert.equal(subject.knownOutput, 0);
-  assert.equal(subject.unknownOutput, 1);
-  assert.equal(subject.knownInput, 5);
+  const agent = totals[0];
+  assert.equal(agent.knownOutput, 0);
+  assert.equal(agent.unknownOutput, 1);
+  assert.equal(agent.knownInput, 5);
   assert.match(
-    describeRoleTotal(subject),
+    describeRoleTotal(agent),
     /reasoning 0 \(unknown in 1 attempt-role set\(s\)\) of that output/,
   );
   assert.match(describeRoleTotal(judge), /1 usage record\(s\) with unknown cost/);
-  assert.match(describeRoleTotal(subject), /coverage fixture \(offline\)×1/);
+  assert.match(describeRoleTotal(agent), /coverage fixture \(offline\)×1/);
 });
 
-test("roleTotals prefers attempt roles over assessment roles", () => {
+test("roleTotals prefers attempt roles over grading roles", () => {
   const totals = roleTotals([
     {
       roles: [],
       result: {
         roles: [
           {
-            role: "stand_in",
+            role: "simulated_user",
             coverage: "complete",
             known_tokens: { uncached_input: 1, output: 2, reasoning: 1 },
             records: [{ cost: 1, currency: "EUR" }],
@@ -475,71 +474,14 @@ test("roleTotals prefers attempt roles over assessment roles", () => {
     },
   ]);
   assert.equal(totals.length, 1);
-  assert.equal(totals[0].role, "stand_in");
+  assert.equal(totals[0].role, "simulated_user");
   assert.deepEqual(totals[0].spend, { EUR: 1 });
 });
 
-test("describeCalibration reports baseline and reference outcomes", () => {
-  const text = describeCalibration({
-    status: "demonstrated",
-    baseline: { outcome: "fail" },
-    reference: { outcome: "pass" },
-  });
-  assert.equal(parts(text).length, 3);
-  assert.match(part(text, /^status /), /demonstrated$/);
-  assert.match(part(text, /^baseline /), /fail$/);
-  assert.match(part(text, /^reference /), /pass$/);
-  const absent = describeCalibration({ status: "unavailable", baseline: null, reference: null });
-  assert.match(part(absent, /^status /), /unavailable$/);
-  assert.match(part(absent, /^baseline /), /not run$/);
-  assert.match(part(absent, /^reference /), /not run$/);
-  assert.equal(
-    describeCalibration(null),
-    "Not calibrated; judge criteria are assessed separately.",
-  );
-});
-
-test("describeScan separates a complete scan from a truncated one", () => {
-  const truncated = describeScan({
-    complete: false,
-    scanned: 10,
-    unreadable: 1,
-    attempted: 3,
-    verified: 2,
-  });
-  assert.equal(parts(truncated).length, 5);
-  assert.match(part(truncated, /^scan /), /^scan incomplete; more objects remain$/);
-  assert.match(part(truncated, /object\(s\) scanned$/), /^10 /);
-  assert.match(part(truncated, /unreadable, of any kind$/), /^1 scanned object\(s\) /);
-  assert.match(part(truncated, /attempted within budget$/), /^3 verification\(s\) /);
-  assert.match(part(truncated, /verified$/), /^2 of those verified$/);
-  const whole = describeScan({
-    complete: true,
-    scanned: 7,
-    unreadable: 0,
-    attempted: 5,
-    verified: 5,
-  });
-  assert.match(part(whole, /^scan /), /^scan complete$/);
-  assert.match(part(whole, /object\(s\) scanned$/), /^7 /);
-  assert.match(part(whole, /unreadable, of any kind$/), /^0 /);
-  assert.match(part(whole, /attempted within budget$/), /^5 /);
-  assert.match(part(whole, /verified$/), /^5 of those verified$/);
-  assert.equal(describeScan(null), "unknown");
-});
-
-test("describeScan never reports more verified records than were verified", () => {
-  const failed = describeScan({
-    complete: true,
-    scanned: 7,
-    unreadable: 0,
-    attempted: 32,
-    verified: 0,
-  });
-  assert.match(part(failed, /attempted within budget$/), /^32 verification\(s\) /);
-  assert.match(part(failed, /verified$/), /^0 of those verified$/);
-  assert.equal(/32 of those verified/.test(failed), false);
-  assert.equal(/32 verified/.test(failed), false);
+test("describeRedGreen reports the criterion's red/green status", () => {
+  assert.equal(describeRedGreen("passed"), "passed");
+  assert.equal(describeRedGreen("failed"), "failed");
+  assert.equal(describeRedGreen(null), "not checked; judge criteria are graded separately");
 });
 
 test("describePairing reports latest-compatible pairing counts", () => {
@@ -563,7 +505,7 @@ test("roleTotals matches the backend on a zero-cost record with no currency", ()
     {
       roles: [
         {
-          role: "subject",
+          role: "agent",
           coverage: "fixture",
           known_tokens: { uncached_input: 0, output: 0, reasoning: 0 },
           records: [{ cost: 0, currency: null }],
@@ -579,7 +521,7 @@ test("roleTotals matches the backend on a zero-cost record with no currency", ()
     {
       roles: [
         {
-          role: "subject",
+          role: "agent",
           coverage: "complete",
           known_tokens: { uncached_input: 1, output: 1, reasoning: 0 },
           records: [

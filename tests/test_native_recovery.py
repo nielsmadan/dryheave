@@ -7,15 +7,14 @@ from contextlib import contextmanager, suppress
 import psutil
 import pytest
 
-from conftest import HOST
-from dryheave.assessments import assess_run
-from dryheave.cases import load_frozen_case
+from conftest import HOST, put_changed, with_section
 from dryheave.drivers.models import CleanupReport, LaunchObservation, ProcessIdentity
 from dryheave.errors import DryheaveError, InputError, LockBusyError
 from dryheave.experiments import create_experiment, load_experiment
-from dryheave.integrity import load_assessment
+from dryheave.grading import grade_run
+from dryheave.integrity import load_grading
 from dryheave.journals import RunStore
-from dryheave.models import CommandSpec, ObjectKind, TrialStage
+from dryheave.models import CommandSpec, TrialStage
 from dryheave.native_recovery import reconcile_execution
 from dryheave.runner import run_experiment, run_status
 from dryheave.runner_models import RunOptions
@@ -80,12 +79,12 @@ def _reserve(store, experiment_id, *, mode="offline-fixture"):
     return run_id, state.attempt_id
 
 
-def _record_subject(execution, attempt_id, identity):
+def _record_agent(execution, attempt_id, identity):
     state = execution.own(execution.attempts[attempt_id], (identity,))
     launch = LaunchObservation(
         transport="disposable-subprocess-fixture",
         transport_version="fixture",
-        session="interrupted-subject-fixture",
+        session="interrupted-agent-fixture",
         runtime=state.workspace,
         requested_profile_id="a" * 64,
         requested_argv=(sys.executable,),
@@ -100,7 +99,7 @@ def _record_subject(execution, attempt_id, identity):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("operation", ["resume", "assess"])
+@pytest.mark.parametrize("operation", ["resume", "grade"])
 def test_corrupt_inputs_do_not_prevent_recorded_writer_cleanup(
     store, benchmark, tmp_path, monkeypatch, operation
 ):
@@ -109,14 +108,14 @@ def test_corrupt_inputs_do_not_prevent_recorded_writer_cleanup(
     with _writer(tmp_path) as (writer, identity):
         with RunStore(store.root).open(run_id) as journal:
             execution = ExecutionJournal(journal)
-            _record_subject(execution, attempt_id, identity)
+            _record_agent(execution, attempt_id, identity)
         case_id = store.resolve("task")
         manifest = store.get(case_id)
         blob = store.object_path(case_id) / "blobs" / next(iter(manifest.files.values()))
         blob.write_bytes(b"corrupted frozen verifier")
         monkeypatch.setattr(
             "dryheave.runner.TrialExecution.execute",
-            lambda *_args: pytest.fail("Invalid inputs must not launch a subject."),
+            lambda *_args: pytest.fail("Invalid inputs must not launch an agent."),
         )
         if operation == "resume":
             with pytest.raises(DryheaveError):
@@ -131,11 +130,11 @@ def test_corrupt_inputs_do_not_prevent_recorded_writer_cleanup(
                 event.event == "input-integrity-failed"
                 for event in RunStore(store.root).inspect(run_id).events
             )
-        results = assess_run(store, run_id)
-        result = load_assessment(store, results[0])
+        results = grade_run(store, run_id)
+        result = load_grading(store, results[0])
         writer.wait(timeout=3)
-        assert result.audit.input_integrity == "invalid"
-        assert result.eligible is False
+        assert result.cheat_check.input_integrity == "invalid"
+        assert result.counted is False
         assert result.outcome == "indeterminate"
         assert len(run_status(store, run_id).attempts) == 1
 
@@ -152,7 +151,7 @@ def test_new_run_reconciles_older_recorded_writer_before_execution(
     with _writer(tmp_path) as (writer, identity):
         with RunStore(store.root).open(old_run) as journal:
             execution = ExecutionJournal(journal)
-            _record_subject(execution, attempt_id, identity)
+            _record_agent(execution, attempt_id, identity)
 
         def verify_stopped(execution, inherited, manifests):
             assert not _alive(identity)
@@ -205,7 +204,7 @@ def test_other_unknown_native_launch_remains_a_blocker(store, benchmark, monkeyp
         "dryheave.runner.TrialExecution.execute",
         lambda *_args: pytest.fail("Unknown launch ownership must remain blocked."),
     )
-    with pytest.raises(InputError, match="reconciliation before another subject launch"):
+    with pytest.raises(InputError, match="reconciliation before another agent launch"):
         run_experiment(
             store,
             experiment_id,
@@ -251,7 +250,6 @@ def test_setup_descendant_is_durable_before_cleanup_and_survives_parent_exit(
     root = tmp_path / "setup-probe"
     root.mkdir()
     case_id = store.resolve("task")
-    case = load_frozen_case(store, case_id)
     child = "import pathlib,sys,time\np=pathlib.Path(sys.argv[1]); end=time.monotonic()+20\nwhile time.monotonic()<end:\n p.write_text(str(time.monotonic())); time.sleep(.02)\n"
     script = root / "setup.py"
     script.write_text(
@@ -273,12 +271,7 @@ def test_setup_descendant_is_durable_before_cleanup_and_survives_parent_exit(
             timeout_seconds=15,
         ),
     )
-    frozen = store.put(
-        ObjectKind.CASE,
-        case.model_copy(update={"setup": setup}),
-        files=store.read_blobs(case_id),
-        references=(case.persona_id, case.repository_id),
-    )
+    frozen = put_changed(store, case_id, lambda case: with_section(case, "start", setup=setup))
     experiment_id = create_experiment(store, benchmark.model_copy(update={"cases": (frozen,)}))
     run_id = RunStore(store.root).create(experiment_id)
     with RunStore(store.root).open(run_id) as journal:
@@ -391,7 +384,7 @@ def _journal_inspection_intent(execution, state, private):
     execution.record(
         state,
         "inspection-intent",
-        {"step_id": "inspect-required", "position": 0, "turn": 1, "private": [str(private)]},
+        {"follow_up_id": "inspect-required", "position": 0, "turn": 1, "private": [str(private)]},
     )
 
 
@@ -430,7 +423,7 @@ def test_inspection_scratch_with_a_live_recorded_writer_blocks_until_that_writer
             execution = ExecutionJournal(journal)
             state = execution.attempts[attempt_id]
             _journal_inspection_intent(execution, state, private)
-            with pytest.raises(InputError, match="reconciliation before another subject launch"):
+            with pytest.raises(InputError, match="reconciliation before another agent launch"):
                 reconcile_execution(execution)
             cleanup = ExecutionJournal(journal).cleanup_reports[attempt_id]
         assert private.exists()
@@ -442,3 +435,25 @@ def test_inspection_scratch_with_a_live_recorded_writer_blocks_until_that_writer
         reconcile_execution(ExecutionJournal(journal))
         cleanup = ExecutionJournal(journal).cleanup_reports[attempt_id]
     assert (private.exists(), cleanup.errors) == (False, ())
+
+
+def test_recovery_reconciles_a_leftover_role_runtime_under_roles(store, benchmark, tmp_path):
+    from conftest import codex_recipe
+    from dryheave.drivers.artifacts import ArtifactWriter
+    from dryheave.role_runtime import prepare_runtime
+
+    experiment_id = create_experiment(store, benchmark)
+    run_id, attempt_id = _reserve(store, experiment_id)
+    reference = tmp_path / "unread-credential"
+    with RunStore(store.root).open(run_id) as journal:
+        execution = ExecutionJournal(journal)
+        runtime = execution.attempt_root(execution.attempts[attempt_id]) / "roles" / "c-1"
+        prepare_runtime(
+            codex_recipe(("codex",)),
+            runtime,
+            {"SYNTHETIC_AUTH_PATH": str(reference)},
+            ArtifactWriter(tmp_path / "evidence", 100000),
+        )
+        reconcile_execution(execution)
+    assert (runtime / "config").is_dir()
+    assert [path.name for path in (runtime / "config").iterdir()] == []

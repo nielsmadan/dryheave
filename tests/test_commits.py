@@ -4,7 +4,7 @@ import pytest
 
 from conftest import survey_commit as commit
 from conftest import survey_repo as make_repo
-from conftest import write_baseline_log as write_codex_log
+from conftest import write_starting_log as write_codex_log
 from dryheave.commits import MAX_HISTORY_LIMIT, resolve_commit, scan_sessions, survey_repository
 from dryheave.errors import InputError, LimitError
 from dryheave.logs.base import ImportLimits
@@ -146,7 +146,7 @@ def test_survey_joins_a_candidate_to_the_session_recording_its_parent(tmp_path: 
     write_codex_log(logs / "matching.jsonl", parent, str(git.root), "session-one")
     write_codex_log(logs / "other.jsonl", "0" * 40, "/elsewhere", "session-two")
     scan = scan_sessions(logs, AgentKind.CODEX)
-    assert (scan.sessions_with_baseline, scan.skipped_count) == (2, 0)
+    assert (scan.sessions_with_starting_commit, scan.skipped_count) == (2, 0)
     survey = survey_repository(git.root, history_limit=10, candidate_limit=5, scan=scan)
     candidate = survey.candidates[0]
     assert candidate.subject == "fix: correct empty totals"
@@ -205,14 +205,14 @@ def test_scan_reports_sessions_it_could_not_read_instead_of_failing(tmp_path: Pa
     assert "event limit" in scan.skipped[0].reason
 
 
-def test_scan_reports_an_absent_baseline_rather_than_inferring_one(tmp_path: Path) -> None:
+def test_scan_reports_an_absent_starting_rather_than_inferring_one(tmp_path: Path) -> None:
     logs = tmp_path / "logs"
     logs.mkdir()
-    write_codex_log(logs / "no-baseline.jsonl", None, "/repo", "session-one")
+    write_codex_log(logs / "no-starting.jsonl", None, "/repo", "session-one")
     scan = scan_sessions(logs, AgentKind.CODEX)
-    assert scan.sessions[0].baseline_commit is None
+    assert scan.sessions[0].starting_commit is None
     assert scan.sessions[0].cwd == "/repo"
-    assert scan.sessions_with_baseline == 0
+    assert scan.sessions_with_starting_commit == 0
 
 
 def test_resolve_commit_reports_its_parent_and_matching_session(tmp_path: Path) -> None:
@@ -239,7 +239,7 @@ def test_resolve_commit_refuses_merges_and_nonexplicit_references(tmp_path: Path
     git.run("checkout", "--quiet", "main")
     git.run("merge", "--quiet", "--no-ff", "-m", "Merge side", "side")
     merge = git.run("rev-parse", "HEAD").stdout.decode().strip()
-    with pytest.raises(InputError, match="Merge commits record no single starting baseline"):
+    with pytest.raises(InputError, match="Merge commits record no single starting commit"):
         resolve_commit(git.root, merge)
     with pytest.raises(InputError, match="branches and HEAD are not accepted"):
         resolve_commit(git.root, "HEAD")

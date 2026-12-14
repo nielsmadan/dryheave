@@ -7,7 +7,7 @@ import pytest
 from conftest import codex_manifest, live_codex_home
 from dryheave import bench_cli
 from dryheave.bench import parse_variant
-from dryheave.cases import PromptStep
+from dryheave.cases import FollowUpStep
 from dryheave.cli import build_parser
 from dryheave.drivers.base import DeliveryUncertain
 from dryheave.drivers.models import Observation
@@ -20,7 +20,7 @@ from dryheave.runner_models import RunBudget, RunOptions
 from dryheave.workspaces import initialize_workspace
 
 REVIEW = WorkflowPlan(
-    {"case": (PromptStep(step_id="review", prompt="/code-review --quick", after_phase="fix"),)},
+    {"case": (FollowUpStep("fix-follow-up-1", "fix", "/code-review --quick", None),)},
     (),
 )
 NO_WORKFLOW = WorkflowPlan({}, ())
@@ -45,9 +45,9 @@ def test_bench_inspector_defaults_to_none_and_parses_model_effort():
 
 def test_bench_budget_flags_default_to_the_run_budget_and_parse_overrides(store):
     assert bench_cli._budget(_parse_bench(), store) == RunBudget()
-    chosen = _parse_bench("--max-turns", "12", "--stand-in-replies", "8", "--max-inspections", "5")
+    chosen = _parse_bench("--max-turns", "12", "--max-user-replies", "8", "--max-inspections", "5")
     assert bench_cli._budget(chosen, store) == RunBudget(
-        max_turns=12, stand_in_replies=8, max_inspections=5
+        max_turns=12, max_user_replies=8, max_inspections=5
     )
     assert _parse_bench("--budget-from", "a" * 32).budget_from == "a" * 32
 
@@ -64,15 +64,15 @@ def test_bench_budget_from_prints_and_returns_the_derived_budget(store, monkeypa
     derived = PilotBudget(
         run_id="a" * 32,
         turns=4,
-        stand_in_replies=2,
+        user_replies=2,
         inspections=3,
-        budget=RunBudget(max_turns=11, stand_in_replies=8, max_inspections=10),
+        budget=RunBudget(max_turns=11, max_user_replies=8, max_inspections=10),
     )
     monkeypatch.setattr(bench_cli, "pilot_budget", lambda _store, run_id: derived)
     assert bench_cli._budget(_parse_bench("--budget-from", "a" * 32), store) == derived.budget
     assert (
-        "budget from pilot " + "a" * 32 + ": it used 4 turns, 2 stand-in replies and 3 "
-        "inspections; this run allows 11 turns, 8 stand-in replies and 10 inspections"
+        "budget from pilot " + "a" * 32 + ": it used 4 turns, 2 simulated user replies and 3 "
+        "inspections; this run allows 11 turns, 8 simulated user replies and 10 inspections"
     ) in capsys.readouterr().err
 
 
@@ -92,13 +92,13 @@ def test_bench_freezes_its_budget_in_the_run_options(store, benchmark, tmp_path,
     )
     monkeypatch.setattr(bench_cli, "_execute", execute)
     args = _bench_args(benchmark.cases[0], "sonnet=claude-sonnet-4-6@low")
-    args.check_only, args.max_turns, args.stand_in_replies = False, 12, 8
+    args.check_only, args.max_turns, args.max_user_replies = False, 12, 8
     with pytest.raises(Executed):
         bench_cli._bench(args, store)
     (options,) = executed
     assert (options.workflow, options.budget) == (
         True,
-        RunBudget(max_turns=12, stand_in_replies=8, max_inspections=20),
+        RunBudget(max_turns=12, max_user_replies=8, max_inspections=20),
     )
 
 
@@ -151,7 +151,7 @@ def test_bench_records_a_pilot_derived_budget_and_the_pilot_run(store, benchmark
         executed.append(options)
         raise Executed
 
-    derived = RunBudget(max_turns=11, stand_in_replies=8, max_inspections=6)
+    derived = RunBudget(max_turns=11, max_user_replies=8, max_inspections=6)
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "reference-only")
     monkeypatch.setattr(
         bench_cli, "_native_paths", lambda args: (store.root / "rt", store.root / "tui-test")
@@ -327,9 +327,9 @@ def _bench_args(case, *variants, codex="codex"):
         judge=None,
         inspector=None,
         workflow=True,
-        stand_in="claude-sonnet-4-6@low",
+        simulated_user="claude-sonnet-4-6@low",
         max_turns=None,
-        stand_in_replies=None,
+        max_user_replies=None,
         max_inspections=None,
         budget_from=None,
         repetitions=1,

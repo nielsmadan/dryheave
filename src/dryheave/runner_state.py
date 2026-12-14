@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from pydantic import JsonValue
 
+from dryheave.attempt_layout import GRADING, REGRADES, WORKSPACE
 from dryheave.drivers.models import CleanupReport, ProcessIdentity
 from dryheave.errors import InputError
 from dryheave.journals import RunJournal
@@ -24,8 +25,8 @@ STAGE_TRANSITIONS = {
     TrialStage.LAUNCHING: {TrialStage.INTERACTING, TrialStage.STOPPING},
     TrialStage.INTERACTING: {TrialStage.STOPPING},
     TrialStage.STOPPING: {TrialStage.CAPTURED},
-    TrialStage.CAPTURED: {TrialStage.AUDITED},
-    TrialStage.AUDITED: {TrialStage.GRADING},
+    TrialStage.CAPTURED: {TrialStage.CHECKED},
+    TrialStage.CHECKED: {TrialStage.GRADING},
     TrialStage.GRADING: {TrialStage.FINISHED},
     TrialStage.FINISHED: set(),
 }
@@ -33,11 +34,11 @@ STAGE_TRANSITIONS = {
 CLEANUP_EVENTS = {
     "cleanup",
     "recovery-cleanup",
-    "assessment-recovery-cleanup",
+    "grading-recovery-cleanup",
     "ownership-reconciled",
 }
 
-ASSESSMENT_EVENTS = frozenset(
+GRADING_EVENTS = frozenset(
     {
         "criterion-intent",
         "criterion-result",
@@ -80,10 +81,10 @@ class ExecutionJournal:
         self.attempts: dict[str, AttemptState] = {}
         self.cleanup_reports: dict[str, CleanupReport] = {}
         self.unreconciled: set[str] = set()
-        self._assessment_events: dict[tuple[str, str | None, str], list[JournalEvent]] = {}
+        self._grading_events: dict[tuple[str, str | None, str], list[JournalEvent]] = {}
         events = journal.events
         self._indexed_sequence = len(events)
-        self._index_assessment_events(events)
+        self._index_grading_events(events)
         for event in events:
             if event.event == "run-options":
                 if self.options is not None:
@@ -116,25 +117,25 @@ class ExecutionJournal:
                 )
                 self.unreconciled.discard(cleanup_state.attempt_id)
 
-    def _index_assessment_events(self, events: tuple[JournalEvent, ...]) -> None:
+    def _index_grading_events(self, events: tuple[JournalEvent, ...]) -> None:
         for event in events:
-            if event.attempt_id and event.event in ASSESSMENT_EVENTS:
+            if event.attempt_id and event.event in GRADING_EVENTS:
                 key = (event.attempt_id, _regrade_scope(event), event.event)
-                self._assessment_events.setdefault(key, []).append(event)
+                self._grading_events.setdefault(key, []).append(event)
 
     def events_for(self, attempt_id: str, *names: str) -> tuple[JournalEvent, ...]:
         fresh = self.journal.events_since(self._indexed_sequence)
-        self._index_assessment_events(fresh)
+        self._index_grading_events(fresh)
         self._indexed_sequence += len(fresh)
         events = (
             event
             for name in names
-            for event in self._assessment_events.get((attempt_id, self.regrade_id, name), ())
+            for event in self._grading_events.get((attempt_id, self.regrade_id, name), ())
         )
         return tuple(_unscoped(event) for event in sorted(events, key=lambda item: item.sequence))
 
     def _scoped(self, name: str, data: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        if self.regrade_id is None or name not in ASSESSMENT_EVENTS:
+        if self.regrade_id is None or name not in GRADING_EVENTS:
             return data
         return {**data, REGRADE_KEY: self.regrade_id}
 
@@ -214,7 +215,7 @@ class ExecutionJournal:
             attempt_id=attempt_id,
             trial_id=trial_id,
             created_at=datetime.now(UTC),
-            workspace=str(self.journal.path / "attempts" / attempt_id / "workspace"),
+            workspace=str(self.journal.path / "attempts" / attempt_id / WORKSPACE),
         )
         self.save(state)
         return state
@@ -228,13 +229,13 @@ class ExecutionJournal:
             self.unreconciled.discard(state.attempt_id)
 
     def attempt_root(self, state: AttemptState) -> Path:
-        expected = self.journal.path / "attempts" / state.attempt_id / "workspace"
+        expected = self.journal.path / "attempts" / state.attempt_id / WORKSPACE
         if Path(state.workspace) != expected:
             raise InputError("Saved attempt workspace is outside its owned run directory.")
         return expected.parent
 
-    def assessment_root(self, state: AttemptState) -> Path:
+    def grading_root(self, state: AttemptState) -> Path:
         root = self.attempt_root(state)
         if self.regrade_id is None:
-            return root / "assessment"
-        return root / "regrades" / self.regrade_id / "assessment"
+            return root / GRADING
+        return root / REGRADES / self.regrade_id / GRADING

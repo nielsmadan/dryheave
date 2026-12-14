@@ -62,11 +62,11 @@ def test_init_is_private_idempotent_and_preserves_authoring_data(tmp_path, short
     assert initialized_workspace(root) == first
 
 
-def test_init_marks_a_new_store_with_format_two(tmp_path, short_runtime):
+def test_init_marks_a_new_store_with_format_three(tmp_path, short_runtime):
     import json
 
     store = initialize_workspace(tmp_path / "workspace", runtime_root=short_runtime).path("store")
-    assert json.loads((store / "format.json").read_text()) == {"format": 2}
+    assert json.loads((store / "format.json").read_text()) == {"format": 3}
 
 
 def test_init_refuses_a_workspace_store_written_by_the_old_format(tmp_path, short_runtime):
@@ -118,7 +118,7 @@ def test_real_cli_nested_discovery_precedence_and_relocation(tmp_path, short_run
     fallback = cli(tmp_path, "store", "path")
     assert fallback.returncode == 0, fallback.stderr
     assert json.loads(fallback.stdout)["data"]["path"] == str(tmp_path / "xdg" / "dryheave")
-    (nested / CONFIG_FILE).write_text('schema_version = 2\nstore = "nearby"\n')
+    (nested / CONFIG_FILE).write_text('schema_version = 3\nstore = "nearby"\n')
     nearest = cli(nested, "store", "path")
     assert nearest.returncode == 0, nearest.stderr
     assert json.loads(nearest.stdout)["data"]["path"] == str(nested / "nearby")
@@ -137,7 +137,7 @@ def test_real_cli_nested_discovery_precedence_and_relocation(tmp_path, short_run
     ],
 )
 def test_nearest_invalid_config_is_an_error_not_a_parent_fallback(tmp_path, content):
-    (tmp_path / CONFIG_FILE).write_text('schema_version = 2\nstore = "outer"\n')
+    (tmp_path / CONFIG_FILE).write_text('schema_version = 3\nstore = "outer"\n')
     child = tmp_path / "child"
     child.mkdir()
     (child / CONFIG_FILE).write_text(content)
@@ -153,11 +153,11 @@ def test_foreign_config_and_directories_are_preserved(tmp_path, short_runtime):
     root = tmp_path / "workspace"
     root.mkdir()
     config = root / CONFIG_FILE
-    config.write_text("schema_version = 2\n")
+    config.write_text("schema_version = 3\n")
     with pytest.raises(ConflictError, match="foreign or edited"):
         initialize_workspace(root, runtime_root=short_runtime)
     assert set(root.iterdir()) == {config}
-    assert config.read_text() == "schema_version = 2\n"
+    assert config.read_text() == "schema_version = 3\n"
     config.unlink()
     foreign = root / ".dryheave/store"
     foreign.mkdir(parents=True)
@@ -309,7 +309,7 @@ def test_omitted_skill_target_requires_initialized_workspace(tmp_path):
     result = cli(tmp_path, "skills", "install")
     assert result.returncode == 2
     assert "dryheave init" in json.loads(result.stderr)["error"]["message"]
-    (tmp_path / CONFIG_FILE).write_text("schema_version = 2\n")
+    (tmp_path / CONFIG_FILE).write_text("schema_version = 3\n")
     result = cli(tmp_path, "skills", "install")
     assert result.returncode == 1
     assert "not initialized" in json.loads(result.stderr)["error"]["message"]
@@ -358,10 +358,33 @@ def test_reinit_changes_only_the_git_mode_and_keeps_the_store(tmp_path, short_ru
     assert initialize_workspace(tmp_path, git_commit="auto").config.git_commit == "auto"
 
 
-def test_a_v1_workspace_is_rejected_not_migrated(tmp_path):
-    (tmp_path / CONFIG_FILE).write_text('schema_version = 1\nstore = ".dryheave/store"\n')
-    with pytest.raises(InputError, match=r"schema_version 1.*no migration.*626c1b1"):
+@pytest.mark.parametrize("version", [1, 2])
+def test_an_older_workspace_config_names_the_paths_to_remove(tmp_path, version):
+    (tmp_path / CONFIG_FILE).write_text(f'schema_version = {version}\nstore = "data/store"\n')
+    with pytest.raises(InputError, match="made by an older Dryheave") as raised:
         discover_workspace(tmp_path)
+    message = str(raised.value)
+    for path in (
+        tmp_path / CONFIG_FILE,
+        tmp_path / ".dryheave-workspace.json",
+        tmp_path / "data/store",
+        tmp_path / ".dryheave/authoring",
+    ):
+        assert str(path) in message
+    assert "commit 33ad50d" in message
+
+
+def test_init_refuses_an_older_owned_workspace(tmp_path, short_runtime):
+    root = tmp_path / "workspace"
+    initialize_workspace(root, runtime_root=short_runtime)
+    owner = root / ".dryheave-workspace.json"
+    owned = json.loads(owner.read_text())
+    owner.write_text(json.dumps(owned | {"schema_version": 2}))
+    with pytest.raises(InputError, match="made by an older Dryheave") as raised:
+        initialize_workspace(root)
+    assert str(owner) in str(raised.value)
+    with pytest.raises(InputError, match="made by an older Dryheave"):
+        initialized_workspace(root)
 
 
 def test_authored_folders_sit_at_the_workspace_top_level(tmp_path, short_runtime):

@@ -7,9 +7,9 @@ import pytest
 
 from conftest import judged_case_benchmark
 from dryheave.cli import main
-from dryheave.controller_models import ControllerRecipe
 from dryheave.experiments import create_experiment
 from dryheave.models import CommandSpec
+from dryheave.role_models import RoleRecipe
 from dryheave.workspaces import initialize_workspace
 
 
@@ -21,11 +21,11 @@ def test_public_loop_and_portable_result_comparison(store, graded_benchmark, tmp
     output = capsys.readouterr()
     run_id = json.loads(output.out)["data"]["run_id"]
     assert run_id in output.err
-    assert main([*prefix, "assess", run_id]) == 0
+    assert main([*prefix, "grade", run_id]) == 0
     result = json.loads(capsys.readouterr().out)["data"]
-    assert result["report"]["attempts"][0]["result"]["eligible"]
+    assert result["report"]["attempts"][0]["result"]["counted"]
     assert main([*prefix, "report", run_id]) == 0
-    assert json.loads(capsys.readouterr().out)["data"]["groups"][0]["eligible"] == 1
+    assert json.loads(capsys.readouterr().out)["data"]["groups"][0]["counted"] == 1
     bundle = tmp_path / "summary.tar"
     assert main([*prefix, "export", run_id, "--output", str(bundle)]) == 0
     root = json.loads(capsys.readouterr().out)["data"]["bundle"]["roots"][0]
@@ -44,7 +44,7 @@ def test_public_loop_and_portable_result_comparison(store, graded_benchmark, tmp
 def test_real_second_cli_status_reads_progress_while_writer_is_active(
     store, graded_benchmark, tmp_path
 ):
-    script = tmp_path / "controller.py"
+    script = tmp_path / "role.py"
     script.write_text(
         "import pathlib,time\n"
         'pathlib.Path("ready").write_text("ready")\n'
@@ -53,12 +53,14 @@ def test_real_second_cli_status_reads_progress_while_writer_is_active(
         "    time.sleep(0.02)\n"
         'print(\'{"decision":{"action":"stop","reason":"fixture completed"}}\')\n'
     )
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         command=CommandSpec(argv=(sys.executable, str(script))),
     )
-    identifier = create_experiment(store, graded_benchmark.model_copy(update={"stand_in": recipe}))
+    identifier = create_experiment(
+        store, graded_benchmark.model_copy(update={"simulated_user": recipe})
+    )
     command = [sys.executable, "-m", "dryheave", "--store", str(store.root), "--json"]
     process = subprocess.Popen(
         [*command, "run", identifier, "--mode", "offline-fixture"],
@@ -70,7 +72,7 @@ def test_real_second_cli_status_reads_progress_while_writer_is_active(
         ready = []
         while time.monotonic() < deadline and process.poll() is None:
             ready = (
-                list((store.root / "runs").glob("*/attempts/*/controller/*/ready"))
+                list((store.root / "runs").glob("*/attempts/*/simulated-user/*/ready"))
                 if (store.root / "runs").exists()
                 else []
             )
@@ -102,22 +104,20 @@ def test_real_second_cli_status_reads_progress_while_writer_is_active(
 
 
 @pytest.mark.parametrize("structured", [False, True])
-def test_assessment_cancellation_has_concise_resume_guidance(
-    store, capsys, monkeypatch, structured
-):
+def test_grading_cancellation_has_concise_resume_guidance(store, capsys, monkeypatch, structured):
     import shlex
 
     def cancelled(*_args):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("dryheave.result_cli.assess_run", cancelled)
+    monkeypatch.setattr("dryheave.result_cli.grade_run", cancelled)
     run_id = "a" * 32
-    args = ["--store", str(store.root), "assess", run_id]
+    args = ["--store", str(store.root), "grade", run_id]
     assert main([*args, *(["--json"] if structured else [])]) == 130
     captured = capsys.readouterr()
     message = (
-        "Assessment interrupted; captured output and grading progress are retained. Resume with: "
-        + shlex.join(("dryheave", "--store", str(store.root), "assess", run_id))
+        "Grading interrupted; captured output and grading progress are retained. Resume with: "
+        + shlex.join(("dryheave", "--store", str(store.root), "grade", run_id))
     )
     assert captured.out == ""
     assert captured.err == (
@@ -127,8 +127,8 @@ def test_assessment_cancellation_has_concise_resume_guidance(
     )
 
 
-def test_assess_case_requires_regrade(store, capsys):
-    assert main(["--store", str(store.root), "assess", "a" * 32, "--case", "b" * 64]) == 2
+def test_grade_case_requires_regrade(store, capsys):
+    assert main(["--store", str(store.root), "grade", "a" * 32, "--case", "b" * 64]) == 2
     assert capsys.readouterr().err == "dryheave: --case requires --regrade.\n"
 
 
@@ -140,7 +140,7 @@ def test_regrade_cancellation_resumes_the_same_regrade_command(store, capsys, mo
 
     monkeypatch.setattr("dryheave.result_cli.regrade_run", cancelled)
     run_id, case_id = "a" * 32, "b" * 64
-    args = ["--store", str(store.root), "assess", run_id, "--regrade", "--case", case_id]
+    args = ["--store", str(store.root), "grade", run_id, "--regrade", "--case", case_id]
     assert main(args) == 130
     assert capsys.readouterr().err.endswith(
         "Resume with: " + shlex.join(("dryheave", *args)) + "\n"
@@ -153,14 +153,14 @@ def test_cli_regrade_returns_its_regrade_id_and_the_chained_report(store, graded
     identifier = create_experiment(store, graded_benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
-    assert main([*prefix, "assess", run_id]) == 0
-    (original,) = json.loads(capsys.readouterr().out)["data"]["assessment_ids"]
-    assert main([*prefix, "assess", run_id, "--regrade"]) == 0
+    assert main([*prefix, "grade", run_id]) == 0
+    (original,) = json.loads(capsys.readouterr().out)["data"]["grading_ids"]
+    assert main([*prefix, "grade", run_id, "--regrade"]) == 0
     data = json.loads(capsys.readouterr().out)["data"]
     assert data["regrade_id"].startswith("r-")
-    (regraded,) = data["assessment_ids"]
+    (regraded,) = data["grading_ids"]
     attempt = data["report"]["attempts"][0]
-    assert (attempt["assessment_id"], attempt["result"]["previous_id"]) == (regraded, original)
+    assert (attempt["grading_id"], attempt["result"]["previous_id"]) == (regraded, original)
 
 
 @pytest.mark.integration
@@ -172,7 +172,7 @@ def test_cli_report_html_writes_self_contained_file_and_refuses_overwrite(
     identifier = create_experiment(store, benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
-    assert main([*prefix, "assess", run_id]) == 0
+    assert main([*prefix, "grade", run_id]) == 0
     capsys.readouterr()
 
     plain = ["--store", str(store.root), "report", run_id, "--html"]
@@ -190,8 +190,7 @@ def test_cli_report_html_writes_self_contained_file_and_refuses_overwrite(
 
     sensitive_destination = tmp_path / "sensitive-report.html"
     assert (
-        main([*plain, str(sensitive_destination), "--include-sensitive", "assessment-evidence"])
-        == 0
+        main([*plain, str(sensitive_destination), "--include-sensitive", "grading-evidence"]) == 0
     )
     assert "Judged quality." in sensitive_destination.read_text()
 
@@ -207,7 +206,7 @@ def test_cli_report_of_several_runs_returns_each_report_with_its_settings(
     for _ in range(2):
         assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
         run_ids.append(json.loads(capsys.readouterr().out)["data"]["run_id"])
-        assert main([*prefix, "assess", run_ids[-1]]) == 0
+        assert main([*prefix, "grade", run_ids[-1]]) == 0
         capsys.readouterr()
 
     assert main([*prefix, "report", *run_ids]) == 0
@@ -238,7 +237,7 @@ def test_cli_report_html_renders_missing_case_without_aborting(
     identifier = create_experiment(store, benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
-    assert main([*prefix, "assess", run_id]) == 0
+    assert main([*prefix, "grade", run_id]) == 0
     capsys.readouterr()
 
     def missing_case(_self, requested_case_id):
@@ -285,7 +284,7 @@ def test_report_rejects_force_or_include_sensitive_without_html(store, capsys):
                 "report",
                 run_id,
                 "--include-sensitive",
-                "assessment-evidence",
+                "grading-evidence",
             ]
         )
         == 2
@@ -293,7 +292,7 @@ def test_report_rejects_force_or_include_sensitive_without_html(store, capsys):
     assert capsys.readouterr().err == "dryheave: --force and --include-sensitive require --html.\n"
 
 
-def test_report_html_rejects_sensitive_classes_other_than_assessment_evidence(store, capsys):
+def test_report_html_rejects_sensitive_classes_other_than_grading_evidence(store, capsys):
     run_id = "a" * 32
     assert (
         main(
@@ -324,7 +323,7 @@ def test_cli_report_html_reasoning_does_not_depend_on_the_request_journal_budget
     identifier = create_experiment(store, benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
-    assert main([*prefix, "assess", run_id]) == 0
+    assert main([*prefix, "grade", run_id]) == 0
     capsys.readouterr()
 
     monkeypatch.setattr(viewer_module, "MAX_REQUEST_JOURNAL_BYTES", 1)
@@ -339,7 +338,7 @@ def test_cli_report_html_reasoning_does_not_depend_on_the_request_journal_budget
                 "--html",
                 str(destination),
                 "--include-sensitive",
-                "assessment-evidence",
+                "grading-evidence",
             ]
         )
         == 0
@@ -357,7 +356,7 @@ def test_cli_report_inside_a_workspace_writes_reports_and_commits_them_in_auto_m
     identifier = create_experiment(store, benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
-    assert main([*prefix, "assess", run_id]) == 0
+    assert main([*prefix, "grade", run_id]) == 0
     capsys.readouterr()
     workspace = tmp_path / "ws"
     init = ["init", str(workspace), "--runtime-root", str(short_runtime), "--git-commit", "auto"]

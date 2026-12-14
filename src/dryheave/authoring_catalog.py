@@ -10,7 +10,6 @@ from dryheave.errors import ConflictError, InputError, LockBusyError
 from dryheave.filesystem import atomic_write, directory_fd, read_bytes
 from dryheave.logs.base import EvidenceExcerpt
 from dryheave.models import Name, ObjectId, StrictModel
-from dryheave.personas import Persona
 from dryheave.serialization import canonical_json, digest, parse_model
 
 CATALOG_LIMIT = 8 * 1024 * 1024
@@ -171,7 +170,7 @@ class ProblemDecision(StrictModel):
     evidence: tuple[EvidenceExcerpt, ...] = Field(min_length=1, max_length=32)
     rationale: ReviewText
     boundary_rationale: ReviewText
-    baseline_rationale: ReviewText
+    starting_rationale: ReviewText
     dirty_state: Literal["unknown", "clean", "patch"]
     dirty_state_rationale: ReviewText
     micro_bug_rationale: ReviewText | None = None
@@ -219,13 +218,6 @@ class ProblemRequest(StrictModel):
         ):
             raise ValueError("request exceeds its supported candidate maximum")
         return self
-
-
-class VoiceDraft(StrictModel):
-    schema_version: Literal[1] = 1
-    selection_id: ObjectId
-    persona: Persona
-    safety_review: str = Field(default="", max_length=8000)
 
 
 class VoiceCandidate(StrictModel):
@@ -315,9 +307,7 @@ class VoiceEvidence(StrictModel):
 
 class VoiceRecord(StrictModel):
     name: Name
-    selection_id: ObjectId
-    persona_id: ObjectId
-    safety_review: ReviewText
+    voice_id: ObjectId
     evidence: VoiceEvidence | None = None
     triage: TriageEvidence | None = None
 
@@ -338,7 +328,7 @@ class AuthoringCatalog(StrictModel):
         selections = {item.identifier for item in self.selections.values()}
         if any(
             item.selection_id not in selections
-            for records in (self.requests, self.voices, self.triage)
+            for records in (self.requests, self.triage)
             for item in records.values()
         ):
             raise ValueError("catalog references an unknown selection")
@@ -396,12 +386,16 @@ def selection_for(catalog: AuthoringCatalog, reference: str) -> Selection:
 
 def voice_for(catalog: AuthoringCatalog, reference: str) -> VoiceRecord:
     item = next(
-        (item for item in catalog.voices.values() if reference in {item.name, item.persona_id}),
+        (item for item in catalog.voices.values() if reference in {item.name, item.voice_id}),
         None,
     )
     if item is None:
         raise InputError("Unknown voice; inspect voice list.")
     return item
+
+
+def voice_ids(catalog: AuthoringCatalog) -> dict[str, str]:
+    return {name: record.voice_id for name, record in catalog.voices.items()}
 
 
 def request_for(catalog: AuthoringCatalog, reference: str) -> ProblemRequest:

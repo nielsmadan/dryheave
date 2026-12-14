@@ -34,9 +34,9 @@ def test_native_launch_preserves_home_and_discloses_canaries(
         store,
         CaptureSpec(
             recipe=recipe(
-                model="subject-model",
+                model="agent-model",
                 effort="high",
-                environment=(EnvironmentReference(name="SUBJECT_TOKEN"),),
+                environment=(EnvironmentReference(name="AGENT_TOKEN"),),
             )
         ),
     )
@@ -44,7 +44,7 @@ def test_native_launch_preserves_home_and_discloses_canaries(
     assert plan.argv[:5] == (
         sys.executable,
         "--model",
-        "subject-model",
+        "agent-model",
         "--config",
         'model_reasoning_effort="high"',
     )
@@ -66,7 +66,7 @@ def test_native_launch_preserves_home_and_discloses_canaries(
         {
             "HOME": str(home),
             "PATH": "/synthetic/bin",
-            "SUBJECT_TOKEN": "runtime-only-value",
+            "AGENT_TOKEN": "runtime-only-value",
             "UNREQUESTED_SECRET": "excluded-value",
         },
     )
@@ -74,7 +74,7 @@ def test_native_launch_preserves_home_and_discloses_canaries(
     assert values == {
         "HOME": str(home),
         "PATH": "/synthetic/bin",
-        "SUBJECT_TOKEN": "runtime-only-value",
+        "AGENT_TOKEN": "runtime-only-value",
         **plan.generated_environment,
     }
     assert store.get(identifier).files == {}
@@ -280,7 +280,7 @@ def test_claude_native_settings_skills_and_ancestor_exclusion(store, tmp_path: P
         agent=AgentKind.CLAUDE,
         executable=sys.executable,
         version="2.1.263",
-        model="subject",
+        model="agent",
         effort="high",
     )
     identifier = capture(
@@ -298,7 +298,7 @@ def test_claude_native_settings_skills_and_ancestor_exclusion(store, tmp_path: P
         "--setting-sources",
         "user,project,local",
         "--model",
-        "subject",
+        "agent",
         "--effort",
         "high",
     )
@@ -364,7 +364,7 @@ def test_missing_executable_is_visible_and_no_version_probe_is_implicit(
         store,
         CaptureSpec(
             recipe=NativeRecipe(
-                agent=AgentKind.CODEX, executable="/missing/native/subject", version="0.153.4"
+                agent=AgentKind.CODEX, executable="/missing/native/agent", version="0.153.4"
             )
         ),
     )
@@ -616,7 +616,7 @@ def test_codex_bypass_arguments_raise_sandbox_and_approval_issues(
     assert set(issues) & BYPASS_CODES == expected
     if "codex-approvals-disabled" in expected:
         assert issues["codex-approvals-disabled"] == (
-            "The recipe's native arguments run Codex without approval prompts; the subject "
+            "The recipe's native arguments run Codex without approval prompts; the agent "
             "runs commands without asking first."
         )
 

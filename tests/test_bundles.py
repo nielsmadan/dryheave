@@ -4,20 +4,20 @@ from pathlib import Path
 
 import pytest
 
-from conftest import HOST
-from dryheave.assessments import assess_run
+from conftest import HOST, put_case
 from dryheave.bundles import export_bundle, import_bundle
 from dryheave.cases import load_frozen_case
-from dryheave.errors import ConflictError, IntegrityError
+from dryheave.errors import ConflictError, InputError, IntegrityError
 from dryheave.experiments import create_experiment
-from dryheave.logs.base import Session
+from dryheave.grading import grade_run
+from dryheave.logs.base import EvidenceExcerpt, Session
 from dryheave.logs.service import import_session
 from dryheave.models import ObjectKind
-from dryheave.personas import freeze_persona, load_frozen_persona
 from dryheave.reports import report_run
 from dryheave.runner import run_experiment
 from dryheave.runner_models import RunOptions
 from dryheave.storage import ObjectStore
+from dryheave.voices import freeze_voice, load_frozen_voice
 
 
 def physical_header(kind, size=0):
@@ -104,46 +104,53 @@ def test_bounded_pax_long_paths_round_trip_exact_exported_bytes(store, benchmark
         assert target.read_blobs(object_id) == store.read_blobs(object_id)
 
 
+def test_an_older_bundle_is_refused_naming_the_file(tmp_path):
+    path = tmp_path / "old.tar"
+    manifest = b'{"schema_version":1,"kind":"dryheave-bundle"}'
+    with tarfile.open(path, "w") as archive:
+        info = tarfile.TarInfo("bundle.json")
+        info.size = len(manifest)
+        archive.addfile(info, io.BytesIO(manifest))
+    with pytest.raises(InputError, match="made by an older Dryheave") as raised:
+        import_bundle(ObjectStore(tmp_path / "store"), path)
+    assert f"Remove {path}" in str(raised.value)
+    assert "commit 33ad50d" in str(raised.value)
+
+
 @pytest.fixture
 def multi_source_case(store, benchmark, tmp_path):
     case = load_frozen_case(store, benchmark.cases[0])
-    primary = store.load(case.source_session_id, Session)
-    sessions = [case.source_session_id]
+    primary = store.load(case.source.session, Session)
+    sessions = [case.source.session]
     for index in range(3):
         source = tmp_path / f"secondary-{index}.jsonl"
         source.write_bytes((Path(__file__).parent / "fixtures/codex-recorded.jsonl").read_bytes())
         sessions.append(import_session(store, source, primary.agent))
+    quote = case.source.quotes["opening_prompt"][0]
     excerpts = [
-        case.evidence[0].model_copy(update={"session_id": identifier, "visibility": "subject"})
+        EvidenceExcerpt(
+            session_id=identifier, event_id=quote.event, visibility="agent", excerpt=quote.text
+        )
         for identifier in sessions[1:]
     ]
-    persona = load_frozen_persona(store, case.persona_id)
-    persona_id = freeze_persona(store, persona.model_copy(update={"examples": (excerpts[2],)}))
-    case = case.model_copy(
-        update={
-            "persona_id": persona_id,
-            "evidence": (*case.evidence, excerpts[0]),
-            "allowed_facts": (
-                case.allowed_facts[0].model_copy(update={"evidence": (excerpts[1], excerpts[2])}),
-            ),
-        }
+    voice = load_frozen_voice(store, case.voice_id)
+    voice_id = freeze_voice(
+        store,
+        voice.model_copy(update={"name": "multi-source", "examples": tuple(excerpts)}),
+        replace_alias=False,
     )
-    identifier = store.put(
-        ObjectKind.CASE,
-        case,
-        files=store.read_blobs(benchmark.cases[0]),
-        references=(persona_id, case.repository_id),
-    )
-    return identifier, persona_id, tuple(sessions)
+    case = case.model_copy(update={"voice_id": voice_id})
+    identifier = put_case(store, case, store.read_blobs(benchmark.cases[0]))
+    return identifier, voice_id, tuple(sessions)
 
 
-@pytest.mark.parametrize("kind", ["case", "persona"])
+@pytest.mark.parametrize("kind", ["case", "voice"])
 def test_explicit_source_sessions_include_embedded_evidence_only_when_selected(
     store, multi_source_case, tmp_path, kind
 ):
-    case_id, persona_id, sessions = multi_source_case
-    root = case_id if kind == "case" else persona_id
-    expected = set(sessions if kind == "case" else sessions[-1:])
+    case_id, voice_id, sessions = multi_source_case
+    root = case_id if kind == "case" else voice_id
+    expected = set(sessions if kind == "case" else sessions[1:])
     curated = export_bundle(store, root, tmp_path / "curated.tar")
     assert set(sessions).isdisjoint(curated.objects)
     assert "full source transcripts" in curated.omitted
@@ -192,11 +199,11 @@ def test_corrupt_available_secondary_session_is_an_export_error(store, multi_sou
 @pytest.mark.parametrize(
     "selection, present, absent",
     [
-        (("captures",), "stand-in requests and responses", "judge requests and responses"),
+        (("captures",), "simulated user requests and responses", "judge requests and responses"),
         (
-            ("assessment-evidence",),
+            ("grading-evidence",),
             "judge requests and responses",
-            "stand-in requests and responses",
+            "simulated user requests and responses",
         ),
     ],
 )
@@ -209,7 +216,7 @@ def test_individual_sensitive_classes_disclose_their_actual_boundaries(
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    assess_run(store, summary.run_id)
+    grade_run(store, summary.run_id)
     path = tmp_path / "selected.tar"
     manifest = export_bundle(store, summary.run_id, path, include_sensitive=selection)
     assert absent in manifest.omitted
@@ -218,7 +225,7 @@ def test_individual_sensitive_classes_disclose_their_actual_boundaries(
     restored = import_bundle(target, path)
     assert restored == manifest
     kinds = {target.get(identifier).kind for identifier in restored.objects}
-    expected = ObjectKind.CAPTURE if selection == ("captures",) else ObjectKind.ASSESSMENT_EVIDENCE
+    expected = ObjectKind.CAPTURE if selection == ("captures",) else ObjectKind.GRADING_EVIDENCE
     assert expected in kinds
     assert report_run(target, restored.roots[0]).attempts[0].result.outcome == "pass"
 
@@ -287,9 +294,7 @@ def test_export_is_atomic_and_alias_collision_is_explicit(store, benchmark, tmp_
 
 
 @pytest.mark.integration
-def test_capture_selection_exports_durable_output_before_assessment(
-    store, graded_benchmark, tmp_path
-):
+def test_capture_selection_exports_durable_output_before_grading(store, graded_benchmark, tmp_path):
     summary = run_experiment(
         store,
         create_experiment(store, graded_benchmark),
@@ -298,15 +303,15 @@ def test_capture_selection_exports_durable_output_before_assessment(
     )
     path = tmp_path / "captured.tar"
     manifest = export_bundle(
-        store, summary.run_id, path, include_sensitive=("captures", "assessment-evidence")
+        store, summary.run_id, path, include_sensitive=("captures", "grading-evidence")
     )
     capture_id = summary.attempts[0].capture_id
     assert capture_id in manifest.objects
     assert "captures" in manifest.included
-    assert "assessment-evidence" not in manifest.included
+    assert "grading-evidence" not in manifest.included
     assert "verifier stdout/stderr" in manifest.omitted
     assert any(
-        item.startswith("assessment-evidence unavailable for attempt") for item in manifest.omitted
+        item.startswith("grading-evidence unavailable for attempt") for item in manifest.omitted
     )
     assert "final files and patches" not in manifest.omitted
     target = ObjectStore(tmp_path / "imported")
@@ -340,21 +345,21 @@ def test_unavailable_capture_selection_remains_disclosed(store, graded_benchmark
 
 
 @pytest.mark.integration
-def test_quarantine_capture_can_be_selected_before_assessment(
+def test_quarantine_capture_can_be_selected_before_grading(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
-    from dryheave.fixture_subject import FixtureTerminal
+    from dryheave.fixture_agent import FixtureTerminal
 
     case_id = graded_benchmark.cases[0]
-    blob = store.object_path(case_id) / "blobs" / store.get(case_id).files["verifiers/hidden.py"]
+    blob = store.object_path(case_id) / "blobs" / store.get(case_id).files["graders/hidden.py"]
     close = FixtureTerminal.close
 
-    def corrupt_after_subject(terminal):
+    def corrupt_after_agent(terminal):
         cleanup = close(terminal)
         blob.write_text("invalid frozen verifier bytes")
         return cleanup
 
-    monkeypatch.setattr(FixtureTerminal, "close", corrupt_after_subject)
+    monkeypatch.setattr(FixtureTerminal, "close", corrupt_after_agent)
     summary = run_experiment(
         store,
         create_experiment(store, graded_benchmark),

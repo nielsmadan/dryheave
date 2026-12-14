@@ -57,8 +57,8 @@ _EVIDENCE_ROUTE = re.compile("^/api/" + _SOURCE + _ATTEMPT + r"/evidence/(.+)$")
 _REPORT_ROUTE = re.compile(r"^/api/reports/([0-9a-f]{64})$")
 _RUN_ROUTE = re.compile(r"^/api/runs/([0-9a-f]{32})$")
 _PROGRESS_ROUTE = re.compile(r"^/api/runs/([0-9a-f]{32})/progress$")
-_CALIBRATIONS_ROUTE = re.compile(r"^/api/runs/([0-9a-f]{32})/calibrations$")
-_CASE_CALIBRATIONS_ROUTE = re.compile(r"^/api/cases/([0-9a-f]{64})/calibrations$")
+_RED_GREEN_ROUTE = re.compile(r"^/api/runs/([0-9a-f]{32})/red-green$")
+_CASE_RED_GREEN_ROUTE = re.compile(r"^/api/cases/([0-9a-f]{64})/red-green$")
 _CASE_ROUTE = re.compile(r"^/api/cases/([0-9a-f]{64})$")
 
 type RequestType = socket.socket | tuple[bytes, socket.socket]
@@ -137,10 +137,6 @@ def _integer(params: dict[str, str], name: str, default: int) -> int:
         return int(raw)
     except ValueError as error:
         raise InputError(f"Query parameter {name} must be an integer.") from error
-
-
-def _optional_integer(params: dict[str, str], name: str) -> int | None:
-    return None if params.get(name) in {None, ""} else _integer(params, name, 0)
 
 
 class _BoundedHTTPServer(ThreadingHTTPServer):
@@ -364,18 +360,10 @@ class _ViewerHandler(BaseHTTPRequestHandler):
     def _api_object(self, service: ViewerService, path: str, params: dict[str, str]) -> StrictModel:
         if match := _PROGRESS_ROUTE.fullmatch(path):
             return service.progress(match.group(1))
-        if match := _CALIBRATIONS_ROUTE.fullmatch(path):
-            return service.calibrations(
-                match.group(1),
-                after=params.get("after") or None,
-                limit=_optional_integer(params, "limit"),
-            )
-        if match := _CASE_CALIBRATIONS_ROUTE.fullmatch(path):
-            return service.case_calibrations(
-                match.group(1),
-                after=params.get("after") or None,
-                limit=_optional_integer(params, "limit"),
-            )
+        if match := _RED_GREEN_ROUTE.fullmatch(path):
+            return service.red_green(match.group(1))
+        if match := _CASE_RED_GREEN_ROUTE.fullmatch(path):
+            return service.case_red_green(match.group(1))
         if match := _CASE_ROUTE.fullmatch(path):
             return service.case(match.group(1))
         if match := _RUN_ROUTE.fullmatch(path):

@@ -1,6 +1,7 @@
 import pytest
+from pydantic import ValidationError
 
-from dryheave.result_models import CheckExecution, verifier_verdict
+from dryheave.result_models import CheckExecution, CriterionResult, verifier_verdict
 
 MISSING = "expected_execution_evidence_missing"
 
@@ -32,3 +33,16 @@ def ran(returncode, process="exited", outcome="error", error=MISSING):
 )
 def test_verifier_verdict_reads_each_execution_state(execution, verdict):
     assert verifier_verdict(execution) == verdict
+
+
+@pytest.mark.parametrize("outcome", ["error", "not_run"])
+def test_a_criterion_verdict_requires_a_pass_or_fail_outcome(outcome):
+    with pytest.raises(ValidationError, match="punctuation has a verdict without an outcome"):
+        CriterionResult(
+            criterion_id="punctuation",
+            phase="fix",
+            must=True,
+            source="verifier",
+            outcome=outcome,
+            verdict="unmet",
+        )

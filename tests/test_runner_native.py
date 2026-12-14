@@ -10,7 +10,7 @@ from dryheave.drivers.fake import FakeEventSource
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import InputError
 from dryheave.experiments import create_experiment
-from dryheave.fixture_subject import FixtureTerminal
+from dryheave.fixture_agent import FixtureTerminal
 from dryheave.models import AgentKind
 from dryheave.runner import load_capture, run_experiment
 from dryheave.runner_models import RunOptions
@@ -72,7 +72,7 @@ def test_native_wiring_builds_log_source_before_launch_and_preserves_plan(
         ),
         host=HOST,
     )
-    captured = load_capture(store, result.pending_assessment[0])
+    captured = load_capture(store, result.pending_grading[0])
     assert order == ["log-source", "launch"]
     assert (captured.mode, captured.launch.transport, captured.accepted_turns) == (
         "native",
@@ -136,7 +136,7 @@ def test_lost_launch_acknowledgement_requires_terminal_reconciliation(
     expected = 2 if terminal_closed else 1
     assert len(launches) == len(result.attempts) == expected
     assert len(result.unstarted_trials) == 2 - expected
-    captured = load_capture(store, result.pending_assessment[0])
+    captured = load_capture(store, result.pending_grading[0])
     assert captured.launch is None
     assert captured.accepted_turns == 0
     assert captured.cleanup.known_writers_stopped
@@ -148,12 +148,12 @@ def test_lost_launch_acknowledgement_requires_terminal_reconciliation(
         assert captured.cleanup.errors == ("terminal_close_failed",)
         assert captured.workspace.complete is False
         assert captured.evidence_omissions == ("cleanup_unresolved",)
-        with pytest.raises(InputError, match="reconciliation before another subject launch"):
+        with pytest.raises(InputError, match="reconciliation before another agent launch"):
             run_experiment(store, resume=result.run_id, host=HOST)
 
 
 @pytest.mark.integration
-def test_terminal_owner_publishes_pending_identities_before_each_stand_in_call(
+def test_terminal_owner_publishes_pending_identities_before_each_simulated_user_call(
     store, benchmark, monkeypatch
 ):
     source = FakeEventSource([])
@@ -172,15 +172,15 @@ def test_terminal_owner_publishes_pending_identities_before_each_stand_in_call(
 
     import dryheave.runner_attempt as runner_attempt_module
 
-    real_invoke_controller = runner_attempt_module.invoke_controller
+    real_invoke_role = runner_attempt_module.invoke_role
 
-    def recording_invoke_controller(*args, **kwargs):
+    def recording_invoke_role(*args, **kwargs):
         events.append(("invoke", False))
-        return real_invoke_controller(*args, **kwargs)
+        return real_invoke_role(*args, **kwargs)
 
     monkeypatch.setattr("dryheave.runner_attempt.TuiTestTerminal", Terminal)
     monkeypatch.setattr("dryheave.runner_attempt.NativeLogSource", lambda *a, **k: source)
-    monkeypatch.setattr("dryheave.runner_attempt.invoke_controller", recording_invoke_controller)
+    monkeypatch.setattr("dryheave.runner_attempt.invoke_role", recording_invoke_role)
     identifier = create_experiment(store, benchmark)
     result = run_experiment(
         store,
@@ -192,7 +192,7 @@ def test_terminal_owner_publishes_pending_identities_before_each_stand_in_call(
         ),
         host=HOST,
     )
-    captured = load_capture(store, result.pending_assessment[0])
+    captured = load_capture(store, result.pending_grading[0])
     assert captured.accepted_turns == 2
     invoked = [index for index, (name, _) in enumerate(events) if name == "invoke"]
     assert invoked

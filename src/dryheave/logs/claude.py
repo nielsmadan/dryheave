@@ -176,8 +176,8 @@ def parse(path: Path, limits: ImportLimits | None = None) -> Session:
         warnings.append(Diagnostic(code="missing_metadata", message="No session identity found."))
     warnings.append(
         Diagnostic(
-            code="baseline_unknown",
-            message="Branch labels do not establish a historical baseline SHA.",
+            code="starting_commit_unknown",
+            message="Branch labels do not establish a historical starting-commit SHA.",
         )
     )
     return Session(

@@ -1,3 +1,4 @@
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -6,159 +7,383 @@ from unittest.mock import Mock
 import pytest
 from pydantic import ValidationError
 
+from conftest import fake_judge, write_case
+from dryheave.case_file import Criterion, Phase
 from dryheave.cases import (
-    FactVerifier,
     FrozenCase,
-    TaskFact,
+    check_case_folder,
     draft_case,
-    freeze_case,
     load_frozen_case,
-    subject_context,
-    validate_case,
+    write_draft,
 )
-from dryheave.errors import InputError
-from dryheave.logs.base import EvidenceExcerpt
+from dryheave.errors import InputError, LimitError, PathError
+from dryheave.logs.base import Session
 from dryheave.logs.service import import_session
-from dryheave.models import AgentKind, CommandSpec, ObjectKind
-from dryheave.personas import Persona, freeze_persona, subject_persona
+from dryheave.models import AgentKind, ObjectKind
+from dryheave.red_green import freeze_case, run_red_green
 from dryheave.repositories import capture_repository, load_repository, materialize_repository
+from dryheave.role_calls import user_context
 from dryheave.storage import ObjectStore
+from dryheave.voices import Voice, agent_safe_voice, freeze_voice
 
 FIXTURES = Path(__file__).parent / "fixtures"
-GREETING_VERIFIER = FactVerifier(
-    command=CommandSpec(argv=(sys.executable, "{verifier}/check.py")),
-    entrypoint="check.py",
-    expected_stdout="GREETING_CHECK_EXECUTED",
+CHECK = (
+    'from greet import greet\nassert greet("Ada") == "Hello, Ada"\n'
+    'print("GREETING_CHECK_EXECUTED")\n'
+)
+VOICE = Voice(
+    name="precise-user",
+    instructions="Ask for the details needed to implement the greeting.",
+    disclosure_policy="Reveal only the supplied allowed facts.",
+    unknown_answer_policy="Say when the supplied facts do not answer a question.",
+    reviewed_agent_safe=True,
+    safety_review="Hand-written test voice.",
 )
 
 
-def curated(store: ObjectStore, historical_repo: tuple[Path, str, str, str], tmp_path: Path):
-    source, baseline, _, _ = historical_repo
+def punctuation_phase(**criterion) -> Phase:
+    return Phase.model_validate_json(
+        json.dumps(
+            {
+                "name": "fix",
+                "criterion": [
+                    {
+                        "id": "punctuation",
+                        "must": True,
+                        "user_knows": "Use a comma after Hello.",
+                        "verifier": {
+                            "script": "graders/check.py",
+                            "run": [sys.executable, "{script}"],
+                            "pass_marker": "GREETING_CHECK_EXECUTED",
+                        },
+                    }
+                    | criterion
+                ],
+            }
+        )
+    )
+
+
+def freeze(store: ObjectStore, folder: Path, voices, judge=None) -> str:
+    run_red_green(store, folder, voices, judge=judge)
+    return freeze_case(store, folder, voices, name=folder.name)
+
+
+def curated(
+    store: ObjectStore, historical_repo, tmp_path: Path, *, case=None, source=None, files=None
+):
+    source_repo, starting, _, _ = historical_repo
     session_id = import_session(store, FIXTURES / "codex-recorded.jsonl", AgentKind.CODEX)
-    repo_id = capture_repository(store, source, baseline)
-    draft = draft_case(store, session_id, repository_id=repo_id)
-    persona = Persona(
-        name="Precise user",
-        instructions="Ask for the details needed to implement the greeting.",
-        disclosure_policy="Reveal only the supplied allowed facts.",
-        unknown_answer_policy="Say when the supplied facts do not answer a question.",
-        examples=draft.evidence,
-        reviewed_subject_safe=True,
+    repo_id = capture_repository(store, source_repo, starting)
+    voice = freeze_voice(store, VOICE, replace_alias=False)
+    draft = draft_case(store, session_id, repository_id=repo_id, voice=voice)
+    folder = write_case(
+        tmp_path / "cases" / "greeting",
+        draft.case.model_copy(update={"phase": (punctuation_phase(),), **(case or {})}),
+        draft.source.model_copy(update={"written_by_hand": ("punctuation",), **(source or {})}),
+        {"graders/check.py": CHECK} | (files or {}),
     )
-    verifier = tmp_path / "check.py"
-    verifier.write_text(
-        'from greet import greet\nassert greet("Ada") == "Hello, Ada"\nprint("GREETING_CHECK_EXECUTED")\n'
-    )
-    return draft.model_copy(
-        update={
-            "persona": persona,
-            "intent_confirmed": True,
-            "facts_reviewed": True,
-            "unresolved_issues": (),
-            "phases": ("fix",),
-            "hidden_files": {"check.py": str(verifier)},
-            "allowed_facts": (
-                TaskFact(
-                    fact_id="punctuation",
-                    phase="fix",
-                    text="Use a comma after Hello.",
-                    curator_authored=True,
-                    verifier=GREETING_VERIFIER,
-                ),
-            ),
-        }
-    )
+    return folder, draft
 
 
 @pytest.mark.integration
-def test_frozen_case_is_self_contained_without_full_sessions(
-    store: ObjectStore, historical_repo: tuple[Path, str, str, str], tmp_path: Path
+def test_draft_and_freeze_round_trip_into_a_self_contained_case(
+    store: ObjectStore, historical_repo, tmp_path: Path
 ) -> None:
-    draft = curated(store, historical_repo, tmp_path)
-    identifier = freeze_case(store, draft, tmp_path)
-    case = store.load(identifier, FrozenCase, kind=ObjectKind.CASE)
-    assert store.get(identifier).references == tuple(sorted((case.repository_id, case.persona_id)))
-    assert store.get(case.persona_id).references == ()
+    folder, draft = curated(store, historical_repo, tmp_path)
+    identifier = freeze(store, folder, {})
+    case = load_frozen_case(store, identifier)
+    assert case.case == draft.case.model_copy(update={"phase": (punctuation_phase(),)})
+    assert case.source.quotes == draft.source.quotes
+    assert case.files == ("graders/check.py",)
+    assert case.red_green_id == store.resolve("red-green/greeting")
+    repository, voice, checked = case.source.repository, case.voice_id, case.red_green_id
+    assert store.get(identifier).references == tuple(sorted((repository, voice, checked)))
     other = ObjectStore(tmp_path / "portable-store")
-    for item in (identifier, case.repository_id, case.persona_id):
+    for item in (identifier, repository, voice, checked):
         target = other.object_path(item)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(store.object_path(item), target)
     assert other.verify(identifier).kind == ObjectKind.CASE
-    assert other.read_blob(identifier, "verifiers/check.py").endswith(
-        b'print("GREETING_CHECK_EXECUTED")\n'
-    )
-    materialize_repository(other, case.repository_id, tmp_path / "replayed")
+    assert load_frozen_case(other, identifier) == case
+    materialize_repository(other, repository, tmp_path / "replayed")
     assert (tmp_path / "replayed/greet.py").read_text().startswith("def greet")
-    assert case.evidence[0].session_id == draft.source_session_id
-    assert len(case.source_path_hash) == 64
-    (tmp_path / "check.py").write_text("changed later")
-    assert other.read_blob(identifier, "verifiers/check.py").startswith(b"from greet")
+    (folder / "graders/check.py").write_text("changed later")
+    assert other.read_blob(identifier, "graders/check.py") == CHECK.encode()
+    assert freeze(store, folder, {}) != identifier
 
 
-def test_draft_requires_real_curation(store: ObjectStore, tmp_path: Path) -> None:
+@pytest.mark.integration
+def test_a_fresh_draft_is_a_folder_freeze_refuses_until_curated(
+    store: ObjectStore, historical_repo, tmp_path: Path
+) -> None:
+    source_repo, starting, _, _ = historical_repo
     session_id = import_session(store, FIXTURES / "codex-recorded.jsonl", AgentKind.CODEX)
-    draft = draft_case(store, session_id)
-    issues = validate_case(store, draft, tmp_path)
-    assert any("starting commit" in issue for issue in issues)
-    assert "At least one requirement fact is required." in issues
-    assert "Declare at least one phase in phases." in issues
-    assert any("subject-safe" in issue for issue in issues)
-    with pytest.raises(InputError):
-        freeze_case(store, draft, tmp_path)
-
-
-@pytest.mark.integration
-def test_tampered_evidence_and_invalid_range(
-    store: ObjectStore, historical_repo: tuple[Path, str, str, str], tmp_path: Path
-) -> None:
-    draft = curated(store, historical_repo, tmp_path)
-    bad = draft.evidence[0].model_copy(update={"excerpt": "Invented source quote"})
-    with pytest.raises(InputError, match="does not match"):
-        freeze_case(store, draft.model_copy(update={"evidence": (bad,)}), tmp_path)
-    with pytest.raises(InputError, match="event range"):
-        freeze_case(store, draft.model_copy(update={"end_event": "missing"}), tmp_path)
+    repo_id = capture_repository(store, source_repo, starting)
+    patched = capture_repository(
+        store,
+        source_repo,
+        starting,
+        initial_patch=b"diff --git a/new.txt b/new.txt\nnew file mode 100644\n"
+        b"--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+started\n",
+    )
+    draft = draft_case(store, session_id, repository_id=patched, voice="nobody")
+    session = store.load(session_id, Session)
+    user = next(event for event in session.events if event.kind == "user")
+    assert draft.case.start.opening_prompt == user.text
+    assert draft.case.start.starting_commit == starting
+    assert draft.case.start.starting_changes == "starting_changes.patch"
+    assert draft.source.quotes["opening_prompt"][0].event == user.event_id
+    assert draft.source.to_event == session.events[-1].event_id
+    folder = tmp_path / "draft"
+    write_draft(folder, draft)
+    assert (folder / "starting_changes.patch").read_bytes() == draft.starting_changes
+    with pytest.raises(InputError, match=r"add at least one \[\[phase\]\]"):
+        freeze(store, folder, {})
     with pytest.raises(InputError, match="at or after"):
-        draft_case(store, draft.source_session_id, end="missing")
+        draft_case(store, session_id, repository_id=repo_id, voice="v", end="missing")
 
 
 @pytest.mark.integration
-def test_grading_rejects_empty_and_missing_checks(
-    store: ObjectStore, historical_repo: tuple[Path, str, str, str], tmp_path: Path
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (
+            {"case": {"starting_commit": "abcdef1"}},
+            "start.starting_commit abcdef1 is not the snapshot's commit ",
+        ),
+        ({"case": {"starting_changes": "start.patch"}}, "the snapshot has no starting changes"),
+        (
+            {"quote": "Invented source quote"},
+            r"quotes.opening_prompt\[1\]: the text is not in event",
+        ),
+        ({"source": {"to_event": "missing"}}, "is not an event range of the session"),
+        ({"source": {"path_hash": "f" * 64}}, f"path_hash {'f' * 64} does not match"),
+        ({"voice": "nobody"}, "case.toml: voice: nobody is not a saved voice"),
+    ],
+)
+def test_freeze_refuses_a_case_that_disagrees_with_its_sources(
+    store: ObjectStore, historical_repo, tmp_path: Path, change, message
 ) -> None:
-    draft = curated(store, historical_repo, tmp_path)
-    with pytest.raises(ValidationError, match="hidden entrypoint"):
-        FactVerifier(
-            command=CommandSpec(argv=("true",)), entrypoint="check.py", expected_stdout="DONE"
-        )
-    with pytest.raises(ValidationError, match="execution evidence"):
-        FactVerifier(
-            command=CommandSpec(argv=("python3", "{verifier}/check.py")),
-            entrypoint="check.py",
-            expected_stdout=" ",
-        )
-    (tmp_path / "check.py").write_text("")
-    assert any("empty" in issue for issue in validate_case(store, draft, tmp_path))
-    assert any(
-        "missing" in issue
-        for issue in validate_case(store, draft.model_copy(update={"hidden_files": {}}), tmp_path)
+    folder, draft = curated(store, historical_repo, tmp_path)
+    start = draft.case.start.model_copy(update=change.get("case", {}))
+    case = draft.case.model_copy(
+        update={
+            "phase": (punctuation_phase(),),
+            "start": start,
+            "voice": change.get("voice", draft.case.voice),
+        }
+    )
+    source = draft.source.model_copy(
+        update={"written_by_hand": ("punctuation",), **change.get("source", {})}
+    )
+    if "quote" in change:
+        quote = source.quotes["opening_prompt"][0].model_copy(update={"text": change["quote"]})
+        source = source.model_copy(update={"quotes": {"opening_prompt": (quote,)}})
+    shutil.rmtree(folder)
+    files = {"graders/check.py": CHECK, "start.patch": "patch"}
+    write_case(folder, case, source, files)
+    publish = Mock(wraps=store.put)
+    store.put = publish
+    with pytest.raises(InputError, match=message):
+        freeze(store, folder, {})
+    publish.assert_not_called()
+
+
+@pytest.mark.integration
+def test_freeze_names_both_commits_and_refuses_a_quote_outside_the_range(
+    store: ObjectStore, historical_repo, tmp_path: Path
+) -> None:
+    folder, draft = curated(store, historical_repo, tmp_path)
+    repository = load_repository(store, draft.source.repository)
+    session = store.load(draft.source.session, Session)
+    later = session.events[-1]
+    first = draft.source.quotes["opening_prompt"][0]
+    shutil.rmtree(folder)
+    write_case(
+        folder,
+        draft.case.model_copy(
+            update={
+                "phase": (punctuation_phase(),),
+                "start": draft.case.start.model_copy(update={"starting_commit": "1234567"}),
+            }
+        ),
+        draft.source.model_copy(
+            update={
+                "written_by_hand": ("punctuation",),
+                "to_event": first.event,
+                "quotes": {
+                    "opening_prompt": (first, first.model_copy(update={"event": later.event_id}))
+                },
+            }
+        ),
+        {"graders/check.py": CHECK},
+    )
+    with pytest.raises(InputError) as raised:
+        freeze(store, folder, {})
+    message = str(raised.value)
+    assert f"starting_commit 1234567 is not the snapshot's commit {repository.commit}" in message
+    assert (
+        f"quotes.opening_prompt[2]: event {later.event_id} is outside {first.event}..{first.event}"
+        in message
     )
 
 
 @pytest.mark.integration
-def test_subject_projections_exclude_hidden_inputs(
-    store: ObjectStore, historical_repo: tuple[Path, str, str, str], tmp_path: Path
+@pytest.mark.parametrize(
+    ("changes", "files", "message"),
+    [
+        ({"phase": ()}, {}, r"add at least one \[\[phase\]\]"),
+        (
+            {"phase": (punctuation_phase(must=False),)},
+            {},
+            r"phase\[1\] \(fix\) has no criterion with must = true",
+        ),
+        (
+            {"phase": (punctuation_phase(id="code-quality"),)},
+            {},
+            "code-quality is a default rubric id",
+        ),
+        ({}, {"graders/check.py": "  \n"}, "graders/check.py is empty"),
+        (
+            {"after_the_run": {"criterion": [{"id": "style", "rubric_file": "graders/style.md"}]}},
+            {"graders/style.md": "TODO: write this rubric"},
+            "graders/style.md needs 20 to 16000 characters of rubric text",
+        ),
+        (
+            {"saved_files": {"exclude_file": "graders/exclude.json"}},
+            {"graders/exclude.json": '{"paths": []}'},
+            "graders/exclude.json: Input should be a valid",
+        ),
+        (
+            {"saved_files": {"exclude_file": "graders/exclude.json"}},
+            {"graders/exclude.json": '["../outside"]'},
+            r"graders/exclude.json: \[1\]",
+        ),
+        (
+            {"saved_files": {"exclude_file": "graders/exclude.json"}},
+            {"graders/exclude.json": json.dumps([f"f{index}" for index in range(20001)])},
+            "graders/exclude.json: .*at most 20000",
+        ),
+    ],
+)
+def test_freeze_checks_grading_and_grader_files(
+    store: ObjectStore, historical_repo, tmp_path: Path, changes, files, message
 ) -> None:
-    draft = curated(store, historical_repo, tmp_path)
-    identifier = freeze_case(store, draft, tmp_path)
-    case = store.load(identifier, FrozenCase, kind=ObjectKind.CASE)
-    projection = subject_context(case)
-    assert set(projection) == {"initial_prompt", "allowed_facts"}
-    assert projection["allowed_facts"] == [
-        {"fact_id": "punctuation", "text": "Use a comma after Hello.", "disclosure": "on_request"}
+    from dryheave.case_file import CaseFile
+
+    folder, draft = curated(store, historical_repo, tmp_path)
+    shutil.rmtree(folder)
+    payload = json.loads(
+        draft.case.model_copy(update={"phase": (punctuation_phase(),)}).model_dump_json()
+    )
+    for key, value in changes.items():
+        payload[key] = json.loads(
+            json.dumps(value, default=lambda item: json.loads(item.model_dump_json()))
+        )
+    written_by_hand = tuple(
+        criterion["id"] for phase in payload["phase"] for criterion in phase["criterion"]
+    )
+    write_case(
+        folder,
+        CaseFile.model_validate_json(json.dumps(payload)),
+        draft.source.model_copy(update={"written_by_hand": tuple(sorted(written_by_hand))}),
+        {"graders/check.py": CHECK} | files,
+    )
+    with pytest.raises(InputError, match=message):
+        check_case_folder(store, folder, {})
+
+
+@pytest.mark.integration
+def test_freeze_refuses_a_symlinked_graders_file(
+    store: ObjectStore, historical_repo, tmp_path: Path
+) -> None:
+    folder, _ = curated(store, historical_repo, tmp_path)
+    target = tmp_path / "elsewhere.py"
+    target.write_text(CHECK)
+    (folder / "graders/check.py").unlink()
+    (folder / "graders/check.py").symlink_to(target)
+    with pytest.raises(PathError, match=r"graders/check\.py"):
+        freeze(store, folder, {})
+
+
+@pytest.mark.integration
+def test_freeze_resolves_the_voice_by_catalog_name_alias_or_id(
+    store: ObjectStore, historical_repo, tmp_path: Path
+) -> None:
+    folder, draft = curated(store, historical_repo, tmp_path)
+    voice = draft.case.voice
+    by_id = freeze(store, folder, {})
+    assert store.resolve("voice/precise-user") == voice
+    for name, voices in (("niels", {"niels": voice}), ("precise-user", {})):
+        shutil.rmtree(folder)
+        curated_case = draft.case.model_copy(
+            update={"phase": (punctuation_phase(),), "voice": name}
+        )
+        write_case(
+            folder,
+            curated_case,
+            draft.source.model_copy(update={"written_by_hand": ("punctuation",)}),
+            {"graders/check.py": CHECK},
+        )
+        assert load_frozen_case(store, freeze(store, folder, voices)).voice_id == voice
+    assert load_frozen_case(store, by_id).voice_id == voice
+
+
+@pytest.mark.integration
+def test_load_rejects_a_bad_closure_and_needs_no_session(
+    store: ObjectStore, historical_repo, tmp_path: Path
+) -> None:
+    folder, draft = curated(store, historical_repo, tmp_path)
+    identifier = freeze(store, folder, {})
+    case = load_frozen_case(store, identifier)
+    files = {"graders/check.py": store.read_blob(identifier, "graders/check.py")}
+    bad = store.put(ObjectKind.CASE, case, files=files, references=(case.voice_id,))
+    with pytest.raises(InputError, match="reference closure"):
+        load_frozen_case(store, bad)
+    references = tuple(sorted((case.voice_id, case.source.repository, case.red_green_id)))
+    missing = store.put(ObjectKind.CASE, case, references=references)
+    with pytest.raises(InputError, match="blob list"):
+        load_frozen_case(store, missing)
+    shutil.rmtree(store.object_path(draft.source.session))
+    assert load_frozen_case(store, identifier).case.title == case.case.title
+    with pytest.raises(ValidationError, match=r"referenced files are missing: graders/check\.py"):
+        FrozenCase.model_validate_json(case.model_copy(update={"files": ()}).model_dump_json())
+    with pytest.raises(ValidationError, match="sorted and unique"):
+        FrozenCase.model_validate_json(
+            case.model_copy(update={"files": ("graders/check.py",) * 2}).model_dump_json()
+        )
+
+
+@pytest.mark.integration
+def test_agent_projections_exclude_hidden_inputs(
+    store: ObjectStore, historical_repo, tmp_path: Path
+) -> None:
+    hidden = punctuation_phase().criterion[0]
+    quiet = Criterion.model_validate_json(
+        json.dumps({"id": "edge", "pass_if": "Empty names still get a comma."})
+    )
+    phase = punctuation_phase().model_copy(update={"criterion": (hidden, quiet)})
+    folder, _ = curated(
+        store,
+        historical_repo,
+        tmp_path,
+        case={"phase": (phase,)},
+        source={"written_by_hand": ("edge", "punctuation")},
+    )
+    identifier = freeze(store, folder, {}, fake_judge(tmp_path, {}, {})[0])
+    frozen = load_frozen_case(store, identifier)
+    projection = user_context(frozen.case)
+    assert set(projection) == {"opening_prompt", "criteria", "background"}
+    assert projection["criteria"] == [
+        {
+            "criterion_id": "punctuation",
+            "user_knows": "Use a comma after Hello.",
+            "user_volunteers": False,
+        }
     ]
-    persona = store.load(case.persona_id, Persona, kind=ObjectKind.PERSONA)
-    assert set(subject_persona(persona)) == {
+    voice = store.load(frozen.voice_id, Voice, kind=ObjectKind.VOICE)
+    assert set(agent_safe_voice(voice)) == {
         "instructions",
         "disclosure_policy",
         "unknown_answer_policy",
@@ -166,85 +391,19 @@ def test_subject_projections_exclude_hidden_inputs(
     }
 
 
-def test_persona_requires_safe_examples_and_verifiable_provenance(store: ObjectStore) -> None:
-    session_id = import_session(store, FIXTURES / "codex-recorded.jsonl", AgentKind.CODEX)
-    draft = draft_case(store, session_id)
-    assert draft.persona is not None
-    with pytest.raises(InputError, match="curator-authored"):
-        freeze_persona(store, draft.persona)
-    with pytest.raises(ValidationError, match="subject-safe"):
-        TaskFact(
-            fact_id="secret",
-            text="Do this",
-            evidence=(
-                EvidenceExcerpt(
-                    session_id=session_id,
-                    event_id=draft.start_event,
-                    visibility="judge",
-                    excerpt="Add a greeting command.",
-                ),
-            ),
-        )
-
-
-@pytest.mark.integration
-def test_replay_validation_needs_no_sessions_and_rejects_bad_closure(
-    store: ObjectStore, historical_repo: tuple[Path, str, str, str], tmp_path: Path
-) -> None:
-    draft = curated(store, historical_repo, tmp_path)
-    identifier = freeze_case(store, draft, tmp_path)
-    case = load_frozen_case(store, identifier)
-    bad = store.put(
-        ObjectKind.CASE,
-        case,
-        files={"verifiers/check.py": store.read_blob(identifier, "verifiers/check.py")},
-    )
-    with pytest.raises(InputError, match="reference closure"):
-        load_frozen_case(store, bad)
-    missing = store.put(ObjectKind.CASE, case, references=(case.repository_id, case.persona_id))
-    with pytest.raises(InputError, match="blob map"):
-        load_frozen_case(store, missing)
-    shutil.rmtree(store.object_path(draft.source_session_id))
-    assert load_frozen_case(store, identifier).title == case.title
-    with pytest.raises(ValidationError, match="facts_reviewed"):
-        FrozenCase.model_validate(case.model_dump() | {"facts_reviewed": False})
-    with pytest.raises(ValidationError, match="requirement fact"):
-        FrozenCase.model_validate(case.model_dump() | {"allowed_facts": ()})
-
-
-@pytest.mark.integration
-def test_context_only_facts_cannot_freeze(
-    store: ObjectStore, historical_repo: tuple[Path, str, str, str], tmp_path: Path
-) -> None:
-    context = TaskFact(
-        fact_id="audience", kind="context", text="Users are in Germany.", curator_authored=True
-    )
-    draft = curated(store, historical_repo, tmp_path).model_copy(
-        update={"allowed_facts": (context,), "hidden_files": {}}
-    )
-    assert validate_case(store, draft, tmp_path) == (
-        "At least one requirement fact is required.",
-        "Phase fix has no requirement fact.",
-    )
-    with pytest.raises(InputError, match="requirement fact"):
-        freeze_case(store, draft, tmp_path)
-
-
 @pytest.mark.integration
 @pytest.mark.parametrize("invalid", ["archive", "pack", "extra_blob", "reference"])
 def test_authoring_rejects_invalid_repository_inputs_before_publication(
     invalid: str,
     store: ObjectStore,
-    historical_repo: tuple[Path, str, str, str],
+    historical_repo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    draft = curated(store, historical_repo, tmp_path)
-    assert draft.repository_id is not None
-    snapshot = load_repository(store, draft.repository_id)
-    files = {
-        name: store.read_blob(draft.repository_id, name) for name in ("tree.tar", "ancestry.pack")
-    }
+    folder, draft = curated(store, historical_repo, tmp_path)
+    repository = draft.source.repository
+    snapshot = load_repository(store, repository)
+    files = {name: store.read_blob(repository, name) for name in ("tree.tar", "ancestry.pack")}
     if invalid in {"archive", "pack"}:
         files.pop("tree.tar" if invalid == "archive" else "ancestry.pack")
     elif invalid == "extra_blob":
@@ -253,346 +412,41 @@ def test_authoring_rejects_invalid_repository_inputs_before_publication(
         ObjectKind.REPOSITORY,
         snapshot,
         files=files,
-        references=(draft.source_session_id,) if invalid == "reference" else (),
+        references=(draft.source.session,) if invalid == "reference" else (),
     )
-    draft = draft.model_copy(update={"repository_id": identifier})
+    (folder / "source.json").write_text(
+        draft.source.model_copy(
+            update={"repository": identifier, "written_by_hand": ("punctuation",)}
+        ).model_dump_json()
+    )
     publish = Mock(wraps=store.put)
     monkeypatch.setattr(store, "put", publish)
     with pytest.raises(InputError, match="self-contained snapshot inputs"):
-        validate_case(store, draft, tmp_path)
-    with pytest.raises(InputError, match="self-contained snapshot inputs"):
-        freeze_case(store, draft, tmp_path)
+        freeze(store, folder, {})
     publish.assert_not_called()
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("invalid", ["blob", "reference"])
-def test_authoring_rejects_invalid_persona_inputs_before_publication(
+def test_authoring_rejects_invalid_voice_inputs_before_publication(
     invalid: str,
     store: ObjectStore,
-    historical_repo: tuple[Path, str, str, str],
+    historical_repo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    draft = curated(store, historical_repo, tmp_path)
-    assert draft.persona is not None
+    folder, draft = curated(store, historical_repo, tmp_path)
     identifier = store.put(
-        ObjectKind.PERSONA,
-        draft.persona,
+        ObjectKind.VOICE,
+        VOICE,
         files={"undeclared": b"unexpected input"} if invalid == "blob" else {},
-        references=(draft.source_session_id,) if invalid == "reference" else (),
+        references=(draft.source.session,) if invalid == "reference" else (),
     )
-    draft = draft.model_copy(update={"persona": None, "persona_id": identifier})
     publish = Mock(wraps=store.put)
     monkeypatch.setattr(store, "put", publish)
     with pytest.raises(InputError, match="self-contained curated text"):
-        validate_case(store, draft, tmp_path)
-    with pytest.raises(InputError, match="self-contained curated text"):
-        freeze_case(store, draft, tmp_path)
+        freeze(store, folder, {"greeting-voice": identifier} | {draft.case.voice: identifier})
     publish.assert_not_called()
-
-
-@pytest.mark.parametrize("marker", ["", " ", "x" * 1001])
-def test_failure_execution_marker_requires_bounded_nonblank_text(marker):
-    with pytest.raises(ValidationError):
-        FactVerifier(
-            command=CommandSpec(argv=("python3", "{verifier}/check.py")),
-            entrypoint="check.py",
-            expected_stdout="CHECKS_PASSED",
-            expected_failure_stdout=marker,
-        )
-
-
-REQUIREMENT = {
-    "fact_id": "punctuation",
-    "kind": "requirement",
-    "phase": "fix",
-    "text": "Use a comma after Hello.",
-    "check": "greet('Ada') returns 'Hello, Ada'.",
-    "disclosure": "on_request",
-    "verifier": None,
-    "evidence": [],
-    "curator_authored": True,
-}
-
-CONTENT = {
-    "schema_version": 2,
-    "title": "Fix the greeting",
-    "initial_prompt": "Fix the greeting punctuation.",
-    "allowed_facts": [REQUIREMENT],
-    "phases": ["fix"],
-    "evidence": [
-        {
-            "session_id": "a" * 64,
-            "event_id": "e1",
-            "visibility": "subject",
-            "excerpt": "Fix the greeting punctuation.",
-        }
-    ],
-    "setup": [],
-    "tool_requirements": [],
-    "budgets": {"subject_seconds": 180, "setup_seconds": 120},
-    "capture_policy": {
-        "max_files": 20000,
-        "max_bytes": 64 * 1024 * 1024,
-        "max_depth": 32,
-        "exclude": [],
-        "include_ignored": [],
-    },
-    "criteria": [
-        {
-            "criterion_id": "quality",
-            "kind": "judge",
-            "rubric": "The greeting keeps its public interface.",
-        }
-    ],
-    "intent_confirmed": True,
-    "facts_reviewed": True,
-    "unresolved_issues": [],
-}
-FROZEN = {
-    "repository_id": "b" * 64,
-    "persona_id": "c" * 64,
-    "source_session_id": "a" * 64,
-    "source_path_hash": "d" * 64,
-    "source_start_event": "e1",
-    "source_end_event": "e1",
-    "hidden_files": {},
-    "reference_patch_file": None,
-}
-
-
-def test_frozen_case_and_draft_serialize_byte_identically() -> None:
-    from dryheave.cases import CaseDraft
-    from dryheave.serialization import canonical_json, parse_model
-
-    frozen = CONTENT | FROZEN
-    draft = CONTENT | {
-        "source_session_id": "a" * 64,
-        "start_event": "e1",
-        "end_event": "e1",
-        "repository_id": "b" * 64,
-        "persona": None,
-        "persona_id": "c" * 64,
-        "hidden_files": {},
-        "reference_patch": None,
-    }
-    assert canonical_json(parse_model(canonical_json(frozen), FrozenCase)) == canonical_json(frozen)
-    assert parse_model(canonical_json(draft), CaseDraft).model_dump(mode="json") == draft
-
-
-@pytest.mark.parametrize(
-    ("changes", "message"),
-    [
-        ({"schema_version": 1}, "schema_version"),
-        ({"checks": []}, "checks"),
-        ({"budgets": {"max_turns": 4}}, "max_turns"),
-        (
-            {"criteria": [CONTENT["criteria"][0] | {"required": True}]},
-            "required",
-        ),
-        (
-            {"criteria": [{"criterion_id": "greeting", "kind": "deterministic"}]},
-            "criteria",
-        ),
-        (
-            {"workflow": [{"kind": "inspect", "step_id": "check", "criteria": ["quality"]}]},
-            "workflow",
-        ),
-    ],
-)
-def test_case_content_refuses_removed_v1_shapes(changes, message) -> None:
-    from dryheave.cases import CaseContent
-    from dryheave.serialization import canonical_json
-
-    with pytest.raises(ValidationError, match=message):
-        CaseContent.model_validate_json(canonical_json(CONTENT | changes))
-
-
-@pytest.mark.parametrize(
-    ("fact", "message"),
-    [
-        (REQUIREMENT | {"phase": None}, "requirement fact punctuation must name its phase"),
-        (
-            REQUIREMENT | {"kind": "optional", "phase": None},
-            "optional fact punctuation must name its phase",
-        ),
-        (REQUIREMENT | {"check": None}, "requirement fact punctuation needs a check or a verifier"),
-        (
-            REQUIREMENT | {"kind": "optional", "check": None},
-            "optional fact punctuation needs a check or a verifier",
-        ),
-        (
-            REQUIREMENT | {"kind": "context", "check": None},
-            "context fact punctuation cannot have a phase",
-        ),
-        (
-            REQUIREMENT | {"kind": "context", "phase": None},
-            "context fact punctuation cannot have a check",
-        ),
-        (
-            REQUIREMENT
-            | {
-                "kind": "context",
-                "phase": None,
-                "check": None,
-                "verifier": GREETING_VERIFIER.model_dump(mode="json"),
-            },
-            "context fact punctuation cannot have a verifier",
-        ),
-        (REQUIREMENT | {"check": "TODO: describe"}, "substantive pass condition"),
-    ],
-)
-def test_task_fact_rejects_invalid_kind_shapes(fact, message) -> None:
-    from dryheave.serialization import canonical_json
-
-    with pytest.raises(ValidationError, match=message):
-        TaskFact.model_validate_json(canonical_json(fact))
-
-
-def test_task_fact_accepts_a_verifier_in_place_of_a_check() -> None:
-    from dryheave.serialization import canonical_json
-
-    fact = TaskFact.model_validate_json(
-        canonical_json(
-            REQUIREMENT | {"check": None, "verifier": GREETING_VERIFIER.model_dump(mode="json")}
-        )
-    )
-    assert (fact.check, fact.verifier) == (None, GREETING_VERIFIER)
-
-
-@pytest.mark.parametrize(
-    ("changes", "message"),
-    [
-        (
-            {"allowed_facts": [REQUIREMENT | {"phase": "review"}]},
-            "fact punctuation names undeclared phase review; declared phases: fix",
-        ),
-        ({"phases": ["fix", "fix"]}, "phase names must be unique"),
-        (
-            {"workflow": [{"step_id": "review", "prompt": "/code-review", "after_phase": "ship"}]},
-            "workflow step review runs after undeclared phase ship",
-        ),
-        (
-            {
-                "phases": ["fix", "polish"],
-                "allowed_facts": [
-                    REQUIREMENT,
-                    REQUIREMENT | {"fact_id": "docs", "phase": "polish"},
-                ],
-                "workflow": [
-                    {"step_id": "docs", "prompt": "Update the docs.", "after_phase": "polish"},
-                    {"step_id": "review", "prompt": "/code-review", "after_phase": "fix"},
-                ],
-            },
-            "workflow step review runs after phase fix, earlier than the step before it",
-        ),
-        ({"disabled_rubrics": ["style"]}, "default rubric IDs: style"),
-        ({"disabled_rubrics": ["test-quality", "test-quality"]}, "must be unique"),
-    ],
-)
-def test_case_content_rejects_inconsistent_phases_and_steps(changes, message) -> None:
-    from dryheave.cases import CaseContent
-    from dryheave.serialization import canonical_json
-
-    with pytest.raises(ValidationError, match=message):
-        CaseContent.model_validate_json(canonical_json(CONTENT | changes))
-
-
-def test_task_fact_accepts_check_starting_with_todo() -> None:
-    from dryheave.serialization import canonical_json
-
-    fact = TaskFact.model_validate_json(
-        canonical_json(REQUIREMENT | {"check": "Todo items are listed newest first."})
-    )
-    assert fact.check == "Todo items are listed newest first."
-
-
-@pytest.mark.parametrize(
-    ("changes", "message"),
-    [
-        ({"phases": [], "allowed_facts": []}, "Declare at least one phase in phases."),
-        ({"allowed_facts": []}, "At least one requirement fact is required."),
-        (
-            {"allowed_facts": [REQUIREMENT | {"kind": "optional"}]},
-            "At least one requirement fact is required.",
-        ),
-        ({"phases": ["fix", "polish"]}, "Phase polish has no requirement fact."),
-        (
-            {"allowed_facts": [REQUIREMENT, REQUIREMENT]},
-            "Allowed fact IDs must be unique.",
-        ),
-        (
-            {"allowed_facts": [REQUIREMENT | {"fact_id": "code-quality"}]},
-            "Fact ID code-quality collides with a grading criterion ID.",
-        ),
-    ],
-)
-def test_frozen_case_requires_complete_phases(changes, message) -> None:
-    from dryheave.serialization import canonical_json
-
-    with pytest.raises(ValidationError, match=message):
-        FrozenCase.model_validate_json(canonical_json(CONTENT | FROZEN | changes))
-
-
-def test_frozen_case_requires_hidden_verifier_entrypoint() -> None:
-    from dryheave.serialization import canonical_json
-
-    fact = REQUIREMENT | {"verifier": GREETING_VERIFIER.model_dump(mode="json")}
-    with pytest.raises(ValidationError, match="hidden verifier entrypoint is missing"):
-        FrozenCase.model_validate_json(canonical_json(CONTENT | FROZEN | {"allowed_facts": [fact]}))
-
-
-def test_phases_and_ordered_prompt_steps_round_trip() -> None:
-    from dryheave.cases import CaseContent, PromptStep
-    from dryheave.serialization import canonical_json, parse_model
-
-    payload = CONTENT | {
-        "phases": ["fix", "polish"],
-        "allowed_facts": [
-            REQUIREMENT,
-            REQUIREMENT | {"fact_id": "docs", "phase": "polish", "kind": "requirement"},
-            REQUIREMENT | {"fact_id": "tone", "phase": "polish", "kind": "optional"},
-            REQUIREMENT | {"fact_id": "audience", "kind": "context", "phase": None, "check": None},
-        ],
-        "workflow": [
-            {"kind": "prompt", "step_id": "review", "prompt": "/code-review", "after_phase": "fix"},
-            {
-                "kind": "prompt",
-                "step_id": "hint",
-                "prompt": "fix the findings",
-                "answer_hint": "fix Critical and Should Fix findings",
-                "after_phase": "fix",
-            },
-            {
-                "kind": "prompt",
-                "step_id": "docs",
-                "prompt": "Update docs.",
-                "after_phase": "polish",
-            },
-        ],
-        "disabled_rubrics": ["test-quality"],
-    }
-    content = parse_model(canonical_json(payload), CaseContent)
-    assert content.workflow[0] == PromptStep(
-        step_id="review", prompt="/code-review", after_phase="fix"
-    )
-    assert [fact.kind for fact in content.allowed_facts] == [
-        "requirement",
-        "requirement",
-        "optional",
-        "context",
-    ]
-    assert canonical_json(content) == canonical_json(payload)
-    assert "answer_hint" not in canonical_json(content.workflow[0]).decode()
-
-
-def test_case_without_workflow_omits_empty_optional_fields(store: ObjectStore) -> None:
-    from dryheave.cases import CaseContent
-    from dryheave.serialization import canonical_json, parse_model
-
-    case = parse_model(canonical_json(CONTENT), CaseContent)
-    assert {"workflow", "metrics", "disabled_rubrics"}.isdisjoint(case.model_dump(mode="json"))
 
 
 @pytest.mark.parametrize(
@@ -606,163 +460,180 @@ def test_case_without_workflow_omits_empty_optional_fields(store: ObjectStore) -
         ("fix the findings", False, None),
     ],
 )
-def test_prompt_step_names_its_slash_skill(
-    prompt: str, slash: bool, skill_name: str | None
-) -> None:
-    from dryheave.cases import PromptStep, is_slash
+def test_follow_up_names_its_slash_skill(prompt: str, slash: bool, skill_name: str | None) -> None:
+    from dryheave.cases import FollowUpStep, is_slash
 
-    step = PromptStep(step_id="review", prompt=prompt, after_phase="fix")
+    step = FollowUpStep("fix-follow-up-1", "fix", prompt, None)
     assert (step.slash, is_slash(prompt), step.skill_name) == (slash, slash, skill_name)
 
 
-@pytest.mark.parametrize(
-    ("workflow", "message"),
-    [
-        (
-            [
-                {"step_id": "dup", "prompt": "/code-review", "after_phase": "fix"},
-                {"step_id": "dup", "prompt": "update the docs", "after_phase": "fix"},
-            ],
-            "workflow step IDs must be unique",
-        ),
-        (
-            [{"step_id": "no-turn", "prompt": "/clear", "after_phase": "fix"}],
-            "command with no model turn",
-        ),
-        (
-            [{"step_id": "no-turn", "prompt": "/compact please", "after_phase": "fix"}],
-            "command with no model turn",
-        ),
-        (
-            [{"step_id": "mention", "prompt": " $code-review --quick", "after_phase": "fix"}],
-            (
-                r"step mention starts with '\$': write skill steps as /name; "
-                r"Codex receives them as \$name"
+@pytest.mark.integration
+def test_freeze_grades_an_after_run_verifier_and_a_short_after_run_pass_if(
+    store: ObjectStore, historical_repo, tmp_path: Path
+) -> None:
+    from dryheave.case_file import AfterTheRun
+    from dryheave.cases import after_run_checks
+
+    after = AfterTheRun.model_validate_json(
+        json.dumps(
+            {
+                "criterion": [
+                    {"id": "style", "pass_if": "Reads well."},
+                    {
+                        "id": "greets",
+                        "verifier": {
+                            "script": "graders/check.py",
+                            "run": [sys.executable, "{script}"],
+                            "pass_marker": "GREETING_CHECK_EXECUTED",
+                        },
+                    },
+                ]
+            }
+        )
+    )
+    folder, _ = curated(store, historical_repo, tmp_path, case={"after_the_run": after})
+    identifier = freeze(store, folder, {}, fake_judge(tmp_path, {}, {})[0])
+    checks = after_run_checks(load_frozen_case(store, identifier).case)
+    assert [(item.phase, item.criterion.id) for item in checks] == [
+        (None, "style"),
+        (None, "greets"),
+    ]
+
+
+def _freeze_with_edit(store, historical_repo, tmp_path, sentinel, replacement):
+    from dryheave.case_file import AfterTheRun, FollowUp, User
+
+    phase = punctuation_phase().model_copy(
+        update={"name": "SENTINELPHASE", "follow_up": (FollowUp(prompt="Now add tests."),)}
+    )
+    folder, _ = curated(
+        store,
+        historical_repo,
+        tmp_path,
+        case={
+            "phase": (phase,),
+            "user": User(background=("SENTINELBACKGROUND",)),
+            "after_the_run": AfterTheRun.model_validate_json(
+                json.dumps(
+                    {
+                        "criterion": [
+                            {"id": "order", "pass_if": "SENTINELPASSIF keeps its order on reload."}
+                        ],
+                        "metric": [
+                            {
+                                "id": "speed",
+                                "measures": "SENTINELMEASURES in milliseconds",
+                                "script": "graders/metric.py",
+                                "run": [sys.executable, "{script}"],
+                            }
+                        ],
+                    }
+                )
             ),
-        ),
-        (
-            [{"step_id": "shell", "prompt": "!git status", "after_phase": "fix"}],
-            "step shell starts with '!': write skill steps as /name",
-        ),
-        ([{"step_id": "late", "prompt": "Review it."}], "after_phase"),
-    ],
-)
-def test_case_content_rejects_invalid_workflow_steps(workflow, message) -> None:
-    from dryheave.cases import CaseContent
-    from dryheave.serialization import canonical_json
-
-    with pytest.raises(ValidationError, match=message):
-        CaseContent.model_validate_json(canonical_json(CONTENT | {"workflow": workflow}))
-
-
-def test_fact_selectors_split_by_kind_and_verifier() -> None:
-    from dryheave.cases import (
-        CaseContent,
-        graded_facts,
-        judged_facts,
-        requirement_facts,
-        verifier_facts,
+        },
+        files={"graders/metric.py": "print(1)\n"},
     )
-    from dryheave.serialization import canonical_json, parse_model
-
-    verified = REQUIREMENT | {
-        "fact_id": "verified",
-        "check": None,
-        "verifier": GREETING_VERIFIER.model_dump(mode="json"),
-    }
-    optional = REQUIREMENT | {"fact_id": "tone", "kind": "optional"}
-    context = REQUIREMENT | {"fact_id": "audience", "kind": "context", "phase": None, "check": None}
-    case = parse_model(
-        canonical_json(CONTENT | {"allowed_facts": [REQUIREMENT, verified, optional, context]}),
-        CaseContent,
-    )
-
-    def ids(facts) -> list[str]:
-        return [fact.fact_id for fact in facts]
-
-    assert ids(graded_facts(case)) == ["punctuation", "verified", "tone"]
-    assert ids(requirement_facts(case)) == ["punctuation", "verified"]
-    assert ids(verifier_facts(case)) == ["verified"]
-    assert ids(judged_facts(case)) == ["punctuation", "tone"]
-
-
-def test_a_case_needs_a_judge_for_judged_facts_or_rubric_criteria() -> None:
-    from dryheave.cases import CaseContent, needs_judge
-    from dryheave.serialization import canonical_json, parse_model
-
-    verified = REQUIREMENT | {"check": None, "verifier": GREETING_VERIFIER.model_dump(mode="json")}
-    rubric = {"criterion_id": "quality", "kind": "judge", "rubric": "Keeps the interface."}
-
-    def case(**changes) -> CaseContent:
-        return parse_model(canonical_json(CONTENT | changes), CaseContent)
-
-    assert needs_judge(case(allowed_facts=[REQUIREMENT], criteria=[])) is True
-    assert needs_judge(case(allowed_facts=[verified], criteria=[rubric])) is True
-    assert needs_judge(case(allowed_facts=[verified], criteria=[])) is False
-
-
-METRICS_COMMAND = {
-    "metrics_id": "tests",
-    "description": "Count tests and measure line coverage of the final workspace.",
-    "command": {"argv": ["/bin/sh", "{verifier}/metrics.sh"]},
-    "entrypoint": "metrics.sh",
-}
-
-
-@pytest.mark.parametrize(
-    ("changes", "message"),
-    [
-        ({"metrics": [METRICS_COMMAND, METRICS_COMMAND]}, "metrics IDs must be unique"),
-        (
-            {"metrics": [METRICS_COMMAND | {"command": {"argv": ["/bin/sh", "metrics.sh"]}}]},
-            "must invoke the supplied hidden entrypoint",
-        ),
-        (
-            {"metrics": [METRICS_COMMAND | {"description": "TODO: describe the metrics"}]},
-            "metrics description cannot be a placeholder",
-        ),
-    ],
-)
-def test_case_content_rejects_invalid_metrics_commands(changes, message) -> None:
-    from dryheave.cases import CaseContent
-    from dryheave.serialization import canonical_json
-
-    with pytest.raises(ValidationError, match=message):
-        CaseContent.model_validate_json(canonical_json(CONTENT | changes))
-
-
-def test_frozen_case_requires_hidden_metrics_entrypoint() -> None:
-    from dryheave.serialization import canonical_json
-
-    frozen = CONTENT | FROZEN | {"metrics": [METRICS_COMMAND]}
-    with pytest.raises(ValidationError, match="hidden metrics entrypoint is missing"):
-        FrozenCase.model_validate_json(canonical_json(frozen | {"hidden_files": {}}))
-    case = FrozenCase.model_validate_json(
-        canonical_json(frozen | {"hidden_files": {"metrics.sh": "verifiers/metrics.sh"}})
-    )
-    assert case.metrics[0].command.argv == ("/bin/sh", "{verifier}/metrics.sh")
+    path = folder / "case.toml"
+    text = path.read_text()
+    for key, value in {
+        "SENTINELPHASE": "fix",
+        "SENTINELBACKGROUND": "Background.",
+        "SENTINELPASSIF": "Items",
+        "SENTINELMEASURES": "Render time",
+    }.items():
+        text = text.replace(key, replacement.get(key, value))
+    path.write_text(text)
+    return folder
 
 
 @pytest.mark.integration
-def test_frozen_case_keeps_metrics_command_and_its_hidden_script(
-    store: ObjectStore, historical_repo: tuple[Path, str, str, str], tmp_path: Path
+@pytest.mark.parametrize(
+    ("edit", "place"),
+    [
+        ({"SENTINELPASSIF": "Todo items"}, "pass_if"),
+        ({"SENTINELMEASURES": "Todo list render time"}, "measures"),
+        ({"SENTINELBACKGROUND": "b" * 8001}, "background"),
+        ({"SENTINELPHASE": "p" * 117}, "phase"),
+    ],
+)
+def test_freeze_refuses_placeholder_and_oversized_case_text(
+    store: ObjectStore, historical_repo, tmp_path: Path, edit, place
 ) -> None:
-    from dryheave.cases import MetricsCommand
-    from dryheave.serialization import canonical_json
+    folder = _freeze_with_edit(store, historical_repo, tmp_path, None, edit)
+    with pytest.raises(InputError, match=place):
+        freeze(store, folder, {})
 
-    draft = curated(store, historical_repo, tmp_path)
-    command = MetricsCommand.model_validate_json(canonical_json(METRICS_COMMAND))
-    with_metrics = draft.model_copy(update={"metrics": (command,)})
-    assert validate_case(store, with_metrics, tmp_path) == (
-        "Hidden metrics entrypoint is missing: metrics.sh.",
+
+@pytest.mark.integration
+def test_freeze_accepts_the_longest_background_line_and_phase_name(
+    store: ObjectStore, historical_repo, tmp_path: Path
+) -> None:
+    from dryheave.cases import follow_ups
+
+    edit = {"SENTINELBACKGROUND": "b" * 8000, "SENTINELPHASE": "p" * 116}
+    folder = _freeze_with_edit(store, historical_repo, tmp_path, None, edit)
+    identifier = freeze(store, folder, {}, fake_judge(tmp_path, {}, {})[0])
+    case = load_frozen_case(store, identifier).case
+    assert (case.phase[0].name, case.user.background) == ("p" * 116, ("b" * 8000,))
+    assert follow_ups(case)[0].follow_up_id == f"{'p' * 116}-follow-up-1"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (
+            lambda folder: (folder / "case.toml").write_text(
+                (folder / "case.toml")
+                .read_text()
+                .replace('starting_changes = "starting_changes.patch"\n', "")
+            ),
+            "start.starting_changes is missing",
+        ),
+        (
+            lambda folder: (folder / "starting_changes.patch").write_bytes(b"different"),
+            "start.starting_changes differs from the snapshot's starting changes",
+        ),
+    ],
+)
+def test_freeze_refuses_starting_changes_that_do_not_match_the_snapshot(
+    store: ObjectStore, historical_repo, tmp_path: Path, edit, message
+) -> None:
+    source_repo, starting, _, _ = historical_repo
+    session_id = import_session(store, FIXTURES / "codex-recorded.jsonl", AgentKind.CODEX)
+    patched = capture_repository(
+        store,
+        source_repo,
+        starting,
+        initial_patch=b"diff --git a/new.txt b/new.txt\nnew file mode 100644\n"
+        b"--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+started\n",
     )
-    script = tmp_path / "metrics.sh"
-    script.write_text('printf \'{"metrics": []}\' > "$DRYHEAVE_METRICS_OUTPUT"\n')
-    with_metrics = with_metrics.model_copy(
-        update={"hidden_files": {**draft.hidden_files, "metrics.sh": str(script)}}
-    )
-    identifier = freeze_case(store, with_metrics, tmp_path)
-    case = load_frozen_case(store, identifier)
-    assert case.metrics == (command,)
-    assert store.read_blobs(identifier)[case.hidden_files["metrics.sh"]] == script.read_bytes()
-    assert freeze_case(store, draft, tmp_path) != identifier
+    folder = tmp_path / "draft"
+    write_draft(folder, draft_case(store, session_id, repository_id=patched, voice="nobody"))
+    edit(folder)
+    with pytest.raises(InputError, match=message):
+        freeze(store, folder, {})
+
+
+@pytest.mark.integration
+def test_freeze_reads_patches_up_to_16_mib_and_grader_files_up_to_4_mib(
+    store: ObjectStore, historical_repo, tmp_path: Path
+) -> None:
+    patch_limit = 16 * 1024 * 1024
+    grader_limit = 4 * 1024 * 1024
+    folder, _ = curated(store, historical_repo, tmp_path)
+    with (folder / "solution.patch").open("wb") as patch:
+        patch.truncate(patch_limit)
+    notes = b"n" * grader_limit
+    (folder / "graders/notes.md").write_bytes(notes)
+    identifier = freeze(store, folder, {})
+    assert store.read_blob(identifier, "solution.patch") == bytes(patch_limit)
+    assert store.read_blob(identifier, "graders/notes.md") == notes
+    (folder / "graders/notes.md").write_bytes(notes + b"n")
+    with pytest.raises(LimitError, match=f"{grader_limit}-byte limit"):
+        freeze_case(store, folder, {}, name="greeting")
+    (folder / "graders/notes.md").unlink()
+    with (folder / "solution.patch").open("wb") as patch:
+        patch.truncate(patch_limit + 1)
+    with pytest.raises(LimitError, match=f"{patch_limit}-byte limit"):
+        freeze_case(store, folder, {}, name="greeting")

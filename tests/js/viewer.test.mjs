@@ -17,7 +17,6 @@ const OTHER = "b".repeat(32);
 const EXPERIMENT = "e".repeat(64);
 const CASE = "c".repeat(64);
 const REPORT_ID = "d".repeat(64);
-const CURSOR = "9".repeat(64);
 
 function runRow(id, extra = {}) {
   return {
@@ -45,7 +44,7 @@ function attempt(id, trial) {
     raw_evidence: "available",
     capture_id: null,
     quarantine_id: null,
-    assessment_id: null,
+    grading_id: null,
     pairing_id: null,
     current_exclusions: [],
     roles: [],
@@ -85,18 +84,18 @@ function progress(id, stage = "finished") {
         stage,
         capture_id: null,
         quarantine_id: null,
-        assessment_id: null,
+        grading_id: null,
       },
     ],
   };
 }
 
-function calibrationEntry(id) {
+function redGreenEntry(id) {
   return {
-    calibration_id: id,
+    red_green_id: id,
     case_id: CASE,
     verification: "verified",
-    status: "demonstrated",
+    status: "passed",
     created_at: null,
     evidence_complete: true,
     omissions: [],
@@ -104,20 +103,13 @@ function calibrationEntry(id) {
   };
 }
 
-function calibrations(id, cursor, entries) {
+function redGreen(id, entries) {
   return {
     run_id: id,
     experiment_id: EXPERIMENT,
     input_error: null,
-    calibrations: { [CASE]: entries },
-    scan: {
-      complete: cursor === null,
-      scanned: 2,
-      unreadable: 0,
-      attempted: entries.length,
-      verified: entries.length,
-      next_cursor: cursor,
-    },
+    red_green: { [CASE]: entries },
+    unreadable_cases: [],
   };
 }
 
@@ -159,7 +151,7 @@ function evidenceListing() {
     status: "ok",
     reason: null,
     reason_code: null,
-    assessment_id: null,
+    grading_id: null,
     evidence_id: null,
     files: ["stdout.txt"],
     omissions: [],
@@ -183,9 +175,9 @@ function evidenceFile(name, content) {
 function reasoning() {
   return {
     attempt_id: "attempt-1",
-    assessment_id: null,
+    grading_id: null,
     status: "unavailable",
-    reason: "No judge reasoning was retained for this assessment.",
+    reason: "No judge reasoning was retained for this grading.",
     reason_code: "not_retained",
     criteria: [],
   };
@@ -204,7 +196,7 @@ function review(text) {
       case_id: null,
       outcome: "fail",
       outcome_reason: "unmet",
-      stop_reason: "stand_in_stop",
+      stop_reason: "simulated_user_stop",
       conversation: [{ turn: 1, role: "user", text, author: "initial", origin: null }],
       behind_the_scenes: [
         {
@@ -225,7 +217,7 @@ function review(text) {
           detail: "fix_request",
         },
       ],
-      gaps: { assessed: true, facts: [], uncovered: ["The greeting drops a newline."], unreached_phases: [] },
+      gaps: { graded: true, facts: [], other_problems: ["The greeting drops a newline."], unreached_phases: [] },
       notes: [],
     },
   };
@@ -235,19 +227,20 @@ function caseView(id) {
   return {
     case_id: id,
     title: "Fix the greeting",
-    initial_prompt: "Fix the greeting; ask which punctuation to use.",
+    opening_prompt: "Fix the greeting; ask which punctuation to use.",
     phases: [],
-    facts: [],
-    workflow: [],
+    criteria: [],
+    background: [],
+    follow_ups: [],
     rubrics: [],
-    disabled_rubrics: [],
+    skip_defaults: [],
     metrics: [],
-    budgets: { subject_seconds: 180, setup_seconds: 120 },
-    tool_requirements: [],
+    limits: { agent_seconds: 180, setup_seconds: 120 },
+    required_tools: [],
     repository_id: "r".repeat(64),
-    persona_id: "p".repeat(64),
-    baseline_commit: null,
-    reference_patch: false,
+    voice_id: "p".repeat(64),
+    starting_commit: null,
+    solution_patch: false,
   };
 }
 
@@ -261,7 +254,7 @@ function store(overrides = {}) {
     labels: { labels: { [EXPERIMENT]: ["nightly"] } },
     listing: listing([runRow(RUN)]),
     reports: { [RUN]: report(RUN), [OTHER]: report(OTHER), [REPORT_ID]: report(REPORT_ID) },
-    calibrations: calibrations(RUN, null, [calibrationEntry("1".repeat(64))]),
+    red_green: redGreen(RUN, [redGreenEntry("1".repeat(64))]),
     dialogue: dialogue("hello"),
     reasoning: reasoning(),
     review: review("Fix the greeting."),
@@ -304,10 +297,10 @@ function answer(path, data) {
     }
     return { body: name ? evidenceFile(name, `bytes of ${name}`) : evidenceListing() };
   }
-  const scoped = /^\/api\/(?:runs|cases)\/([0-9a-f]+)\/(progress|calibrations)$/.exec(route);
+  const scoped = /^\/api\/(?:runs|cases)\/([0-9a-f]+)\/(progress|red-green)$/.exec(route);
   if (scoped) {
     return {
-      body: scoped[2] === "progress" ? progress(scoped[1], data.progressStage) : data.calibrations,
+      body: scoped[2] === "progress" ? progress(scoped[1], data.progressStage) : data.red_green,
     };
   }
   const caseLookup = /^\/api\/cases\/([0-9a-f]+)$/.exec(route);
@@ -363,7 +356,7 @@ test("the page loads its target, labels and listing, then opens the first readab
   ]);
   assert.ok(page.paths().includes(`/api/runs/${RUN}`));
   assert.ok(page.paths().includes(`/api/runs/${RUN}/progress`));
-  assert.ok(page.paths().includes(`/api/runs/${RUN}/calibrations`));
+  assert.ok(page.paths().includes(`/api/runs/${RUN}/red-green`));
   assert.equal(
     node(page.doc, "target").textContent,
     "No focused target; showing every retained run in this store.",
@@ -411,12 +404,12 @@ test("an unchanged poll leaves the polled progress panel in place", async () => 
 test("a poll that changes progress rebuilds the progress panel", async () => {
   const page = await open();
   const tables = matching([node(page.doc, "panel-progress")], (item) => item.nodeName === "TABLE");
-  page.data.progressStage = "assessed";
+  page.data.progressStage = "graded";
   await page.viewer.tick();
   const after = matching([node(page.doc, "panel-progress")], (item) => item.nodeName === "TABLE");
   assert.equal(after.length, 1);
   assert.notEqual(after[0], tables[0]);
-  assert.match(renderedText(after[0]), /assessed/);
+  assert.match(renderedText(after[0]), /graded/);
 });
 
 test("dialogue turns render the two roles the API can emit", async () => {
@@ -684,12 +677,12 @@ test("clicking a case chip in the results tab opens the case tab and loads that 
     attempts: 1,
     completed: 1,
     scored: 1,
-    eligible: 1,
-    eligible_passes: 1,
-    eligible_completion_rate: 1,
-    audit_excluded: 0,
-    subjects_reporting_completion: 1,
-    exclusion_reasons: {},
+    counted: 1,
+    counted_passes: 1,
+    counted_completion_rate: 1,
+    cheat_check_excluded: 0,
+    agents_reporting_completion: 1,
+    not_counted_reasons: {},
     durations: { count: 1, unknown: 0, minimum: 1, median: 1, maximum: 1, mean: 1, stdev: 0 },
     input_tokens: { count: 1, unknown: 0, minimum: 1, median: 1, maximum: 1, mean: 1, stdev: 0 },
     output_tokens: { count: 1, unknown: 0, minimum: 1, median: 1, maximum: 1, mean: 1, stdev: 0 },
@@ -721,26 +714,6 @@ test("clicking a case chip in the results tab opens the case tab and loads that 
   assert.equal(node(page.doc, "panel-case").hidden, false);
   assert.ok(page.paths().slice(before).includes(`/api/cases/${CASE}`));
   assert.match(renderedText(node(page.doc, "panel-case")), /Fix the greeting/);
-});
-
-test("continuing a truncated calibration scan passes the cursor and merges the result", async () => {
-  const page = await open({
-    calibrations: calibrations(RUN, CURSOR, [calibrationEntry("1".repeat(64))]),
-  });
-  const body = node(page.doc, "calibration-body");
-  assert.match(renderedText(body), /scan incomplete; more objects remain/);
-  page.data.calibrations = calibrations(RUN, null, [calibrationEntry("2".repeat(64))]);
-  const button = matching([body], (item) => item.getAttribute?.("data-scan") === "continue");
-  assert.equal(button.length, 1);
-  fire(button[0], "click");
-  await flush();
-  assert.ok(
-    page.paths().includes(`/api/runs/${RUN}/calibrations?after=${CURSOR}`),
-  );
-  const text = renderedText(node(page.doc, "calibration-body"));
-  assert.match(text, new RegExp("1".repeat(64)));
-  assert.match(text, new RegExp("2".repeat(64)));
-  assert.match(text, /scan complete · 4 object\(s\) scanned/);
 });
 
 test("the report lookup refuses a reference that is not a portable report object id", async () => {

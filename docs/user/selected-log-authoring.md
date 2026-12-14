@@ -23,13 +23,13 @@ genuine characters — so a session of ten `continue` messages sorts below one
 carrying real paragraphs. Nothing is scored for you; the components are
 measurements and the choice stays yours.
 
-Each scanned session also reports the `cwd` and `baseline_commit` its log recorded:
+Each scanned session also reports the `cwd` and `starting_commit` its log recorded:
 the working directory Codex wrote into `session_meta`, and the `git.commit_hash` of the
 repository when the session started. Both are `null` when the log records neither.
 Neither is inferred or substituted. A Claude log records a branch label but no commit
 hash, Droid and Pi logs record no Git metadata at all, and OpenCode records only its
-own snapshot hashes, so for all four the `baseline_commit` is always `null`. That
-recorded baseline is the join key the commit survey below uses, so such a session can
+own snapshot hashes, so for all four the `starting_commit` is always `null`. That
+recorded starting commit is the join key the commit survey below uses, so such a session can
 be selected by path but is never found by `collect commit`.
 
 A voice built on one session describes that session. Select several, spanning
@@ -94,21 +94,21 @@ are not dropped silently — `merges_excluded`, `change_class_excluded` and a bo
 instead of looking like an empty repository.
 
 The join uses one fact: a session records the commit hash of the repository when it
-started, so for a commit `C` produced in that session, `C`'s parent is the baseline the
+started, so for a commit `C` produced in that session, `C`'s parent is the starting commit the
 session recorded. Each candidate reports its `parent` and every scanned session whose
-recorded baseline equals it, with that session's `cwd` so the repository can be
+recorded starting commit equals it, with that session's `cwd` so the repository can be
 confirmed — the cwd is reported, never used to filter, because the same repository is
 often checked out in several directories. `join` is one of:
 
 | `join` | Meaning |
 | --- | --- |
-| `unique` | Exactly one scanned session records that parent as its baseline. |
+| `unique` | Exactly one scanned session records that parent as its starting commit. |
 | `ambiguous` | Several scanned logs record that parent; the commit cannot be attributed to one of them. Each match repeats the `source_id` and `parent_session_id` its log states, which is how a subagent or resumed rollout shows up where the log records one. |
 | `none` | No scanned log records that parent. The commit may be hand-written, or its session deleted, or outside the scanned root. |
 | `no_parent` | A root commit, which has no prior state for any session to record. |
 | `not_scanned` | No log root was given, so no join was attempted. |
 
-Even a `unique` match is partial: a session records only the baseline it *started* from,
+Even a `unique` match is partial: a session records only the starting commit it *started* from,
 so the join finds that session's first task, not every commit it produced. The
 `join_note` says so on every candidate. Sessions that could not be parsed within the
 import bounds are skipped rather than failing the scan, and are counted in
@@ -117,7 +117,7 @@ import bounds are skipped rather than failing the scan, and are counted in
 `collect commit SHA` resolves one remembered commit the same way and hands over to the
 unchanged pipeline. It accepts a lowercase hexadecimal SHA of at least seven characters;
 branch names and `HEAD` are refused, and a merge commit is refused because it records no
-single starting baseline. The response reports the full commit, its `parent` and the
+single starting commit. The response reports the full commit, its `parent` and the
 matching sessions, and its `next` names the ordinary commands:
 
 ```sh
@@ -125,7 +125,7 @@ dryheave collect select from-commit /explicit/session.jsonl --agent codex --json
 dryheave problem request "Fix detected in commit feb4d909" --selection from-commit --json
 ```
 
-The reported parent is a claim from the log, not a verified baseline. It still has to be
+The reported parent is a claim from the log, not a verified starting commit. It still has to be
 checked against the read-only source repository before `case draft --commit FULL_SHA`,
 and today's HEAD is never a substitute.
 
@@ -236,9 +236,9 @@ their imported membership permanently, even if source files or store aliases mov
 
 | Command | Result |
 | --- | --- |
-| `collect scan --agent codex --root DIR` | List bounded candidate logs with per-session user-message signal, recorded `cwd` and `baseline_commit`, richest first. |
+| `collect scan --agent codex --root DIR` | List bounded candidate logs with per-session user-message signal, recorded `cwd` and `starting_commit`, richest first. |
 | `collect survey --repo PATH [--root LOG_DIR --agent AGENT]` | Survey bounded read-only history for candidate commits with their tier, signal and session join. |
-| `collect commit SHA --repo PATH [--root LOG_DIR --agent AGENT]` | Resolve one remembered commit to its baseline parent and the sessions recording it. |
+| `collect commit SHA --repo PATH [--root LOG_DIR --agent AGENT]` | Resolve one remembered commit to its starting parent and the sessions recording it. |
 | `collect select NAME [FILE ...] --agent codex` | Import 1–24 explicitly chosen files into a new immutable selection. |
 | `collect select NAME --session ID [--session ID ...]` | Pin existing imported sessions; files and IDs may be combined. |
 | `collect selections` | List names, IDs, session counts and catalog revision. |
@@ -250,11 +250,12 @@ their imported membership permanently, even if source files or store aliases mov
 | `problem list` / `problem inspect NAME_OR_ID` | Recover requests, decisions, gaps and validation references. |
 | `problem gap REQUEST "REASON" --expect-revision N` | Append missing-coverage reasoning. |
 | `voice draft --selection NAME_OR_ID [--name NAME] [--out PATH]` | Create a draft (default `voices/NAME.json`) and report computed selection evidence, without overwriting an existing file; an explicit `--name` already in the catalog is a conflict. |
-| `voice create [NAME] PATH --expect-revision N` | Freeze a reviewed selected-log voice into a compatible Persona; an omitted name uses `default`. |
-| `voice list` / `voice inspect NAME_OR_PERSONA_ID` | Inspect frozen voice names, provenance, policies, recorded evidence and triage. |
-| `voice delete NAME --expect-revision N` | Discard a catalog voice entry; its frozen persona object is retained. |
+| `voice create [NAME] PATH --expect-revision N` | Freeze a reviewed selected-log voice, record it in the catalog and point alias `voice/NAME` at it; an omitted NAME keeps the draft's `name`. |
+| `voice create [NAME] PATH --no-workspace` | Freeze a hand-written voice with no `set_id` and set only its `voice/NAME` alias. |
+| `voice list` / `voice inspect NAME_OR_VOICE_ID` | Inspect frozen voice names, provenance, policies, recorded evidence and triage. |
+| `voice delete NAME --expect-revision N` | Discard a catalog voice entry and its `voice/NAME` alias when the alias still names that voice; the frozen voice object is retained. |
 | `problem validate REQUEST CANDIDATE --expect-revision N` | Validate a drafted decision and content-bound hidden inputs. |
-| `problem freeze REQUEST CANDIDATE --expect-revision N` | Recheck the validation reference and freeze the existing case model; a draft at `cases/NAME/case.json` also points alias `NAME` at the frozen case. |
+| `problem freeze REQUEST CANDIDATE --expect-revision N` | Recheck the validation reference and freeze the case folder; a folder at `cases/NAME/` also points alias `NAME` at the frozen case. |
 
 `--json` works on every command. Selection import also accepts existing
 `--max-bytes` and `--max-events` bounds, and `--agent claude`, `--agent droid`,
@@ -294,7 +295,7 @@ dryheave problem record cli-tasks parser-fix \
   --evidence START_EVENT "EXACT USER EXCERPT" \
   --rationale "Why this task fits the request, or why it was rejected" \
   --boundary-rationale "Why this inclusive range captures the task" \
-  --baseline-rationale "Historical SHA evidence or what is missing" \
+  --starting-rationale "Historical SHA evidence or what is missing" \
   --dirty-state unknown --dirty-state-rationale "What is known about starting edits" \
   --expect-revision N --json
 ```
@@ -303,22 +304,23 @@ Repeat `--evidence EVENT "EXCERPT"` for up to 32 excerpts. All must match the
 selected candidate session and inclusive range, which must start at an actual
 user message; at least one excerpt must be actual user text. A new candidate can
 be `rejected`, `unresolved` or `drafted`. Record `--state drafted --draft PATH`
-only after capturing the explicit historical baseline using existing
-`case draft SESSION_ID --repo PATH --commit FULL_SHA --start EVENT --end EVENT [--name NAME | --out PATH]`
-(default `cases/NAME/case.json` inside a workspace; `--out` is required outside one).
+only after capturing the explicit historical starting commit using existing
+`case draft SESSION_ID --repo PATH --commit FULL_SHA --start EVENT --end EVENT [--voice VOICE] [--name NAME | --out FOLDER]`
+(default case folder `cases/NAME/` inside a workspace; `--out` is required outside one;
+`--voice` defaults to the workspace's only voice).
 For initial uncommitted work, additionally supply its verified
 `--initial-patch PATH`. Use `--dirty-state clean|patch` matching the snapshot and
 record the rationale; unknown dirty state blocks drafted status. Micro requests
 also require `--micro-bug-rationale "WHY THE SCOPE IS SMALL"` for drafted tasks.
-Draft paths inside the workspace, such as `cases/NAME/case.json`, are recorded
+Draft paths inside the workspace, such as `cases/NAME`, are recorded
 relative to the workspace root; other paths are retained as absolute paths. Use paths without parent (`..`) components. Drafts and their
 directory components must be real files/directories, without symlinks.
 
-The skills curate the case's safe prompt, phases, facts (each requirement with a
-`check` or a hidden verifier), selected voice
-`persona_id`, hidden files and optional reference patch. Case/fact evidence stays
-within the candidate range. Existing `case` and `persona` commands remain usable
-independently, including manually authored legacy Personas without examples.
+The skills curate the case's `case.toml`: the safe opening prompt, phases and
+criteria (each with a `pass_if` or a verifier script under `graders/`), the selected
+voice name, grader files and an optional `solution.patch`. Quotes in `source.json`
+stay within the candidate range. `case` commands remain usable independently,
+including with a hand-written voice saved by `voice create PATH --no-workspace`.
 The selected-log problem validation flow requires an actual selected-log voice
 with nonempty user-role examples. Voice safety review must distinguish ordinary
 conversation from injected instruction/environment/skill blocks; the structural
@@ -326,19 +328,20 @@ check cannot certify semantic safety. Writing style conveys no native authority.
 
 ## Voice names and computed evidence
 
-An omitted voice name means `default`. `voice draft` and `voice create` use it
-while it is free and fail with an explicit error once a voice holds it, so a
-second voice must be named deliberately. Names stay immutable; there is no rename.
+An omitted voice name means `default`. `voice draft` uses it while it is free
+and fails with an explicit error once a voice holds it, so a second voice must be
+named deliberately; `voice create` keeps the draft's `name` unless NAME is given. Names stay immutable; there is no rename.
 
 A voice curated from the wrong draft or the wrong selection is discarded with
-`voice delete NAME --expect-revision N`, which removes the catalog entry and
-nothing else. An unknown name is an explicit error and a stale revision is a
-conflict, as with every other catalog mutation. The frozen persona object stays in
-the store: cases that reference its `persona_id` still load, and every experiment
-that froze it keeps its original behavior. The response repeats that persona ID so
-the retained object stays identifiable. Deleting frees the name, so a later voice
-may reuse it — a report must therefore say which voice it describes, since the
-name alone no longer identifies one persona.
+`voice delete NAME --expect-revision N`, which removes the catalog entry and, only
+when it still names that voice, its `voice/NAME` alias, and nothing else. The
+response reports `alias_removed`; an alias moved to another voice is kept. An unknown name is an explicit error and a
+stale revision is a conflict, as with every other catalog mutation. The frozen
+voice object stays in the store: cases that reference its `voice_id` still load,
+and every experiment that froze it keeps its original behavior. The response
+repeats that voice ID so the retained object stays identifiable. Deleting frees
+the name, so a later voice may reuse it — a report must therefore say which voice
+it describes, since the name alone no longer identifies one voice.
 
 `voice draft` and `voice create` return an `evidence` object computed from the
 selection itself, not supplied by the caller. It counts `user_events`, reports
@@ -361,69 +364,79 @@ reports the same measured provenance and the same sampling frame later.
 Re-recording a nonfrozen candidate replaces that candidate's decision at a checked
 revision. Frozen decisions are retained; revise by making a new candidate or
 request. Any request edit clears its validation references. Validation snapshots
-the current draft and every hidden verifier/reference-patch file into temporary
+the current draft and every hidden verifier/solution-patch file into temporary
 owned inputs; freezing requires the same content hash and request revision. File
 edits require revalidation, even if the catalog revision did not change. A stored
 validation reference describes the last check; freeze always verifies current
 content. Validation is structural, not a demonstrated passing benchmark.
 
-Calibrate the frozen case before subject spend:
+Run the red/green check on the case folder before freezing it (`problem freeze` and
+`case freeze` both refuse without a current one):
 
 ```sh
-dryheave case calibrate CASE_ID --judge MODEL[@EFFORT] --json
-dryheave case calibration CALIBRATION_ID --json
-dryheave case calibration CALIBRATION_ID --evidence PATH_FROM_FILES --limit 4000 --json
+dryheave case red-green cases/NAME --judge MODEL[@EFFORT] --json
+dryheave case red-green --show RED_GREEN_ID --json
+dryheave case red-green --show RED_GREEN_ID --evidence PATH_FROM_FILES --limit 4000 --json
 ```
 
-The first command returns `data.id` for a standalone immutable calibration,
-`data.calibration.status` and `data.flagged`. Calibration grades every requirement
-and optional fact on the baseline (it should be unmet) and on the reference patch
-(it should be met). A fact with a verifier runs it; the facts without one are judged
-together, one judge call per side, so `--judge` is required when such facts exist.
-`demonstrated` means every fact was unmet on the baseline and met on the reference.
-`ineffective` means a fact was met on the baseline or unmet on the reference (listed
-in `data.flagged`). `unavailable` includes unclear verdicts, verifier errors, missing
-reference patches or incomplete retained evidence. A case without graded facts is
-`not_applicable`. Verifier facts show their baseline and reference execution
-(`outcome`, `error`, `returncode` and markers); judged facts show the judge's
-observation and evidence. The `files` map lists retained output paths. Evidence reads
-use byte offsets and return `next_offset`, byte length and truncation; invalid UTF-8
-displays replacement characters while the immutable bytes and hashes remain exact.
+The first command validates the folder, returns `data.id` for an immutable red/green
+record, `data.red_green.status` and `data.flagged`, and points the store alias
+`red-green/NAME` at the record. The check grades every phase criterion, and every
+after-the-run criterion with `pass_if` or a verifier, on the starting snapshot (red:
+it should be unmet) and with `solution.patch` applied (green: it should be met).
+Rubric files and the default rubrics are not checked. A criterion with a verifier
+runs it; the criteria without one are judged together, one judge call per side, so
+`--judge` is required when such criteria exist. `passed` means every checked
+criterion was unmet on red and met on green. `failed` means a criterion was met on
+red or unmet on green (listed in `data.flagged`). `unavailable` includes unclear
+verdicts, verifier errors, a missing `solution.patch` or incomplete retained
+evidence. Verifier criteria show their red and green execution (`outcome`, `error`,
+`returncode` and markers); judged criteria show the judge's observation and evidence.
+The `evidence_files` list names retained output paths (null when the raw evidence
+is not in this store, as after importing a default bundle). Evidence reads use byte offsets and
+return `next_offset`, byte length and truncation; invalid UTF-8 displays replacement
+characters while the immutable bytes and hashes remain exact.
 
-After calibration, pilot the case with `bench`, review it with `transcript` and
+The record carries the folder's fingerprint (its `case.toml`, `source.json` and every
+file under `graders/`, plus the patches). Freezing reads `red-green/NAME` and
+refuses with "run case red-green NAME again: the case changed since its red/green
+check" when the folder no longer matches; otherwise the frozen case records the
+check as `red_green_id`. Inside a workspace, `case validate`, `case red-green` and
+`case freeze` also take the folder name under `cases/`.
+
+After freezing, pilot the case with `bench`, review it with `transcript` and
 `view`, iterate, then benchmark with `--budget-from`; the README walks through each
 command.
 
-Verifier copies use the same command/environment rules as assessment. They do
-not execute `case.setup`: required trusted tools and declared environment-name
-references must already be available. Verifier facts sharing a `suite_id` execute in frozen order on
-one copy per side; other facts get independent copies. Source repositories
-remain read-only. Commands have frozen finite time/output limits. Cancellation
+Verifier copies use the same command/environment rules as grading. They do
+not execute `start.setup`: required trusted tools and declared environment-name
+references must already be available. Verifiers sharing a `suite` execute in case
+order on one copy per side; other criteria get independent copies. Source
+repositories remain read-only. Commands have finite time/output limits. Cancellation
 stops recorded owned processes and retains working evidence under
-`STORE/calibrations/OPERATION_ID`; retrying starts a fresh calibration after
-reconciliation. Native run and assessment also reconcile interrupted calibration
+`STORE/red-green/OPERATION_ID`; retrying starts a fresh check after
+reconciliation. Native run and grading also reconcile interrupted red/green
 ownership before proceeding. Unresolved writers block evidence publication.
 
-Correct the draft/reference/verifier when calibration is unavailable or
-ineffective, validate/freeze a new case and calibrate its new ID. Old calibrations
-keep describing their original frozen bytes even when aliases or drafts change.
-A zero command exit means the record was saved; inspect its status before spend.
-Share the exact standalone record and input closure explicitly:
+Correct the folder, its verifier or its solution patch when the check is
+unavailable or failed, then check it again. Old records keep describing the folder
+content they checked even when the alias moves. A zero command exit means the record
+was saved; inspect its status before freezing. A frozen case's bundle carries its
+red/green record: verdicts, executions and judgments, without the raw verifier
+output, commands and judge requests. Those are curator-only and travel only with
+the sensitive selection, for a case, a run or a record on its own:
 
 ```sh
-dryheave export CALIBRATION_ID --include-sensitive calibration-evidence --output calibration.tar --json
-dryheave --store imported-store import calibration.tar --json
-dryheave --store imported-store case calibration CALIBRATION_ID --json
-```
-
-This export contains curator-only verifier output and hidden case inputs; it
-requires the sensitive selection. Then use profile/experiment commands and
+dryheave export RED_GREEN_ID --include-sensitive red-green-evidence --output red-green.tar --json
+dryheave --store imported-store import red-green.tar --json
+dryheave --store imported-store case red-green --show RED_GREEN_ID --json
+``` Then use profile/experiment commands and
 `dryheave-results` to compare repeated runs. Repetitions reuse frozen
-IDs with fresh subject workspaces. Retries preserve earlier attempts. New voices,
+IDs with fresh agent workspaces. Retries preserve earlier attempts. New voices,
 source selections or task content need new frozen inputs and a new experiment;
 old experiments retain their original behavior.
 
-## Freeze profiles and adaptive stand-in
+## Freeze profiles and adaptive simulated user
 
 Friendly setup does not launch agents. For the approved Haiku-default versus
 Sonnet-low configuration comparison, select explicit provider model IDs:
@@ -434,47 +447,47 @@ dryheave profile derive haiku --model claude-sonnet-4-6 --effort low --name sonn
 dryheave profile diff haiku sonnet-low --json
 dryheave experiment setup comparison --case CASE_ID \
   --profile haiku=haiku --profile sonnet-low=sonnet-low \
-  --stand-in claude --stand-in-model claude-haiku-4-5-20251001 \
-  --stand-in-max-calls 3 --stand-in-call-seconds 30 --stand-in-total-seconds 90 \
+  --simulated-user claude --simulated-user-model claude-haiku-4-5-20251001 \
+  --simulated-user-max-calls 3 --simulated-user-call-seconds 30 --simulated-user-total-seconds 90 \
   --design-approval
-dryheave run comparison --assess --json
+dryheave run comparison --grade --json
 ```
 
 These model IDs are explicit example choices, not auto-discovered current defaults.
-Calibrate CASE_ID first. `experiment setup` freezes no judge or inspector, so it
+`experiment setup` freezes no judge or inspector, so it
 accepts only a case whose facts all have verifiers. `run` ignores pilots: it has no
-`--budget-from` or budget flags, uses the default budget (60 turns, 40 stand-in
-replies, 20 inspections) capped by the stand-in's frozen call and time limits, and
+`--budget-from` or budget flags, uses the default budget (60 turns, 40 simulated user
+replies, 20 inspections) capped by the simulated user's frozen call and time limits, and
 runs the inspection loop only with `--workflow`. To match a bench pilot's setup, pass
-`--stand-in-max-calls 40 --stand-in-call-seconds 180 --stand-in-total-seconds 3600`
-and run `dryheave run comparison --workflow --assess --json`. Add only explicitly selected `--config`, `--instruction`,
+`--simulated-user-max-calls 40 --simulated-user-call-seconds 180 --simulated-user-total-seconds 3600`
+and run `dryheave run comparison --workflow --grade --json`. Add only explicitly selected `--config`, `--instruction`,
 `--skill` and `--plugin` inputs to profile creation. Both profiles retain the same
 selected bytes and runtime references. Haiku has no effort flag; deriving back
 from Sonnet needs `--model claude-haiku-4-5-20251001 --clear-effort`.
 Do not describe this as an effort-only comparison.
 
 Claude setup requires the runtime reference `CLAUDE_CODE_OAUTH_TOKEN`; no helper
-reads its value. Subjects use their native TUI and stop on native trust/auth/
-permission dialogs. The stand-in uses print mode with built-in tools disabled,
+reads its value. Agents use their native TUI and stop on native trust/auth/
+permission dialogs. The simulated user uses print mode with built-in tools disabled,
 strict empty MCP config and bounded separately owned runtime. Managed settings
 remain a recorded fidelity limit. `--design-approval` authorizes ordinary
-in-scope design conversation only; without it the policy is facts-only.
-Persona writing style never authorizes actions. `--bare` and permission bypasses
+in-scope design conversation only; without it the policy is user-knows-only.
+Voice writing style never authorizes actions. `--bare` and permission bypasses
 are not supported.
 
 For Codex 0.154.0, use `profile create terra-low --agent codex --model
 gpt-5.6-terra --effort low`, then derive only `--effort high`. New profiles disable
 plugins and bundled skills; selected config still loads. Selecting plugins needs
 `--plugins selected-plugins` and records unresolved discovery/sync limitations.
-`experiment setup ... --stand-in codex` uses a versioned trusted-native adapter,
-not a tool-free controller. `--stand-in none` explicitly freezes zero replies.
+`experiment setup ... --simulated-user codex` uses a versioned trusted-native adapter,
+not a tool-free role. `--simulated-user none` explicitly freezes zero replies.
 Legacy JSON spec commands remain supported.
 
 New native runs resolve transport from `run --tui-test`, workspace `tui_test`,
-then PATH. `run --assess` starts assessment only after complete capture and owned
+then PATH. `run --grade` starts grading only after complete capture and owned
 cleanup; it can run the experiment's frozen judge. Capture-only `run` remains
 available. A failure retains the announced run ID and evidence; use
-`run --resume RUN_ID` or `assess RUN_ID` separately. Viewing never starts models.
+`run --resume RUN_ID` or `grade RUN_ID` separately. Viewing never starts models.
 
 ## Upgrade existing operator skills
 

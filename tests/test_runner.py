@@ -17,16 +17,18 @@ from conftest import (
     ScreenUI,
     broken_then_fixed,
     live_codex_home,
+    put_changed,
+    with_section,
     workflow_benchmark,
 )
 from dryheave.cli import main
 from dryheave.drivers.models import CleanupReport, ProcessIdentity, Screen
 from dryheave.errors import ConflictError, InputError, NotFoundError
 from dryheave.experiments import create_experiment, load_experiment
-from dryheave.fixture_subject import FixtureTerminal
+from dryheave.fixture_agent import FixtureTerminal
 from dryheave.host import HostContext
 from dryheave.journals import RunStore
-from dryheave.judges import RaiseEvent
+from dryheave.judges import NudgeEvent
 from dryheave.models import ObjectKind, TrialStage
 from dryheave.runner import load_capture, run_experiment, run_status
 from dryheave.runner_attempt import _combine_cleanup
@@ -51,17 +53,17 @@ def test_fixture_clarification_capture_and_resume_without_paid_launch(store, ben
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    assert len(result.pending_assessment) == 1
-    capture = load_capture(store, result.pending_assessment[0])
-    assert (capture.mode, capture.assessment, capture.subject_completion) == (
+    assert len(result.pending_grading) == 1
+    capture = load_capture(store, result.pending_grading[0])
+    assert (capture.mode, capture.grading, capture.agent_completion) == (
         "offline-fixture",
         "pending",
-        "unassessed",
+        "ungraded",
     )
     assert (capture.accepted_turns, capture.delivery_attempts, capture.stop_reason) == (
         2,
         2,
-        "stand_in_stop",
+        "simulated_user_stop",
     )
     assert [item.text for item in capture.dialogue] == [
         "Fix the greeting; ask me which punctuation.",
@@ -71,9 +73,7 @@ def test_fixture_clarification_capture_and_resume_without_paid_launch(store, ben
     ]
     assert capture.workspace.complete
     assert capture.cleanup.known_writers_stopped and capture.cleanup.logs_drained
-    assert (
-        store.read_blob(result.pending_assessment[0], "workspace/added.txt") == b"new task file\n"
-    )
+    assert store.read_blob(result.pending_grading[0], "workspace/added.txt") == b"new task file\n"
     resumed = run_experiment(store, resume=result.run_id, host=HOST)
     assert resumed == result
     retry = run_experiment(
@@ -83,8 +83,38 @@ def test_fixture_clarification_capture_and_resume_without_paid_launch(store, ben
         host=HOST,
     )
     assert len(retry.attempts) == 2
-    assert len(retry.pending_assessment) == 2
+    assert len(retry.pending_grading) == 2
     assert len({state.workspace for state in retry.attempts}) == 2
+
+
+@pytest.mark.integration
+def test_a_fixture_run_lays_out_its_attempt_folders_by_role(store, benchmark):
+    from dryheave.grading import grade_run
+
+    result = run_experiment(
+        store,
+        create_experiment(store, benchmark),
+        options=RunOptions(mode="offline-fixture"),
+        host=HOST,
+    )
+    grade_run(store, result.run_id)
+    (attempt,) = result.attempts
+    root = store.root / "runs" / result.run_id / "attempts" / attempt.attempt_id
+    capture = load_capture(store, result.pending_grading[0])
+    assert sorted(path.name for path in root.iterdir()) == [
+        "agent-home",
+        "grading",
+        "scratch",
+        "setup",
+        "simulated-user",
+        "terminal",
+        "workspace",
+    ]
+    assert sorted({"/".join(name.split("/")[:2]) for name in capture.evidence_files}) == [
+        "evidence/setup",
+        "evidence/simulated-user",
+        "evidence/terminal",
+    ]
 
 
 @pytest.mark.integration
@@ -106,7 +136,7 @@ def test_journal_ahead_of_checkpoint_recovery_preserves_launch_intent(
     result = run_experiment(store, resume=run_id, host=HOST)
     assert len(result.attempts) == 1
     assert result.attempts[0].launch_attempted
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert (capture.stop_reason, capture.accepted_turns) == ("interrupted", 0)
     assert not capture.workspace.complete
 
@@ -123,7 +153,7 @@ def test_conflicting_resume_and_tampered_capture_map_rejected(store, benchmark):
     other = create_experiment(store, benchmark.model_copy(update={"seed": 3}))
     with pytest.raises(ConflictError, match="differs"):
         run_experiment(store, other, resume=result.run_id, host=HOST)
-    captured = load_capture(store, result.pending_assessment[0])
+    captured = load_capture(store, result.pending_grading[0])
     bad = store.put(ObjectKind.CAPTURE, captured, references=(identifier,))
     with pytest.raises((InputError, NotFoundError)):
         load_capture(store, bad)
@@ -160,11 +190,10 @@ def test_cli_experiment_to_capture_and_status(store, benchmark, tmp_path, capsys
     result = json.loads(capsys.readouterr().out)["data"]
     assert main([*prefix, "run", "--status", result["run_id"]]) == 0
     assert (
-        json.loads(capsys.readouterr().out)["data"]["pending_assessment"]
-        == result["pending_assessment"]
+        json.loads(capsys.readouterr().out)["data"]["pending_grading"] == result["pending_grading"]
     )
-    assert main([*prefix, "capture", result["pending_assessment"][0]]) == 0
-    assert json.loads(capsys.readouterr().out)["data"]["capture"]["assessment"] == "pending"
+    assert main([*prefix, "capture", result["pending_grading"][0]]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["capture"]["grading"] == "pending"
 
 
 def test_native_requires_explicit_short_runtime(store, benchmark):
@@ -255,20 +284,20 @@ def test_new_cli_run_uses_workspace_runtime_only_for_native(
 
 
 @pytest.mark.integration
-def test_turn_and_controller_budgets_stop_further_submission(store, benchmark):
-    from dryheave.controller_models import RoleBudget
+def test_turn_and_role_budgets_stop_further_submission(store, benchmark):
+    from dryheave.role_models import RoleBudget
 
-    recipe = benchmark.stand_in.model_copy(update={"budget": RoleBudget(max_calls=0)})
-    identifier = create_experiment(store, benchmark.model_copy(update={"stand_in": recipe}))
+    recipe = benchmark.simulated_user.model_copy(update={"budget": RoleBudget(max_calls=0)})
+    identifier = create_experiment(store, benchmark.model_copy(update={"simulated_user": recipe}))
     result = run_experiment(
         store,
         identifier,
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
-    assert (capture.stop_reason, capture.accepted_turns, capture.controller_calls) == (
-        "controller_budget",
+    capture = load_capture(store, result.pending_grading[0])
+    assert (capture.stop_reason, capture.accepted_turns, capture.role_calls) == (
+        "role_budget",
         1,
         (),
     )
@@ -277,7 +306,7 @@ def test_turn_and_controller_budgets_stop_further_submission(store, benchmark):
 @pytest.mark.integration
 def test_stop_writers_then_capture_reads_their_final_bytes(store, benchmark, monkeypatch):
 
-    from dryheave.fixture_subject import FixtureTerminal
+    from dryheave.fixture_agent import FixtureTerminal
 
     original = FixtureTerminal.close
 
@@ -294,14 +323,14 @@ def test_stop_writers_then_capture_reads_their_final_bytes(store, benchmark, mon
         host=HOST,
     )
     assert (
-        store.read_blob(result.pending_assessment[0], "workspace/last-write.txt")
+        store.read_blob(result.pending_grading[0], "workspace/last-write.txt")
         == b"written during owned shutdown"
     )
 
 
 @pytest.mark.integration
-def test_controller_intent_is_interrupted_on_recovery_without_reexecution(store, benchmark):
-    from dryheave.controller_models import RoleCall
+def test_role_intent_is_interrupted_on_recovery_without_reexecution(store, benchmark):
+    from dryheave.role_models import RoleCall
 
     identifier = create_experiment(store, benchmark)
     experiment = load_experiment(store, identifier)
@@ -319,7 +348,7 @@ def test_controller_intent_is_interrupted_on_recovery_without_reexecution(store,
             )
         )
     result = run_experiment(store, resume=run_id, host=HOST)
-    call = load_capture(store, result.pending_assessment[0]).controller_calls[0]
+    call = load_capture(store, result.pending_grading[0]).role_calls[0]
     assert (call.call_id, call.status, call.usage, call.cost, call.elapsed_seconds) == (
         "possibly-paid",
         "interrupted",
@@ -330,7 +359,7 @@ def test_controller_intent_is_interrupted_on_recovery_without_reexecution(store,
 
 
 @pytest.mark.integration
-def test_permission_dialog_stops_without_a_stand_in_call(store, benchmark):
+def test_permission_dialog_stops_without_a_simulated_user_call(store, benchmark):
     turn = benchmark.fixture[0].model_copy(update={"state": "approval"})
     result = run_experiment(
         store,
@@ -338,9 +367,9 @@ def test_permission_dialog_stops_without_a_stand_in_call(store, benchmark):
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "needs_input"
-    assert capture.controller_calls == ()
+    assert capture.role_calls == ()
 
 
 @pytest.mark.integration
@@ -363,15 +392,15 @@ def test_native_and_run_locks_prevent_duplicate_work(store, benchmark):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("interrupted", [False, True])
-def test_controller_cleanup_failure_preserves_capture_after_fresh_reconciliation(
+def test_role_cleanup_failure_preserves_capture_after_fresh_reconciliation(
     store, benchmark, monkeypatch, interrupted
 ):
     import sys
 
-    from dryheave.controller_models import ControllerRecipe
     from dryheave.drivers.artifacts import ArtifactWriter
     from dryheave.models import CommandSpec
     from dryheave.process_ownership import ProcessOwner
+    from dryheave.role_models import RoleRecipe
 
     class DeniedOwner(ProcessOwner):
         def stop(self, *, timeout, terminal_closed):
@@ -388,17 +417,17 @@ def test_controller_cleanup_failure_preserves_capture_after_fresh_reconciliation
 
     def interrupt(writer, name, value):
         result = record(writer, name, value)
-        if interrupted and name == "cleanup" and "controller" in writer.root.parts:
+        if interrupted and name == "cleanup" and "simulated-user" in writer.root.parts:
             raise KeyboardInterrupt
         return result
 
     def capture(*args):
         pytest.fail("A live writer must prevent final file snapshotting.")
 
-    monkeypatch.setattr("dryheave.controllers.ProcessOwner", DeniedOwner)
+    monkeypatch.setattr("dryheave.role_calls.ProcessOwner", DeniedOwner)
     monkeypatch.setattr(ArtifactWriter, "record", interrupt)
-    monkeypatch.setattr("dryheave.runner_attempt.capture_workspace", capture)
-    recipe = ControllerRecipe(
+    monkeypatch.setattr("dryheave.runner_attempt.save_files", capture)
+    recipe = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         command=CommandSpec(
@@ -406,7 +435,7 @@ def test_controller_cleanup_failure_preserves_capture_after_fresh_reconciliation
         ),
     )
     identifier = create_experiment(
-        store, benchmark.model_copy(update={"stand_in": recipe, "repetitions": 2})
+        store, benchmark.model_copy(update={"simulated_user": recipe, "repetitions": 2})
     )
     result = run_experiment(
         store,
@@ -415,8 +444,8 @@ def test_controller_cleanup_failure_preserves_capture_after_fresh_reconciliation
         host=HOST,
     )
     assert len(result.attempts) == len(result.unstarted_trials) == 1
-    captured = load_capture(store, result.pending_assessment[0])
-    call = captured.controller_calls[0]
+    captured = load_capture(store, result.pending_grading[0])
+    call = captured.role_calls[0]
     assert call.status == ("interrupted" if interrupted else "failed")
     assert captured.cleanup.terminal_closed
     assert captured.cleanup.known_writers_stopped is False
@@ -435,7 +464,7 @@ def test_controller_cleanup_failure_preserves_capture_after_fresh_reconciliation
     assert len(resumed.attempts) == 3
     assert resumed.unstarted_trials == ()
     assert resumed.attempts[0].capture_id == result.attempts[0].capture_id
-    assert load_capture(store, result.pending_assessment[0]) == captured
+    assert load_capture(store, result.pending_grading[0]) == captured
     journal = RunStore(store.root).inspect(result.run_id)
     fresh = [
         event
@@ -444,12 +473,12 @@ def test_controller_cleanup_failure_preserves_capture_after_fresh_reconciliation
         and event.attempt_id == result.attempts[0].attempt_id
     ]
     assert fresh[-1].data["known_writers_stopped"] is True
-    from dryheave.assessments import assess_run
-    from dryheave.integrity import load_assessment
+    from dryheave.grading import grade_run
+    from dryheave.integrity import load_grading
 
-    historical = load_assessment(store, assess_run(store, result.run_id)[0])
-    assert historical.eligible is False
-    assert "cleanup_unresolved" in historical.exclusion_reasons
+    historical = load_grading(store, grade_run(store, result.run_id)[0])
+    assert historical.counted is False
+    assert "cleanup_unresolved" in historical.not_counted_reasons
 
 
 @pytest.mark.integration
@@ -465,7 +494,7 @@ def test_load_capture_batch_traversal_does_not_grow_per_file(store, benchmark, m
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    identifier = summary.pending_assessment[0]
+    identifier = summary.pending_grading[0]
     original = store._manifest
     visits = []
 
@@ -480,11 +509,11 @@ def test_load_capture_batch_traversal_does_not_grow_per_file(store, benchmark, m
 
 
 @pytest.mark.integration
-def test_a_failed_stand_in_call_is_retried_once(store, benchmark, tmp_path):
+def test_a_failed_simulated_user_call_is_retried_once(store, benchmark, tmp_path):
     import sys
 
-    from dryheave.controller_models import ControllerRecipe
     from dryheave.models import CommandSpec
+    from dryheave.role_models import RoleRecipe
 
     marker = tmp_path / "failed-once"
     script = (
@@ -493,21 +522,21 @@ def test_a_failed_stand_in_call_is_retried_once(store, benchmark, tmp_path):
         "if not marker.exists():\n    marker.touch()\n    sys.exit(3)\n"
         'print(\'{"decision":{"action":"stop","reason":"done"}}\')\n'
     )
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         command=CommandSpec(argv=(sys.executable, "-c", script)),
     )
-    identifier = create_experiment(store, benchmark.model_copy(update={"stand_in": recipe}))
+    identifier = create_experiment(store, benchmark.model_copy(update={"simulated_user": recipe}))
     result = run_experiment(
         store,
         identifier,
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    captured = load_capture(store, result.pending_assessment[0])
-    assert [call.status for call in captured.controller_calls] == ["failed", "completed"]
-    assert captured.stop_reason == "stand_in_stop"
+    captured = load_capture(store, result.pending_grading[0])
+    assert [call.status for call in captured.role_calls] == ["failed", "completed"]
+    assert captured.stop_reason == "simulated_user_stop"
 
 
 def test_attempt_errors_name_their_type_and_origin():
@@ -529,12 +558,10 @@ def test_setup_spawning_many_processes_journals_a_bounded_number_of_ownership_ev
     import math
     import sys
 
-    from dryheave.cases import load_frozen_case
     from dryheave.models import CommandSpec
     from dryheave.process_ownership import PUBLISH_INTERVAL
 
     case_id = store.resolve("task")
-    case = load_frozen_case(store, case_id)
     script = (
         "import subprocess,sys,time\n"
         "children=[]\n"
@@ -543,16 +570,8 @@ def test_setup_spawning_many_processes_journals_a_bounded_number_of_ownership_ev
         " time.sleep(.03)\n"
         "[child.wait() for child in children]\n"
     )
-    frozen = store.put(
-        ObjectKind.CASE,
-        case.model_copy(
-            update={
-                "setup": (CommandSpec(argv=(sys.executable, "-c", script), timeout_seconds=30),)
-            }
-        ),
-        files=store.read_blobs(case_id),
-        references=(case.persona_id, case.repository_id),
-    )
+    setup = (CommandSpec(argv=(sys.executable, "-c", script), timeout_seconds=30),)
+    frozen = put_changed(store, case_id, lambda case: with_section(case, "start", setup=setup))
     identifier = create_experiment(store, benchmark.model_copy(update={"cases": (frozen,)}))
     result = run_experiment(
         store,
@@ -586,17 +605,17 @@ def inspections(store, run_id, attempt_id):
 
 
 def raises(store, run_id, attempt_id):
-    from dryheave.workflow import raise_events
+    from dryheave.workflow import nudge_events
 
-    return raise_events(RunStore(store.root).inspect(run_id).events, attempt_id)
+    return nudge_events(RunStore(store.root).inspect(run_id).events, attempt_id)
 
 
 @pytest.mark.integration
 def test_default_workflow_inspects_once_then_grading_runs_its_own_judge(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.assessments import assess_run
-    from dryheave.integrity import load_assessment
+    from dryheave.grading import grade_run
+    from dryheave.integrity import load_grading
 
     draft, inspector = workflow_benchmark(store, graded_benchmark, tmp_path)
     result = run_experiment(
@@ -605,26 +624,26 @@ def test_default_workflow_inspects_once_then_grading_runs_its_own_judge(
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
     assert (capture.workflow.steps, capture.workflow.position) == ((), 0)
     assert workflow_events(capture) == [("inspect", "passed")]
-    (inspected,) = [call for call in capture.controller_calls if call.role == "judge"]
+    (inspected,) = [call for call in capture.role_calls if call.role == "judge"]
     assert inspected.status == "completed"
     assert capture.workflow.events[0].call_ids == (inspected.call_id,)
     assert capture.workflow.events[0].seconds > 0
     (record,) = inspections(store, result.run_id, capture.attempt_id)
-    assert record.inspection_id == capture.workflow.events[0].step_id
-    assert [(item.fact_id, item.verdict) for item in record.result.judgments] == [
+    assert record.inspection_id == capture.workflow.events[0].follow_up_id
+    assert [(item.criterion_id, item.verdict) for item in record.result.judgments] == [
         ("punctuation", "met"),
         ("interface", "met"),
     ]
     (sent,) = [json.loads(path.read_text()) for path in inspector.glob("request-*.json")]
-    assert [item["fact_id"] for item in sent["facts"]] == ["interface"]
+    assert [item["criterion_id"] for item in sent["criteria"]] == ["interface"]
     assert {"role": "assistant", "text": "Which punctuation?"} in sent["transcript"]
     assert any(name.startswith("evidence/inspection/") for name in capture.evidence_files)
 
-    assessment = load_assessment(store, assess_run(store, result.run_id)[0])
+    grading = load_grading(store, grade_run(store, result.run_id)[0])
     journal = RunStore(store.root).inspect(result.run_id)
     graded = [
         event.data["call_id"]
@@ -632,22 +651,24 @@ def test_default_workflow_inspects_once_then_grading_runs_its_own_judge(
         if event.event == "judge-result" and event.attempt_id == capture.attempt_id
     ]
     assert len(graded) == 2
-    assert [(item.fact_id, item.verdict, item.source) for item in assessment.facts] == [
+    assert [
+        (item.criterion_id, item.verdict, item.source) for item in grading.criteria if item.verdict
+    ] == [
         ("punctuation", "met", "verifier"),
         ("interface", "met", "judge"),
     ]
-    assert (assessment.outcome, assessment.outcome_reason) == ("pass", "all_met")
-    quality = next(item for item in assessment.criteria if item.criterion_id == "quality")
+    assert (grading.outcome, grading.outcome_reason) == ("pass", "all_met")
+    quality = next(item for item in grading.criteria if item.criterion_id == "quality")
     assert quality.outcome == "pass"
-    judge = next(item for item in assessment.roles if item.role == "judge")
+    judge = next(item for item in grading.roles if item.role == "judge")
     assert {record.identity for record in judge.records} == {*graded, inspected.call_id}
-    stand_in = next(item for item in assessment.roles if item.role == "stand_in")
-    assert inspected.call_id not in {record.identity for record in stand_in.records}
+    simulated_user = next(item for item in grading.roles if item.role == "simulated_user")
+    assert inspected.call_id not in {record.identity for record in simulated_user.records}
 
 
 @pytest.mark.integration
 def test_failed_inspection_sends_a_fix_request_then_passes(store, graded_benchmark, tmp_path):
-    from dryheave.controller_models import FIX_IT_INSTRUCTION
+    from dryheave.role_models import FIX_IT_INSTRUCTION
 
     draft, _ = workflow_benchmark(store, graded_benchmark, tmp_path)
     result = run_experiment(
@@ -656,14 +677,14 @@ def test_failed_inspection_sends_a_fix_request_then_passes(store, graded_benchma
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
-    assert [call.role for call in capture.controller_calls] == [
-        "stand_in",
-        "stand_in",
+    assert [call.role for call in capture.role_calls] == [
+        "simulated_user",
+        "simulated_user",
         "judge",
-        "stand_in",
-        "stand_in",
+        "simulated_user",
+        "simulated_user",
         "judge",
     ]
     assert workflow_events(capture) == [
@@ -673,41 +694,40 @@ def test_failed_inspection_sends_a_fix_request_then_passes(store, graded_benchma
     ]
     failed, requested, _ = capture.workflow.events
     assert failed.failed_criteria == requested.failed_criteria == ("punctuation",)
-    assert requested.step_id == "fix"
-    fix_call = capture.controller_calls[3]
+    assert requested.follow_up_id == "fix"
+    fix_call = capture.role_calls[3]
     assert requested.call_ids == (fix_call.call_id,)
     assert fix_call.decision.text == FIX_REPLY
     assert capture.dialogue[-2].text == FIX_REPLY
     assert raises(store, result.run_id, capture.attempt_id) == (
-        RaiseEvent(
+        NudgeEvent(
             call_id=fix_call.call_id,
             phase="fix",
-            fact_ids=("punctuation",),
+            criterion_ids=("punctuation",),
             cited=("interface",),
             cause="fix_request",
             turn=requested.turn,
         ),
     )
     assert requested.turn == 2
-    blobs = store.read_blobs(result.pending_assessment[0])
-    request = json.loads(blobs[f"evidence/controller/{fix_call.call_id}/000001-request.json"])
+    blobs = store.read_blobs(result.pending_grading[0])
+    request = json.loads(blobs[f"evidence/simulated-user/{fix_call.call_id}/000001-request.json"])
     assert request["instruction"] == FIX_IT_INSTRUCTION
-    assert request["inspection"] == [
+    assert request["nudges"] == [
         {
-            "fact_id": "punctuation",
-            "text": "Use a comma after Hello.",
-            "observation": "Use a comma after Hello. (failed)",
+            "criterion_id": "punctuation",
+            "user_knows": "Use a comma after Hello.",
+            "outcome": "not met",
         }
     ]
-    assert "check" not in json.dumps(request["inspection"])
 
 
 @pytest.mark.integration
-def test_a_stand_in_that_keeps_stopping_on_findings_gets_a_corrected_retry_then_a_fallback(
+def test_a_simulated_user_that_keeps_stopping_on_findings_gets_a_corrected_retry_then_a_fallback(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.controller_models import ScriptStep, StandInDecision
     from dryheave.experiment_models import FixtureTurn
+    from dryheave.role_models import ScriptStep, SimulatedUserDecision
     from dryheave.runner_attempt import FALLBACK_FIX_REPLY, STOP_CORRECTION
 
     draft, _ = workflow_benchmark(store, graded_benchmark, tmp_path)
@@ -715,9 +735,9 @@ def test_a_stand_in_that_keeps_stopping_on_findings_gets_a_corrected_retry_then_
     stop = ScriptStep(
         match="contains",
         assistant="Done.",
-        decision=StandInDecision(action="stop", reason="Looks done to me."),
+        decision=SimulatedUserDecision(action="stop", reason="Looks done to me."),
     )
-    script = fixed.stand_in.script
+    script = fixed.simulated_user.script
     stubborn = fixed.model_copy(
         update={
             "fixture": (
@@ -728,7 +748,7 @@ def test_a_stand_in_that_keeps_stopping_on_findings_gets_a_corrected_retry_then_
                     files={"greet.py": FIXED_GREETING},
                 ),
             ),
-            "stand_in": fixed.stand_in.model_copy(
+            "simulated_user": fixed.simulated_user.model_copy(
                 update={"script": (*script[:2], stop, stop, script[3])}
             ),
         }
@@ -739,29 +759,27 @@ def test_a_stand_in_that_keeps_stopping_on_findings_gets_a_corrected_retry_then_
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
     assert workflow_events(capture) == [
         ("inspect", "failed"),
         ("inspect", "fix_requested"),
         ("inspect", "passed"),
     ]
-    first, retried = [
-        call for call in capture.controller_calls if call.error == "stop_with_findings"
-    ]
-    blobs = store.read_blobs(result.pending_assessment[0])
+    first, retried = [call for call in capture.role_calls if call.error == "stop_with_findings"]
+    blobs = store.read_blobs(result.pending_grading[0])
 
     def request(call):
-        return json.loads(blobs[f"evidence/controller/{call.call_id}/000001-request.json"])
+        return json.loads(blobs[f"evidence/simulated-user/{call.call_id}/000001-request.json"])
 
     assert "correction" not in request(first)
     assert request(retried)["correction"] == STOP_CORRECTION
     assert capture.dialogue[-2].text == FALLBACK_FIX_REPLY
     journal = RunStore(store.root).inspect(result.run_id)
-    (fallback,) = [event for event in journal.events if event.event == "stand-in-fallback"]
+    (fallback,) = [event for event in journal.events if event.event == "simulated-user-fallback"]
     assert fallback.data["text"] == FALLBACK_FIX_REPLY
     (raised,) = raises(store, result.run_id, capture.attempt_id)
-    assert (raised.call_id, raised.phase, raised.fact_ids, raised.cited, raised.cause) == (
+    assert (raised.call_id, raised.phase, raised.criterion_ids, raised.cited, raised.cause) == (
         retried.call_id,
         "fix",
         ("punctuation",),
@@ -771,7 +789,7 @@ def test_a_stand_in_that_keeps_stopping_on_findings_gets_a_corrected_retry_then_
 
 
 @pytest.mark.integration
-def test_exhausted_stand_in_budget_keeps_its_stop_reason_and_progress(
+def test_exhausted_simulated_user_budget_keeps_its_stop_reason_and_progress(
     store, graded_benchmark, tmp_path
 ):
     draft, _ = workflow_benchmark(store, graded_benchmark, tmp_path)
@@ -781,27 +799,27 @@ def test_exhausted_stand_in_budget_keeps_its_stop_reason_and_progress(
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
-    assert capture.stop_reason == "controller_budget"
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "role_budget"
     assert workflow_events(capture) == [("inspect", "failed"), ("inspect", "fix_requested")]
     assert capture.workflow.position == 0
     assert capture.accepted_turns == 3
 
 
 @pytest.mark.integration
-def test_the_stand_in_reply_budget_ends_the_attempt_with_its_own_stop_reason(
+def test_the_simulated_user_reply_budget_ends_the_attempt_with_its_own_stop_reason(
     store, graded_benchmark, tmp_path
 ):
     draft, _ = workflow_benchmark(store, graded_benchmark, tmp_path)
     result = run_experiment(
         store,
         create_experiment(store, broken_then_fixed(draft, max_calls=10)),
-        options=workflow_options(stand_in_replies=3),
+        options=workflow_options(max_user_replies=3),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
-    assert capture.stop_reason == "stand_in_budget"
-    assert [call.role for call in capture.controller_calls].count("stand_in") == 3
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "simulated_user_budget"
+    assert [call.role for call in capture.role_calls].count("simulated_user") == 3
     assert capture.accepted_turns == 3
 
 
@@ -816,32 +834,27 @@ def test_the_turn_budget_ends_the_attempt_with_its_own_stop_reason(
         options=workflow_options(max_turns=2),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "turn_budget"
     assert capture.accepted_turns == 2
     assert inspections(store, result.run_id, capture.attempt_id) == ()
 
 
-README_FACT = {
-    "fact_id": "readme",
-    "phase": "docs",
-    "text": "Mention the comma in the README.",
-    "check": "README.md says greetings put a comma after Hello.",
-    "curator_authored": True,
+README_CRITERION = {
+    "id": "readme",
+    "must": True,
+    "user_knows": "Mention the comma in the README.",
+    "pass_if": "README.md says greetings put a comma after Hello.",
 }
+DOCS_FOLLOW_UP = ("fix", ({"prompt": "Update the docs."},))
 
 
 def docs_draft(store, graded_benchmark, tmp_path, **changes):
-    from dryheave.cases import PromptStep
-    from dryheave.controller_models import ScriptStep, StandInDecision
     from dryheave.experiment_models import FixtureTurn
+    from dryheave.role_models import ScriptStep, SimulatedUserDecision
 
     draft, inspector = workflow_benchmark(
-        store,
-        graded_benchmark,
-        tmp_path,
-        workflow=(PromptStep(after_phase="fix", step_id="docs", prompt="Update the docs."),),
-        **changes,
+        store, graded_benchmark, tmp_path, follow_ups=(DOCS_FOLLOW_UP,), **changes
     )
     return draft.model_copy(
         update={
@@ -853,13 +866,13 @@ def docs_draft(store, graded_benchmark, tmp_path, **changes):
                     files={"README.md": "Greets with a comma.\n"},
                 ),
             ),
-            "stand_in": draft.stand_in.model_copy(
+            "simulated_user": draft.simulated_user.model_copy(
                 update={
                     "script": (
-                        *draft.stand_in.script,
+                        *draft.simulated_user.script,
                         ScriptStep(
                             assistant="Docs updated.",
-                            decision=StandInDecision(action="stop", reason="Docs are done."),
+                            decision=SimulatedUserDecision(action="stop", reason="Docs are done."),
                         ),
                     )
                 }
@@ -879,15 +892,15 @@ def test_prompt_step_is_delivered_between_the_opening_and_closing_inspections(
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
-    assert (capture.workflow.steps, capture.workflow.position) == (("docs",), 1)
+    assert (capture.workflow.steps, capture.workflow.position) == (("fix-follow-up-1",), 1)
     assert [(item.kind, item.outcome, item.turn) for item in capture.workflow.events] == [
         ("inspect", "passed", 2),
         ("prompt", "sent", 2),
         ("inspect", "passed", 3),
     ]
-    assert capture.workflow.events[1].step_id == "docs"
+    assert capture.workflow.events[1].follow_up_id == "fix-follow-up-1"
     assert capture.dialogue[-2].text == "Update the docs."
     assert len(list(inspector.glob("request-*.json"))) == 2
 
@@ -903,7 +916,7 @@ def test_the_inspection_budget_stops_the_workflow_before_its_closing_inspection(
         options=workflow_options(max_inspections=1),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "inspection_budget"
     assert workflow_events(capture) == [("inspect", "passed"), ("prompt", "sent")]
     assert len(list(inspector.glob("request-*.json"))) == 1
@@ -916,14 +929,14 @@ def two_phases(store, graded_benchmark, tmp_path, outcomes):
         graded_benchmark,
         tmp_path,
         outcomes=outcomes,
-        facts=(README_FACT,),
-        phases=("fix", "docs"),
+        criteria=(("docs", README_CRITERION),),
+        phases=({"name": "docs"},),
     )
 
 
 def requested_facts(inspector):
     return [
-        [item["fact_id"] for item in json.loads(path.read_text())["facts"]]
+        [item["criterion_id"] for item in json.loads(path.read_text())["criteria"]]
         for path in sorted(inspector.glob("request-*.json"))
     ]
 
@@ -936,7 +949,7 @@ def test_a_met_phase_fires_its_prompt_step_and_the_next_phase_is_then_inspected(
     result = run_experiment(
         store, create_experiment(store, draft), options=workflow_options(), host=HOST
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
     assert workflow_events(capture) == [
         ("inspect", "passed"),
@@ -952,27 +965,23 @@ def test_a_met_phase_fires_its_prompt_step_and_the_next_phase_is_then_inspected(
 def test_an_earlier_phase_regression_is_raised_before_the_next_prompt_step(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.cases import PromptStep
-    from dryheave.controller_models import RoleBudget, ScriptStep, StandInDecision
     from dryheave.experiment_models import FixtureTurn
+    from dryheave.role_models import RoleBudget, ScriptStep, SimulatedUserDecision
 
     draft, _ = workflow_benchmark(
         store,
         graded_benchmark,
         tmp_path,
         outcomes=({"readme": "fail"}, {"interface": "fail"}, "pass"),
-        facts=(README_FACT,),
-        phases=("fix", "docs"),
-        workflow=(
-            PromptStep(after_phase="fix", step_id="docs", prompt="Update the docs."),
-            PromptStep(after_phase="docs", step_id="summary", prompt="Summarize the change."),
-        ),
+        criteria=(("docs", README_CRITERION),),
+        phases=({"name": "docs"},),
+        follow_ups=(DOCS_FOLLOW_UP, ("docs", ({"prompt": "Summarize the change."},))),
     )
     restore = "Calling greet with two names fails now."
 
     def stop(assistant):
         return ScriptStep(
-            assistant=assistant, decision=StandInDecision(action="stop", reason="Done.")
+            assistant=assistant, decision=SimulatedUserDecision(action="stop", reason="Done.")
         )
 
     draft = draft.model_copy(
@@ -983,15 +992,15 @@ def test_an_earlier_phase_regression_is_raised_before_the_next_prompt_step(
                 FixtureTurn(prompt=restore, assistant="Interface restored."),
                 FixtureTurn(prompt="Summarize the change.", assistant="Summary written."),
             ),
-            "stand_in": draft.stand_in.model_copy(
+            "simulated_user": draft.simulated_user.model_copy(
                 update={
                     "budget": RoleBudget(max_calls=8),
                     "script": (
-                        *draft.stand_in.script,
+                        *draft.simulated_user.script,
                         stop("Docs updated."),
                         ScriptStep(
                             assistant="Docs updated.",
-                            decision=StandInDecision(
+                            decision=SimulatedUserDecision(
                                 action="reply", text=restore, reason="It broke for me."
                             ),
                         ),
@@ -1005,18 +1014,20 @@ def test_an_earlier_phase_regression_is_raised_before_the_next_prompt_step(
     result = run_experiment(
         store, create_experiment(store, draft), options=workflow_options(), host=HOST
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
-    assert [(item.kind, item.outcome, item.step_id) for item in capture.workflow.events][1:] == [
-        ("prompt", "sent", "docs"),
-        ("inspect", "failed", capture.workflow.events[2].step_id),
+    assert [(item.kind, item.outcome, item.follow_up_id) for item in capture.workflow.events][
+        1:
+    ] == [
+        ("prompt", "sent", "fix-follow-up-1"),
+        ("inspect", "failed", capture.workflow.events[2].follow_up_id),
         ("inspect", "fix_requested", "fix"),
-        ("inspect", "passed", capture.workflow.events[4].step_id),
-        ("prompt", "sent", "summary"),
-        ("inspect", "passed", capture.workflow.events[6].step_id),
+        ("inspect", "passed", capture.workflow.events[4].follow_up_id),
+        ("prompt", "sent", "docs-follow-up-1"),
+        ("inspect", "passed", capture.workflow.events[6].follow_up_id),
     ]
     (raised,) = raises(store, result.run_id, capture.attempt_id)
-    assert (raised.phase, raised.fact_ids, raised.turn) == ("fix", ("interface",), 3)
+    assert (raised.phase, raised.criterion_ids, raised.turn) == ("fix", ("interface",), 3)
     assert raised.turn == capture.workflow.events[3].turn
 
 
@@ -1030,11 +1041,11 @@ def test_an_unclear_fact_is_judged_again_alone_and_still_unclear_does_not_block(
     result = run_experiment(
         store, create_experiment(store, draft), options=workflow_options(), host=HOST
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
     assert requested_facts(inspector) == [["interface"], ["interface"]]
     (record,) = inspections(store, result.run_id, capture.attempt_id)
-    assert [(item.fact_id, item.verdict) for item in record.result.judgments] == [
+    assert [(item.criterion_id, item.verdict) for item in record.result.judgments] == [
         ("punctuation", "met"),
         ("interface", "unclear"),
     ]
@@ -1053,13 +1064,13 @@ def test_an_unclear_fact_is_judged_unmet_on_its_second_look(store, graded_benchm
     result = run_experiment(
         store,
         create_experiment(store, draft),
-        options=workflow_options(stand_in_replies=2),
+        options=workflow_options(max_user_replies=2),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     (record,) = inspections(store, result.run_id, capture.attempt_id)
     assert record.result.judgments[1].verdict == "unmet"
-    assert capture.stop_reason == "stand_in_budget"
+    assert capture.stop_reason == "simulated_user_budget"
     assert capture.workflow.events[0].failed_criteria == ("interface",)
 
 
@@ -1074,12 +1085,12 @@ def test_a_later_phase_is_never_reached_while_an_earlier_one_stays_unmet(
         options=workflow_options(max_turns=3),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "turn_budget"
     assert workflow_events(capture) == [("inspect", "failed"), ("inspect", "fix_requested")]
     assert capture.workflow.events[0].failed_criteria == ("punctuation", "readme")
     (raised,) = raises(store, result.run_id, capture.attempt_id)
-    assert (raised.phase, raised.fact_ids) == ("fix", ("punctuation",))
+    assert (raised.phase, raised.criterion_ids) == ("fix", ("punctuation",))
     assert capture.workflow.position == 0
 
 
@@ -1099,15 +1110,11 @@ def claude_profile(store) -> str:
 def slash_draft(
     store, graded_benchmark, tmp_path, prompt="/code-review --quick", typed="/code-review --quick"
 ):
-    from dryheave.cases import PromptStep
-    from dryheave.controller_models import ScriptStep, StandInDecision
     from dryheave.experiment_models import FixtureTurn
+    from dryheave.role_models import ScriptStep, SimulatedUserDecision
 
     draft, _ = workflow_benchmark(
-        store,
-        graded_benchmark,
-        tmp_path,
-        workflow=(PromptStep(after_phase="fix", step_id="review", prompt=prompt),),
+        store, graded_benchmark, tmp_path, follow_ups=(("fix", ({"prompt": prompt},)),)
     )
     return draft.model_copy(
         update={
@@ -1115,13 +1122,13 @@ def slash_draft(
                 *draft.fixture,
                 FixtureTurn(prompt=typed, assistant="Review clean."),
             ),
-            "stand_in": draft.stand_in.model_copy(
+            "simulated_user": draft.simulated_user.model_copy(
                 update={
                     "script": (
-                        *draft.stand_in.script,
+                        *draft.simulated_user.script,
                         ScriptStep(
                             assistant="Review clean.",
-                            decision=StandInDecision(action="stop", reason="Reviewed."),
+                            decision=SimulatedUserDecision(action="stop", reason="Reviewed."),
                         ),
                     )
                 }
@@ -1146,21 +1153,21 @@ def test_slash_prompt_step_is_delivered_as_a_curated_native_command(
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
     assert [(event.kind, event.outcome) for event in capture.workflow.events] == [
         ("inspect", "passed"),
         ("prompt", "sent"),
         ("inspect", "passed"),
     ]
-    assert capture.workflow.events[1].step_id == "review"
+    assert capture.workflow.events[1].follow_up_id == "fix-follow-up-1"
     assert sorted(capture.workflow.events[1].model_dump(mode="json")) == [
         "call_ids",
         "failed_criteria",
+        "follow_up_id",
         "kind",
         "outcome",
         "seconds",
-        "step_id",
         "turn",
     ]
     journal = RunStore(store.root).inspect(result.run_id)
@@ -1242,7 +1249,7 @@ def test_slash_prompt_step_is_delivered_to_codex_as_its_skill_mention(
         options=workflow_options(),
         host=HostContext({"CODEX_HOME": str(home)}, tmp_path),
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
     assert [
         (event.kind, event.outcome, event.delivered_text) for event in capture.workflow.events
@@ -1251,7 +1258,7 @@ def test_slash_prompt_step_is_delivered_to_codex_as_its_skill_mention(
         ("prompt", "sent", "$code-review --quick"),
         ("inspect", "passed", None),
     ]
-    assert capture.workflow.events[1].step_id == "review"
+    assert capture.workflow.events[1].follow_up_id == "fix-follow-up-1"
     journal = RunStore(store.root).inspect(result.run_id)
     assert [event.data["prompt"] for event in journal.events if event.event == "interaction"][
         -1
@@ -1361,12 +1368,14 @@ def test_a_resumed_run_is_refused_when_its_codex_snapshot_lacks_a_workflow_skill
 @pytest.mark.integration
 def test_declined_stop_ends_the_run_without_an_inspection(store, graded_benchmark, tmp_path):
     draft, inspector = workflow_benchmark(store, graded_benchmark, tmp_path)
-    first, last = draft.stand_in.script
+    first, last = draft.simulated_user.script
     declined = last.model_copy(
         update={"decision": last.decision.model_copy(update={"stop_kind": "declined"})}
     )
     draft = draft.model_copy(
-        update={"stand_in": draft.stand_in.model_copy(update={"script": (first, declined)})}
+        update={
+            "simulated_user": draft.simulated_user.model_copy(update={"script": (first, declined)})
+        }
     )
     result = run_experiment(
         store,
@@ -1374,10 +1383,10 @@ def test_declined_stop_ends_the_run_without_an_inspection(store, graded_benchmar
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
-    assert capture.stop_reason == "stand_in_stop"
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "simulated_user_stop"
     assert (capture.workflow.position, capture.workflow.events) == (0, ())
-    assert [call.role for call in capture.controller_calls] == ["stand_in", "stand_in"]
+    assert [call.role for call in capture.role_calls] == ["simulated_user", "simulated_user"]
     assert list(inspector.glob("request-*.json")) == []
 
 
@@ -1386,9 +1395,9 @@ def test_script_exhaustion_ends_the_run_without_running_the_workflow(
     store, graded_benchmark, tmp_path
 ):
     draft, inspector = workflow_benchmark(store, graded_benchmark, tmp_path)
-    first, _last = draft.stand_in.script
+    first, _last = draft.simulated_user.script
     draft = draft.model_copy(
-        update={"stand_in": draft.stand_in.model_copy(update={"script": (first,)})}
+        update={"simulated_user": draft.simulated_user.model_copy(update={"script": (first,)})}
     )
     result = run_experiment(
         store,
@@ -1396,8 +1405,8 @@ def test_script_exhaustion_ends_the_run_without_running_the_workflow(
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
-    assert capture.stop_reason == "stand_in_stop"
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "simulated_user_stop"
     assert (capture.workflow.position, capture.workflow.events) == (0, ())
     assert list(inspector.glob("request-*.json")) == []
 
@@ -1415,8 +1424,8 @@ def test_script_divergence_ends_the_run_without_running_the_workflow(
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
-    assert capture.stop_reason == "stand_in_stop"
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "simulated_user_stop"
     assert (capture.workflow.position, capture.workflow.events) == (0, ())
     assert list(inspector.glob("request-*.json")) == []
 
@@ -1430,10 +1439,10 @@ def test_unavailable_inspection_stops_the_run(store, graded_benchmark, tmp_path)
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "inspection_unavailable"
     assert workflow_events(capture) == [("inspect", "unavailable")]
-    judged = [call for call in capture.controller_calls if call.role == "judge"]
+    judged = [call for call in capture.role_calls if call.role == "judge"]
     assert [call.status for call in judged] == ["failed", "failed"]
     assert capture.workflow.events[0].call_ids == tuple(call.call_id for call in judged)
     (record,) = inspections(store, result.run_id, capture.attempt_id)
@@ -1459,13 +1468,13 @@ def test_cancellation_outranks_an_unavailable_inspection(
         cancelled=threading.Event(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "cancelled"
     assert workflow_events(capture) == [("inspect", "unavailable")]
 
 
 @pytest.mark.integration
-def test_inspection_time_does_not_count_against_the_subject_deadline(
+def test_inspection_time_does_not_count_against_the_agent_deadline(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
     import time as time_module
@@ -1491,9 +1500,12 @@ def test_inspection_time_does_not_count_against_the_subject_deadline(
                 status="completed",
                 judgments=tuple(
                     FactJudgment(
-                        fact_id=fact.fact_id, verdict="met", observation="Works.", evidence="x"
+                        criterion_id=item.criterion.id,
+                        verdict="met",
+                        observation="Works.",
+                        evidence="x",
                     )
-                    for fact in request.facts
+                    for item in request.criteria
                 ),
             ),
             calls=(),
@@ -1509,9 +1521,9 @@ def test_inspection_time_does_not_count_against_the_subject_deadline(
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
-    assert capture.subject_seconds < 1000
+    assert capture.agent_seconds < 1000
 
 
 @pytest.mark.integration
@@ -1539,7 +1551,7 @@ def test_events_arriving_during_inspection_rerun_it_once_then_make_it_unavailabl
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "inspection_unavailable"
     assert len(list(inspector.glob("request-*.json"))) == 2
     assert len(capture.workflow.events[0].call_ids) == 2
@@ -1582,7 +1594,7 @@ def test_an_inspection_rerun_shares_the_inspectors_call_budget(
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "inspection_unavailable"
     assert len(list(inspector.glob("request-*.json"))) == 1
 
@@ -1596,8 +1608,8 @@ def test_workflow_off_keeps_todays_run_and_serialization(store, graded_benchmark
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
-    assert (capture.stop_reason, capture.workflow) == ("stand_in_stop", None)
+    capture = load_capture(store, result.pending_grading[0])
+    assert (capture.stop_reason, capture.workflow) == ("simulated_user_stop", None)
     assert "workflow" not in json.loads(canonical_json(capture))
     assert not any(name.startswith("evidence/inspection/") for name in capture.evidence_files)
     assert list(inspector.glob("request-*.json")) == []
@@ -1608,14 +1620,18 @@ def test_workflow_off_keeps_todays_run_and_serialization(store, graded_benchmark
 
 
 @pytest.mark.integration
-def test_workflow_off_any_stand_in_stop_ends_the_run_as_before(store, graded_benchmark, tmp_path):
+def test_workflow_off_any_simulated_user_stop_ends_the_run_as_before(
+    store, graded_benchmark, tmp_path
+):
     draft, inspector = workflow_benchmark(store, graded_benchmark, tmp_path)
-    first, last = draft.stand_in.script
+    first, last = draft.simulated_user.script
     declined = last.model_copy(
         update={"decision": last.decision.model_copy(update={"stop_kind": "declined"})}
     )
     draft = draft.model_copy(
-        update={"stand_in": draft.stand_in.model_copy(update={"script": (first, declined)})}
+        update={
+            "simulated_user": draft.simulated_user.model_copy(update={"script": (first, declined)})
+        }
     )
     result = run_experiment(
         store,
@@ -1623,8 +1639,8 @@ def test_workflow_off_any_stand_in_stop_ends_the_run_as_before(store, graded_ben
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
-    assert (capture.stop_reason, capture.workflow) == ("stand_in_stop", None)
+    capture = load_capture(store, result.pending_grading[0])
+    assert (capture.stop_reason, capture.workflow) == ("simulated_user_stop", None)
     assert list(inspector.glob("request-*.json")) == []
     journal = RunStore(store.root).inspect(result.run_id)
     assert not any(event.event == "workflow-step" for event in journal.events)
@@ -1634,8 +1650,8 @@ def test_workflow_off_any_stand_in_stop_ends_the_run_as_before(store, graded_ben
 def test_unchanged_files_are_judged_again_once_the_conversation_moved_on(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.controller_models import ScriptStep, StandInDecision
     from dryheave.experiment_models import FixtureTurn
+    from dryheave.role_models import ScriptStep, SimulatedUserDecision
 
     draft, inspector = workflow_benchmark(store, graded_benchmark, tmp_path)
     draft = broken_then_fixed(draft, max_calls=6)
@@ -1647,14 +1663,14 @@ def test_unchanged_files_are_judged_again_once_the_conversation_moved_on(
                 unchanged,
                 FixtureTurn(prompt=FIX_REPLY, assistant="Fixed again."),
             ),
-            "stand_in": draft.stand_in.model_copy(
+            "simulated_user": draft.simulated_user.model_copy(
                 update={
                     "script": (
-                        *draft.stand_in.script,
+                        *draft.simulated_user.script,
                         ScriptStep(
                             match="contains",
                             assistant="Fixed.",
-                            decision=StandInDecision(
+                            decision=SimulatedUserDecision(
                                 action="reply",
                                 text=FIX_REPLY,
                                 reason="The greeting still lacks the comma.",
@@ -1671,7 +1687,7 @@ def test_unchanged_files_are_judged_again_once_the_conversation_moved_on(
         options=workflow_options(max_turns=4),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "turn_budget"
     assert workflow_events(capture) == [
         ("inspect", "failed"),
@@ -1763,21 +1779,21 @@ def dialog_fixture(monkeypatch, dialogs, *, startup=None):
 
 
 def dialog_reply(*choices, text=""):
-    from dryheave.controller_models import StandInDecision
+    from dryheave.role_models import SimulatedUserDecision
 
-    return StandInDecision(
+    return SimulatedUserDecision(
         action="reply", choices=choices, text=text, reason="Answering as the user would."
     )
 
 
 def claude_draft(store, draft, *script):
-    from dryheave.controller_models import RoleBudget
     from dryheave.experiment_models import VariantSpec
+    from dryheave.role_models import RoleBudget
 
     return draft.model_copy(
         update={
             "variants": (VariantSpec(name="claude", profile=claude_profile(store)),),
-            "stand_in": draft.stand_in.model_copy(
+            "simulated_user": draft.simulated_user.model_copy(
                 update={"script": script, "budget": RoleBudget(max_calls=len(script))}
             ),
         }
@@ -1788,20 +1804,15 @@ def claude_draft(store, draft, *script):
 def test_a_prompt_step_dialog_is_answered_and_the_workflow_completes(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
-    from dryheave.cases import PromptStep
-    from dryheave.controller_models import DIALOG_INSTRUCTION, ScriptStep, StandInDecision
     from dryheave.experiment_models import FixtureTurn
+    from dryheave.role_models import DIALOG_INSTRUCTION, ScriptStep, SimulatedUserDecision
 
     hint = "Fix only the critical findings."
     draft, _ = workflow_benchmark(
         store,
         graded_benchmark,
         tmp_path,
-        workflow=(
-            PromptStep(
-                after_phase="fix", step_id="review", prompt="Review the greeting.", answer_hint=hint
-            ),
-        ),
+        follow_ups=(("fix", ({"prompt": "Review the greeting.", "if_asked": hint},)),),
     )
     draft = claude_draft(
         store,
@@ -1815,11 +1826,11 @@ def test_a_prompt_step_dialog_is_answered_and_the_workflow_completes(
                 )
             }
         ),
-        *draft.stand_in.script,
+        *draft.simulated_user.script,
         ScriptStep(assistant=SCOPE.question, decision=dialog_reply("Critical only")),
         ScriptStep(
             assistant="Fixed the critical findings.",
-            decision=StandInDecision(action="stop", reason="Reviewed."),
+            decision=SimulatedUserDecision(action="stop", reason="Reviewed."),
         ),
     )
     ui = ClaudeQuestionUI((SCOPE,))
@@ -1830,7 +1841,7 @@ def test_a_prompt_step_dialog_is_answered_and_the_workflow_completes(
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
     assert workflow_events(capture) == [
         ("inspect", "passed"),
@@ -1838,19 +1849,23 @@ def test_a_prompt_step_dialog_is_answered_and_the_workflow_completes(
         ("dialog", "answered"),
         ("inspect", "passed"),
     ]
-    asked = capture.controller_calls[3]
+    asked = capture.role_calls[3]
     answered = capture.workflow.events[2]
-    assert (answered.step_id, answered.turn, answered.call_ids) == ("review", 3, (asked.call_id,))
+    assert (answered.follow_up_id, answered.turn, answered.call_ids) == (
+        "fix-follow-up-1",
+        3,
+        (asked.call_id,),
+    )
     assert (terminals[0].keys, ui.answers) == (["Down", "Enter"], {0: "Critical only"})
     assert capture.accepted_turns == 3
     assert [item.text for item in capture.dialogue[-2:]] == [
         "Review the greeting.",
         "Fixed the critical findings.",
     ]
-    blobs = store.read_blobs(result.pending_assessment[0])
-    request = json.loads(blobs[f"evidence/controller/{asked.call_id}/000001-request.json"])
+    blobs = store.read_blobs(result.pending_grading[0])
+    request = json.loads(blobs[f"evidence/simulated-user/{asked.call_id}/000001-request.json"])
     assert request["instruction"] == DIALOG_INSTRUCTION
-    assert request["answer_hint"] == hint
+    assert request["if_asked"] == hint
     assert request["dialog"] == {
         "question": "Which findings should I fix?",
         "options": ["Everything", "Critical only"],
@@ -1862,7 +1877,7 @@ def test_a_prompt_step_dialog_is_answered_and_the_workflow_completes(
 
 @pytest.mark.integration
 def test_dialogs_are_answered_and_counted_without_a_workflow(store, benchmark, monkeypatch):
-    from dryheave.controller_models import ScriptStep
+    from dryheave.role_models import ScriptStep
     from dryheave.runner_models import WorkflowEvent, WorkflowProgress
 
     prompt = benchmark.fixture[0].prompt.strip()
@@ -1870,7 +1885,7 @@ def test_dialogs_are_answered_and_counted_without_a_workflow(store, benchmark, m
         store,
         benchmark,
         ScriptStep(assistant=AUTH.question, decision=dialog_reply(text="Use mutual TLS")),
-        *benchmark.stand_in.script,
+        *benchmark.simulated_user.script,
     )
     ui = ClaudeQuestionUI((AUTH,))
     terminals = dialog_fixture(monkeypatch, {prompt: ui})
@@ -1880,15 +1895,15 @@ def test_dialogs_are_answered_and_counted_without_a_workflow(store, benchmark, m
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
-    assert (capture.stop_reason, capture.accepted_turns) == ("stand_in_stop", 2)
-    asked = capture.controller_calls[0]
+    capture = load_capture(store, result.pending_grading[0])
+    assert (capture.stop_reason, capture.accepted_turns) == ("simulated_user_stop", 2)
+    asked = capture.role_calls[0]
     assert capture.workflow == WorkflowProgress(
         steps=(),
         position=0,
         events=(
             WorkflowEvent(
-                step_id="dialog",
+                follow_up_id="dialog",
                 kind="dialog",
                 outcome="answered",
                 turn=1,
@@ -1903,16 +1918,17 @@ def test_dialogs_are_answered_and_counted_without_a_workflow(store, benchmark, m
     assert ui.answers == {0: "Use mutual TLS"}
     request = json.loads(
         store.read_blob(
-            result.pending_assessment[0], f"evidence/controller/{asked.call_id}/000001-request.json"
+            result.pending_grading[0],
+            f"evidence/simulated-user/{asked.call_id}/000001-request.json",
         )
     )
-    assert "answer_hint" not in request
+    assert "if_asked" not in request
     assert request["dialogue"] == [{"role": "user", "text": prompt}]
 
 
 @pytest.mark.integration
 def test_an_invalid_dialog_answer_is_retried_once_then_needs_input(store, benchmark, monkeypatch):
-    from dryheave.controller_models import ScriptStep
+    from dryheave.role_models import ScriptStep
 
     draft = claude_draft(
         store,
@@ -1928,9 +1944,9 @@ def test_an_invalid_dialog_answer_is_retried_once_then_needs_input(store, benchm
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "needs_input"
-    assert [(call.status, call.error) for call in capture.controller_calls] == [
+    assert [(call.status, call.error) for call in capture.role_calls] == [
         ("failed", "invalid_dialog_answer"),
         ("failed", "invalid_dialog_answer"),
     ]
@@ -1956,7 +1972,7 @@ class DialogBeforeAcceptanceTerminal(FixtureTerminal):
 
 @pytest.mark.integration
 def test_a_dialog_shown_before_enter_is_accepted_is_not_answered(store, benchmark, monkeypatch):
-    draft = claude_draft(store, benchmark, *benchmark.stand_in.script)
+    draft = claude_draft(store, benchmark, *benchmark.simulated_user.script)
     ui = ClaudeQuestionUI((AUTH,))
     prompt = benchmark.fixture[0].prompt.strip()
     terminals = []
@@ -1975,19 +1991,19 @@ def test_a_dialog_shown_before_enter_is_accepted_is_not_answered(store, benchmar
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert (capture.stop_reason, capture.last_observation.state) == (
         "needs_input",
         "structured_input",
     )
-    assert (capture.controller_calls, terminals[0].keys, terminals[0].enters) == ((), [], 0)
+    assert (capture.role_calls, terminals[0].keys, terminals[0].enters) == ((), [], 0)
 
 
 @pytest.mark.integration
-def test_a_claude_permission_dialog_still_stops_without_a_stand_in_call(
+def test_a_claude_permission_dialog_still_stops_without_a_simulated_user_call(
     store, benchmark, monkeypatch
 ):
-    draft = claude_draft(store, benchmark, *benchmark.stand_in.script)
+    draft = claude_draft(store, benchmark, *benchmark.simulated_user.script)
     terminals = dialog_fixture(monkeypatch, {benchmark.fixture[0].prompt.strip(): PERMISSION})
     result = run_experiment(
         store,
@@ -1995,14 +2011,14 @@ def test_a_claude_permission_dialog_still_stops_without_a_stand_in_call(
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert (capture.stop_reason, capture.last_observation.state) == ("needs_input", "approval")
-    assert (capture.controller_calls, terminals[0].keys) == ((), [])
+    assert (capture.role_calls, terminals[0].keys) == ((), [])
 
 
 @pytest.mark.integration
-def test_a_startup_trust_prompt_never_reaches_the_stand_in(store, benchmark, monkeypatch):
-    draft = claude_draft(store, benchmark, *benchmark.stand_in.script)
+def test_a_startup_trust_prompt_never_reaches_the_simulated_user(store, benchmark, monkeypatch):
+    draft = claude_draft(store, benchmark, *benchmark.simulated_user.script)
     terminals = dialog_fixture(monkeypatch, {}, startup=TRUST)
     result = run_experiment(
         store,
@@ -2010,9 +2026,9 @@ def test_a_startup_trust_prompt_never_reaches_the_stand_in(store, benchmark, mon
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert (capture.stop_reason, capture.last_observation.state) == ("needs_input", "approval")
-    assert (capture.controller_calls, terminals[0].keys, terminals[0].pastes) == ((), [], [])
+    assert (capture.role_calls, terminals[0].keys, terminals[0].pastes) == ((), [], [])
 
 
 def cleanup_report(*errors, stopped=True, survivors=()):
@@ -2030,15 +2046,13 @@ def cleanup_report(*errors, stopped=True, survivors=()):
 def test_attempt_cleanup_drops_a_recovered_call_limit_but_keeps_real_cleanup_errors():
     combined = _combine_cleanup(
         cleanup_report(),
-        cleanup_report("controller_file_limit"),
-        cleanup_report("controller_special_file"),
+        cleanup_report("role_file_limit"),
+        cleanup_report("role_special_file"),
         cleanup_report("runtime_binding_cleanup_failed"),
     )
-    assert combined.errors == ("controller_special_file", "runtime_binding_cleanup_failed")
+    assert combined.errors == ("role_special_file", "runtime_binding_cleanup_failed")
     assert combined.known_writers_stopped
-    unstopped = _combine_cleanup(
-        cleanup_report(), cleanup_report("controller_file_limit", stopped=False)
-    )
+    unstopped = _combine_cleanup(cleanup_report(), cleanup_report("role_file_limit", stopped=False))
     assert (unstopped.errors, unstopped.known_writers_stopped) == ((), False)
 
 
@@ -2046,16 +2060,16 @@ def test_a_call_limit_never_excuses_surviving_writers():
     survivor = ProcessIdentity(pid=4242, created=1.0, parent_pid=1)
     combined = _combine_cleanup(
         cleanup_report(),
-        cleanup_report("controller_file_limit", stopped=False, survivors=(survivor,)),
+        cleanup_report("role_file_limit", stopped=False, survivors=(survivor,)),
     )
     assert (combined.known_writers_stopped, combined.survivors) == (False, (survivor,))
 
 
 def screen_reply(key=None, text=None, target="Fix all Should Fix"):
-    from dryheave.controller_models import StandInDecision
     from dryheave.drivers.models import ScreenAction
+    from dryheave.role_models import SimulatedUserDecision
 
-    return StandInDecision(
+    return SimulatedUserDecision(
         action="reply",
         reason="Acting as this user on the screen.",
         screen_kind="question",
@@ -2065,23 +2079,23 @@ def screen_reply(key=None, text=None, target="Fix all Should Fix"):
 
 
 def screen_step(decision, seen="Apply fixes for the Should Fix findings?"):
-    from dryheave.controller_models import ScriptStep
+    from dryheave.role_models import ScriptStep
 
     return ScriptStep(match="contains", assistant=seen, decision=decision)
 
 
 def screen_judgement(kind):
-    from dryheave.controller_models import StandInDecision
+    from dryheave.role_models import SimulatedUserDecision
 
-    return StandInDecision(action="stop", reason="Judging the screen.", screen_kind=kind)
+    return SimulatedUserDecision(action="stop", reason="Judging the screen.", screen_kind=kind)
 
 
 def scripted(draft, *script):
-    from dryheave.controller_models import RoleBudget
+    from dryheave.role_models import RoleBudget
 
     return draft.model_copy(
         update={
-            "stand_in": draft.stand_in.model_copy(
+            "simulated_user": draft.simulated_user.model_copy(
                 update={"script": script, "budget": RoleBudget(max_calls=len(script))}
             )
         }
@@ -2096,15 +2110,15 @@ def run_screen(store, draft, monkeypatch, ui):
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
-    return capture, terminals[0], store.read_blobs(result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
+    return capture, terminals[0], store.read_blobs(result.pending_grading[0])
 
 
 def screen_evidence(blobs, name):
     return [
         json.loads(content)
         for path, content in sorted(blobs.items())
-        if path.startswith("evidence/driver/") and path.endswith(f"-{name}.json")
+        if path.startswith("evidence/terminal/") and path.endswith(f"-{name}.json")
     ]
 
 
@@ -2116,13 +2130,13 @@ def answered_dialogs(capture):
         position=0,
         events=(
             WorkflowEvent(
-                step_id="dialog",
+                follow_up_id="dialog",
                 kind="dialog",
                 outcome="answered",
                 turn=1,
                 call_ids=tuple(
                     call.call_id
-                    for call in capture.controller_calls
+                    for call in capture.role_calls
                     if call.decision is not None and call.decision.screen_kind is not None
                 ),
             ),
@@ -2134,23 +2148,23 @@ def answered_dialogs(capture):
 def test_the_claude_fix_scope_screen_is_answered_through_the_screen_loop(
     store, benchmark, monkeypatch
 ):
-    from dryheave.controller_models import SCREEN_INSTRUCTION
+    from dryheave.role_models import SCREEN_INSTRUCTION
 
     prompt = benchmark.fixture[0].prompt.strip()
     draft = claude_draft(
-        store, benchmark, screen_step(screen_reply(key="Enter")), *benchmark.stand_in.script
+        store, benchmark, screen_step(screen_reply(key="Enter")), *benchmark.simulated_user.script
     )
     ui = ScreenUI(FIX_SCOPE)
     capture, terminal, blobs = run_screen(store, draft, monkeypatch, ui)
-    assert (capture.stop_reason, capture.accepted_turns) == ("stand_in_stop", 2)
+    assert (capture.stop_reason, capture.accepted_turns) == ("simulated_user_stop", 2)
     assert (terminal.keys, ui.answer) == (["Enter"], "Fix all Should Fix")
     assert capture.workflow == answered_dialogs(capture)
-    asked = capture.controller_calls[0]
-    request = json.loads(blobs[f"evidence/controller/{asked.call_id}/000001-request.json"])
+    asked = capture.role_calls[0]
+    request = json.loads(blobs[f"evidence/simulated-user/{asked.call_id}/000001-request.json"])
     assert request["instruction"] == SCREEN_INSTRUCTION
     assert request["screen"] == FIX_SCOPE.strip()
     assert request["dialogue"] == [{"role": "user", "text": prompt}]
-    assert {"dialog", "answer_hint"}.isdisjoint(request)
+    assert {"dialog", "if_asked"}.isdisjoint(request)
     intents = screen_evidence(blobs, "screen-intent")
     assert [(item["action"], item["screen"]) for item in intents] == [
         ({"key": "Enter"}, FIX_SCOPE.rstrip("\n"))
@@ -2161,23 +2175,15 @@ def test_the_claude_fix_scope_screen_is_answered_through_the_screen_loop(
 def test_a_screen_is_answered_one_key_at_a_time_guided_by_the_prompt_step_hint(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
-    from dryheave.cases import PromptStep
-    from dryheave.controller_models import StandInDecision
     from dryheave.experiment_models import FixtureTurn
+    from dryheave.role_models import SimulatedUserDecision
 
     hint = "Use the nightly channel."
     draft, _ = workflow_benchmark(
         store,
         graded_benchmark,
         tmp_path,
-        workflow=(
-            PromptStep(
-                after_phase="fix",
-                step_id="release",
-                prompt="Pick a release channel.",
-                answer_hint=hint,
-            ),
-        ),
+        follow_ups=(("fix", ({"prompt": "Pick a release channel.", "if_asked": hint},)),),
     )
     seen = "Which release channel?"
     draft = claude_draft(
@@ -2190,12 +2196,12 @@ def test_a_screen_is_answered_one_key_at_a_time_guided_by_the_prompt_step_hint(
                 )
             }
         ),
-        *draft.stand_in.script,
+        *draft.simulated_user.script,
         *(
             screen_step(screen_reply(key=key, target="Nightly"), seen)
             for key in ("Down", "Down", "Enter")
         ),
-        screen_step(StandInDecision(action="stop", reason="Done."), "Switched to nightly."),
+        screen_step(SimulatedUserDecision(action="stop", reason="Done."), "Switched to nightly."),
     )
     ui = ScreenUI(CHANNEL)
     terminals = dialog_fixture(monkeypatch, {"Pick a release channel.": ui})
@@ -2205,7 +2211,7 @@ def test_a_screen_is_answered_one_key_at_a_time_guided_by_the_prompt_step_hint(
         options=workflow_options(),
         host=HOST,
     )
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "workflow_complete"
     assert (terminals[0].keys, ui.answer) == (["Down", "Down", "Enter"], "Nightly")
     assert workflow_events(capture) == [
@@ -2215,17 +2221,17 @@ def test_a_screen_is_answered_one_key_at_a_time_guided_by_the_prompt_step_hint(
         ("inspect", "passed"),
     ]
     answered = capture.workflow.events[2]
-    screen_calls = capture.controller_calls[3:6]
-    assert (answered.step_id, answered.call_ids) == (
-        "release",
+    screen_calls = capture.role_calls[3:6]
+    assert (answered.follow_up_id, answered.call_ids) == (
+        "fix-follow-up-1",
         tuple(call.call_id for call in screen_calls),
     )
-    blobs = store.read_blobs(result.pending_assessment[0])
+    blobs = store.read_blobs(result.pending_grading[0])
     requests = [
-        json.loads(blobs[f"evidence/controller/{call.call_id}/000001-request.json"])
+        json.loads(blobs[f"evidence/simulated-user/{call.call_id}/000001-request.json"])
         for call in screen_calls
     ]
-    assert [request["answer_hint"] for request in requests] == [hint] * 3
+    assert [request["if_asked"] for request in requests] == [hint] * 3
     assert "\u276f 3. Nightly" in requests[2]["screen"]
 
 
@@ -2238,11 +2244,11 @@ def test_free_text_is_typed_into_a_screen_then_submitted(store, benchmark, monke
         screen_step(screen_reply(key="3", target=text)),
         screen_step(screen_reply(text=text, target=text)),
         screen_step(screen_reply(key="Enter", target=text)),
-        *benchmark.stand_in.script,
+        *benchmark.simulated_user.script,
     )
     ui = ScreenUI(FIX_SCOPE)
     capture, terminal, _ = run_screen(store, draft, monkeypatch, ui)
-    assert capture.stop_reason == "stand_in_stop"
+    assert capture.stop_reason == "simulated_user_stop"
     assert (terminal.keys, terminal.typed, ui.answer) == (["3", "Enter"], [text], text)
     assert capture.workflow == answered_dialogs(capture)
 
@@ -2262,12 +2268,12 @@ class BusyUI(ScreenUI):
 @pytest.mark.integration
 def test_a_busy_screen_is_waited_out_without_a_key(store, benchmark, monkeypatch):
     draft = claude_draft(
-        store, benchmark, screen_step(screen_judgement("busy")), *benchmark.stand_in.script
+        store, benchmark, screen_step(screen_judgement("busy")), *benchmark.simulated_user.script
     )
     capture, terminal, blobs = run_screen(store, draft, monkeypatch, BusyUI(FIX_SCOPE, 8))
-    assert (capture.stop_reason, capture.accepted_turns) == ("stand_in_stop", 2)
+    assert (capture.stop_reason, capture.accepted_turns) == ("simulated_user_stop", 2)
     assert (terminal.keys, terminal.typed, capture.workflow) == ([], [], None)
-    assert capture.controller_calls[0].decision.screen_kind == "busy"
+    assert capture.role_calls[0].decision.screen_kind == "busy"
     assert screen_evidence(blobs, "screen-intent") == []
 
 
@@ -2277,20 +2283,22 @@ def test_a_screen_judged_an_approval_stops_without_a_key(store, benchmark, monke
     capture, terminal, _ = run_screen(store, draft, monkeypatch, ScreenUI(FIX_SCOPE))
     assert (capture.stop_reason, capture.last_observation.state) == ("needs_input", "approval")
     assert capture.last_observation.reason == (
-        "The stand-in judged the screen a permission prompt; it was not answered."
+        "The simulated user judged the screen a permission prompt; it was not answered."
     )
-    assert (terminal.keys, len(capture.controller_calls), capture.workflow) == ([], 1, None)
+    assert (terminal.keys, len(capture.role_calls), capture.workflow) == ([], 1, None)
 
 
 @pytest.mark.integration
-def test_an_unanchored_permission_prompt_never_reaches_the_stand_in(store, benchmark, monkeypatch):
-    draft = claude_draft(store, benchmark, *benchmark.stand_in.script)
+def test_an_unanchored_permission_prompt_never_reaches_the_simulated_user(
+    store, benchmark, monkeypatch
+):
+    draft = claude_draft(store, benchmark, *benchmark.simulated_user.script)
     capture, terminal, _ = run_screen(store, draft, monkeypatch, ScreenUI(EDIT_PERMISSION))
     assert (capture.stop_reason, capture.last_observation.text) == (
         "needs_input",
         EDIT_PERMISSION.rstrip("\n"),
     )
-    assert (capture.controller_calls, terminal.keys, terminal.pastes) == (
+    assert (capture.role_calls, terminal.keys, terminal.pastes) == (
         (),
         [],
         [benchmark.fixture[0].prompt.strip()],
@@ -2310,22 +2318,22 @@ def test_a_screen_still_open_after_the_step_cap_needs_input(store, benchmark, mo
         "The screen stayed open after its bounded answer steps.",
     )
     assert (terminal.keys, ui.open, capture.workflow) == (keys[:SCREEN_ACTIONS], True, None)
-    assert len(capture.controller_calls) == SCREEN_ACTIONS
+    assert len(capture.role_calls) == SCREEN_ACTIONS
 
 
 @pytest.mark.integration
 def test_an_invalid_screen_answer_is_retried_once_then_needs_input(store, benchmark, monkeypatch):
-    from dryheave.controller_models import StandInDecision
+    from dryheave.role_models import SimulatedUserDecision
 
     draft = claude_draft(
         store,
         benchmark,
-        screen_step(StandInDecision(action="stop", reason="No judgement.")),
+        screen_step(SimulatedUserDecision(action="stop", reason="No judgement.")),
         screen_step(screen_reply(key="Enter").model_copy(update={"screen_kind": "busy"})),
     )
     capture, terminal, _ = run_screen(store, draft, monkeypatch, ScreenUI(FIX_SCOPE))
     assert capture.stop_reason == "needs_input"
-    assert [(call.status, call.error) for call in capture.controller_calls] == [
+    assert [(call.status, call.error) for call in capture.role_calls] == [
         ("failed", "invalid_screen_answer"),
         ("failed", "invalid_screen_answer"),
     ]
@@ -2365,11 +2373,11 @@ def test_a_codex_question_the_parser_cannot_answer_goes_through_the_screen_loop(
         benchmark,
         screen_step(screen_reply(text=text, target=text), "Share details."),
         screen_step(screen_reply(key="Enter", target=text), "Share details."),
-        *benchmark.stand_in.script,
+        *benchmark.simulated_user.script,
     )
     ui = CodexFreeformUI(template)
     capture, terminal, blobs = run_screen(store, draft, monkeypatch, ui)
-    assert (capture.stop_reason, capture.accepted_turns) == ("stand_in_stop", 2)
+    assert (capture.stop_reason, capture.accepted_turns) == ("simulated_user_stop", 2)
     assert (terminal.typed, terminal.keys, ui.answer) == ([text], ["Enter"], text)
     assert capture.workflow == answered_dialogs(capture)
     results = screen_evidence(blobs, "screen-result")
@@ -2428,7 +2436,7 @@ def test_a_screen_judged_busy_that_never_changes_needs_input_at_the_wait_bound(
         "needs_input",
         SCREEN_WAIT_EXPIRED,
     )
-    assert (terminal.keys, len(capture.controller_calls)) == ([], 1)
+    assert (terminal.keys, len(capture.role_calls)) == ([], 1)
     assert time.monotonic() - started < 30
 
 
@@ -2438,11 +2446,11 @@ class ExitedUI(ScreenUI):
 
 
 @pytest.mark.integration
-def test_an_exited_subject_stops_as_exited_before_any_screen_answer(store, benchmark, monkeypatch):
+def test_an_exited_agent_stops_as_exited_before_any_screen_answer(store, benchmark, monkeypatch):
     draft = claude_draft(store, benchmark, screen_step(screen_reply(key="Enter")))
     capture, terminal, _ = run_screen(store, draft, monkeypatch, ExitedUI(FIX_SCOPE))
     assert (capture.stop_reason, capture.last_observation.state) == ("exited", "exited")
-    assert (capture.controller_calls, terminal.keys) == ((), [])
+    assert (capture.role_calls, terminal.keys) == ((), [])
 
 
 class QuestionsUI:
@@ -2490,12 +2498,12 @@ def test_each_screen_in_a_run_of_questions_has_its_own_cap_and_answered_event(
             screen_step(screen_reply(key=key, target="Nightly"), "Which release channel?")
             for key in channel
         ),
-        *benchmark.stand_in.script,
+        *benchmark.simulated_user.script,
     )
     ui = QuestionsUI(FIX_SCOPE, CHANNEL)
     capture, terminal, _ = run_screen(store, draft, monkeypatch, ui)
     assert (capture.stop_reason, ui.answers) == (
-        "stand_in_stop",
+        "simulated_user_stop",
         ["Fix all Should Fix", "Nightly"],
     )
     assert terminal.keys == fix + channel
@@ -2520,7 +2528,7 @@ def test_an_answered_screen_is_recorded_when_the_next_one_is_judged_an_approval(
     assert (capture.stop_reason, capture.last_observation.state) == ("needs_input", "approval")
     assert (terminal.keys, ui.answers) == (["Enter"], ["Fix all Should Fix"])
     assert screen_events(capture) == [("dialog", "answered", 1)]
-    assert capture.workflow.events[0].call_ids == (capture.controller_calls[0].call_id,)
+    assert capture.workflow.events[0].call_ids == (capture.role_calls[0].call_id,)
 
 
 @pytest.mark.integration
@@ -2535,7 +2543,7 @@ def test_typed_text_starting_with_a_digit_is_retried_once_then_needs_input(
     )
     capture, terminal, _ = run_screen(store, draft, monkeypatch, ScreenUI(FIX_SCOPE))
     assert capture.stop_reason == "needs_input"
-    assert [(call.status, call.error) for call in capture.controller_calls] == [
+    assert [(call.status, call.error) for call in capture.role_calls] == [
         ("failed", "invalid_screen_answer"),
         ("failed", "invalid_screen_answer"),
     ]
@@ -2587,3 +2595,155 @@ def test_mixed_live_run_snapshots_each_agent_into_its_own_directory(store, bench
         assert events[1].data["source"] == str(codex_home)
         assert (journal.path / "live-config/CLAUDE.md").read_text() == "Be terse."
         assert (journal.path / "live-config-codex/AGENTS.md").read_text() == "Be brief."
+
+
+@pytest.mark.integration
+def test_a_nudge_the_terminal_never_accepted_is_journaled_as_unaccepted(
+    store, graded_benchmark, tmp_path, monkeypatch
+):
+    from dryheave.drivers.session import DriverSession
+
+    real_deliver = DriverSession.deliver
+
+    def unaccepted_fix(self, submission):
+        observed = real_deliver(self, submission)
+        if self.prompt == FIX_REPLY:
+            self.accepted_count -= 1
+        return observed
+
+    monkeypatch.setattr(DriverSession, "deliver", unaccepted_fix)
+    draft, _ = workflow_benchmark(store, graded_benchmark, tmp_path)
+    result = run_experiment(
+        store,
+        create_experiment(store, broken_then_fixed(draft)),
+        options=workflow_options(),
+        host=HOST,
+    )
+    capture = load_capture(store, result.pending_grading[0])
+    fix_call = capture.role_calls[3]
+    assert capture.accepted_turns == 2
+    assert raises(store, result.run_id, capture.attempt_id) == (
+        NudgeEvent(
+            call_id=fix_call.call_id,
+            phase="fix",
+            criterion_ids=("punctuation",),
+            cited=("interface",),
+            cause="fix_request",
+            turn=2,
+            accepted=False,
+        ),
+    )
+    assert [event.outcome for event in capture.workflow.events] == ["failed", "passed"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("exit_path", ["cancelled", "deadline", "submit-raises"])
+def test_a_nudge_produced_before_the_loop_exits_is_journaled_as_unaccepted(
+    store, graded_benchmark, tmp_path, monkeypatch, exit_path
+):
+    from dryheave.drivers.session import DriverSession
+    from dryheave.errors import InputError
+    from dryheave.runner_attempt import TrialExecution
+
+    real_fix = TrialExecution._request_fix
+
+    def fix_then_exit(self, *args):
+        result = real_fix(self, *args)
+        if exit_path == "cancelled":
+            self.cancelled.set()
+        elif exit_path == "deadline":
+            self.deadline = 0.0
+        return result
+
+    real_prepare = DriverSession.prepare
+
+    def refusing_prepare(self, prompt, **kwargs):
+        if prompt == FIX_REPLY:
+            raise InputError("submission refused")
+        return real_prepare(self, prompt, **kwargs)
+
+    if exit_path == "submit-raises":
+        monkeypatch.setattr(DriverSession, "prepare", refusing_prepare)
+    else:
+        monkeypatch.setattr(TrialExecution, "_request_fix", fix_then_exit)
+    draft, _ = workflow_benchmark(store, graded_benchmark, tmp_path)
+    result = run_experiment(
+        store,
+        create_experiment(store, broken_then_fixed(draft)),
+        options=workflow_options(),
+        host=HOST,
+    )
+    capture = load_capture(store, result.pending_grading[0])
+    (nudge,) = raises(store, result.run_id, capture.attempt_id)
+    assert (nudge.phase, nudge.criterion_ids, nudge.accepted) == ("fix", ("punctuation",), False)
+    assert nudge.call_id == capture.role_calls[3].call_id
+
+
+@pytest.mark.integration
+def test_grader_only_text_reaches_every_judge_and_never_the_simulated_user(
+    store, graded_benchmark, tmp_path
+):
+    from dryheave.grading import grade_run
+    from dryheave.integrity import load_grading
+
+    pass_if, context, rubric = "PASSIFSENTINEL", "CONTEXTSENTINEL", "RUBRICSENTINEL"
+    draft, _ = workflow_benchmark(
+        store,
+        graded_benchmark,
+        tmp_path,
+        criteria=(
+            (
+                "fix",
+                {
+                    "id": "short",
+                    "must": False,
+                    "user_knows": "Keep the greeting short.",
+                    "pass_if": f"{pass_if} the greeting stays on one line.",
+                },
+            ),
+        ),
+    )
+    case_id = put_changed(
+        store,
+        draft.cases[0],
+        lambda case: with_section(case, "graders", context=f"{context} applies."),
+        {"graders/quality.md": f"{rubric} The greeting keeps its public interface.".encode()},
+    )
+    draft = broken_then_fixed(draft.model_copy(update={"cases": (case_id,)}))
+    result = run_experiment(
+        store, create_experiment(store, draft), options=workflow_options(), host=HOST
+    )
+    capture = load_capture(store, result.pending_grading[0])
+    captured = store.read_blobs(result.pending_grading[0])
+
+    def requests(role):
+        return [
+            captured[f"evidence/simulated-user/{call.call_id}/000001-request.json"].decode()
+            if role == "simulated_user"
+            else next(
+                captured[name].decode()
+                for name in captured
+                if name.endswith(f"/judge/{call.call_id}/000001-request.json")
+            )
+            for call in capture.role_calls
+            if call.role == role
+        ]
+
+    simulated, done_checks = requests("simulated_user"), requests("judge")
+    assert len(simulated) == 4
+    assert sum(bool(json.loads(text).get("nudges")) for text in simulated) == 1
+    assert all(marker not in text for text in simulated for marker in (pass_if, context, rubric))
+    assert len(done_checks) == 2
+    assert all(pass_if in text and context in text for text in done_checks)
+
+    grading = load_grading(store, grade_run(store, result.run_id)[0])
+    evidence = store.read_blobs(grading.evidence_id)
+    graded = [
+        evidence[name].decode()
+        for name in evidence
+        if "/judge/j-" in name and name.endswith("-request.json")
+    ]
+    assert len(graded) == 2
+    assert all(context in text for text in graded)
+    assert sum(pass_if in text for text in graded) == 1
+    assert sum(rubric in text for text in graded) == 1

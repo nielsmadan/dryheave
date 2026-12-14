@@ -2,8 +2,6 @@ from typing import Literal
 
 from pydantic import AwareDatetime, Field, SerializerFunctionWrapHandler, model_serializer
 
-from dryheave.capture_models import WorkspaceCapture
-from dryheave.controller_models import DialogueMessage, RoleCall
 from dryheave.drivers.models import (
     CleanupReport,
     LaunchObservation,
@@ -14,11 +12,13 @@ from dryheave.drivers.models import (
 )
 from dryheave.models import Name, ObjectId, RelativePath, RunId, StrictModel, TrialStage
 from dryheave.profile_models import LaunchPlan
+from dryheave.role_models import DialogueMessage, RoleCall
+from dryheave.saved_files_models import SavedFiles
 
 
 class RunBudget(StrictModel):
     max_turns: int = Field(default=60, ge=1, le=1000)
-    stand_in_replies: int = Field(default=40, ge=1, le=100)
+    max_user_replies: int = Field(default=40, ge=1, le=100)
     max_inspections: int = Field(default=20, ge=1, le=1000)
 
 
@@ -53,7 +53,7 @@ class AttemptCheckpoint(StrictModel):
 
 
 class WorkflowEvent(StrictModel):
-    step_id: Name
+    follow_up_id: Name
     kind: Literal["prompt", "inspect", "dialog"]
     outcome: Literal["sent", "passed", "failed", "fix_requested", "answered", "unavailable"]
     turn: int = Field(ge=0)
@@ -96,7 +96,7 @@ class AttemptState(StrictModel):
     submission: Submission | None = None
     calls: tuple[RoleCall, ...] = ()
     capture_id: ObjectId | None = None
-    assessment_id: ObjectId | None = None
+    grading_id: ObjectId | None = None
     quarantine_id: ObjectId | None = None
     capture_error: str | None = None
     stop_reason: str | None = None
@@ -118,17 +118,17 @@ class CapturedAttempt(StrictModel):
     attempt_id: Name
     case_id: ObjectId
     profile_id: ObjectId
-    persona_id: ObjectId
-    stand_in_id: ObjectId
+    voice_id: ObjectId
+    simulated_user_id: ObjectId
     scoring_id: ObjectId
     mode: Literal["native", "offline-fixture"]
     isolation: Literal["repository-object"] = "repository-object"
-    assessment: Literal["pending"] = "pending"
-    subject_completion: Literal["unassessed"] = "unassessed"
+    grading: Literal["pending"] = "pending"
+    agent_completion: Literal["ungraded"] = "ungraded"
     created_at: AwareDatetime
     captured_at: AwareDatetime
     setup_seconds: float | None = Field(default=None, ge=0)
-    subject_seconds: float | None = Field(ge=0)
+    agent_seconds: float | None = Field(ge=0)
     interaction_coverage: Literal["observed", "partial"] = "observed"
     stop_reason: str
     last_observation: Observation | None
@@ -139,15 +139,15 @@ class CapturedAttempt(StrictModel):
     launch: LaunchObservation | None
     cleanup: CleanupReport
     usage: UsageObservation
-    controller_calls: tuple[RoleCall, ...]
-    workspace: WorkspaceCapture
+    role_calls: tuple[RoleCall, ...]
+    workspace: SavedFiles
     evidence_files: dict[RelativePath, ObjectId]
     evidence_omissions: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     limitations: tuple[str, ...] = (
         "Native execution isolates repository objects, not host access.",
         "Native telemetry and detached-process visibility are partial.",
-        "Audit, eligibility, deterministic grading and price calculation are pending.",
+        "Cheat check, counting, deterministic grading and price calculation are pending.",
     )
     workflow: WorkflowProgress | None = None
 
@@ -174,4 +174,4 @@ class RunSummary(StrictModel):
     input_error: str | None = None
     attempts: tuple[AttemptState, ...]
     unstarted_trials: tuple[Name, ...]
-    pending_assessment: tuple[ObjectId, ...]
+    pending_grading: tuple[ObjectId, ...]

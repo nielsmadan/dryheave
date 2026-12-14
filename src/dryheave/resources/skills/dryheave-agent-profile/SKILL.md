@@ -1,9 +1,9 @@
 ---
 name: dryheave-agent-profile
-description: Prepare named Dryheave Codex or Claude subject profiles and controlled model or effort comparisons from explicitly selected native configuration. Use when asked to create an agent profile or prepare native benchmark inputs. Do not inspect credentials or run subjects implicitly.
+description: Prepare named Dryheave Codex or Claude agent profiles and controlled model or effort comparisons from explicitly selected native configuration. Use when asked to create an agent profile or prepare native benchmark inputs. Do not inspect credentials or run agents implicitly.
 ---
 
-# Prepare subject profiles
+# Prepare agent profiles
 
 ## Instructions
 
@@ -26,7 +26,7 @@ description: Prepare named Dryheave Codex or Claude subject profiles and control
    `dryheave-generate-problem`, `dryheave-agent-profile`. `profile capture` fills
    that list when omitted. Explicit lists are honored, and old frozen recipes
    retain their historical three-name default. Do not accidentally capture or
-   enable these operator instructions for benchmark subjects.
+   enable these operator instructions for benchmark agents.
 4. Derive with `profile derive BASE --model MODEL --effort LEVEL --name NAME`.
    For Haiku, omit effort; when deriving from an effort-enabled profile, supply
    `--clear-effort`. Never describe Haiku as high-effort. Haiku versus Sonnet
@@ -39,39 +39,39 @@ description: Prepare named Dryheave Codex or Claude subject profiles and control
    these limitations. Neither voice style nor benchmark authoring authorizes
    trust/authentication/permission dialogs.
 6. Use `experiment setup NAME --case CASE --profile base=BASE --profile
-   changed=VARIANT --stand-in claude --stand-in-model FULL_MODEL_ID`.
-   Omit stand-in effort for Haiku; otherwise select a supported effort
+   changed=VARIANT --simulated-user claude --simulated-user-model FULL_MODEL_ID`.
+   Omit simulated user effort for Haiku; otherwise select a supported effort
    explicitly. Default budgets are three replies, 30 seconds per call and 90
-   seconds total, separately from the subject. Freeze one stand-in for both
-   subjects. `--design-approval` grants only ordinary in-scope conversational
-   approval; facts-only is the default, and persona style grants no authority.
-   Claude stand-in uses tool-disabled print mode; native subjects remain TUI.
-   Codex stand-in is trusted-native, not tool-free.
-7. Calibrate each frozen case (`case calibrate CASE`). `experiment setup` freezes no
+   seconds total, separately from the agent. Freeze one simulated user for both
+   agents. `--design-approval` grants only ordinary in-scope conversational
+   approval; user-knows-only is the default, and voice style grants no authority.
+   Claude simulated user uses tool-disabled print mode; native agents remain TUI.
+   Codex simulated user is trusted-native, not tool-free.
+7. Use cases frozen after a passing red/green check (`dryheave-case`). `experiment setup` freezes no
    judge or inspector, so it accepts only cases whose facts all have verifiers;
    compare live configurations on a case with judged facts through `bench` variants
    instead (`dryheave-case`). `run` does not use a pilot: it has no `--budget-from`,
-   no budget flags and no pilot floor, runs the default budget (60 turns, 40 stand-in
-   replies, 20 inspections) capped by the stand-in's frozen `--stand-in-max-calls`
-   (default 3) and `--stand-in-total-seconds` (default 90), and skips the inspection
+   no budget flags and no pilot floor, runs the default budget (60 turns, 40 simulated user
+   replies, 20 inspections) capped by the simulated user's frozen `--simulated-user-max-calls`
+   (default 3) and `--simulated-user-total-seconds` (default 90), and skips the inspection
    loop unless `--workflow` is passed. To come close to what a bench pilot ran, set up
-   with `--stand-in-max-calls 40 --stand-in-call-seconds 180 --stand-in-total-seconds 3600`,
+   with `--simulated-user-max-calls 40 --simulated-user-call-seconds 180 --simulated-user-total-seconds 3600`,
    then report
-   `dryheave run NAME --workflow --assess --json`; say that its budget is not derived
+   `dryheave run NAME --workflow --grade --json`; say that its budget is not derived
    from a pilot. Execution remains a separate explicit user action; setup makes no
    model calls.
    If `doctor` reports tui-test missing or unsupported, give the user its action
    command to run; `init` on a terminal also offers the install. Record a tui-test
    that is not on PATH with `init --tui-test PATH`.
-   `run --assess` requires captured evidence and resolved owned cleanup before
-   assessment. Retain the announced run ID for separate `assess RUN_ID` or
+   `run --grade` requires captured evidence and resolved owned cleanup before
+   grading. Retain the announced run ID for separate `grade RUN_ID` or
    `run --resume RUN_ID`; retries preserve earlier evidence, never force success.
 
 ## Examples
 
 For “compare this task with Terra low and high”, capture the selected native
 configuration once, derive only the effort change, inspect the diff, and pin the
-two profiles with the same calibrated case and stand-in into an experiment.
+two profiles with the same red/green-checked case and simulated user into an experiment.
 Return its name and IDs, fidelity limits and the supported run command.
 
 ## Troubleshooting

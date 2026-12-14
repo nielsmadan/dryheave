@@ -35,7 +35,7 @@
   "structured_output": {
     "action": "reply",
     "text": "Use a comma after Hello.",
-    "fact_ids": ["punctuation"],
+    "criterion_ids": ["punctuation"],
     "reason": "Synthetic offline protocol fixture, not a live recording."
   }
 }

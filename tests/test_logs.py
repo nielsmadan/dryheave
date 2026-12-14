@@ -15,8 +15,8 @@ from dryheave.logs.base import (
     Session,
     candidates,
     discover,
-    recorded_baseline,
     recorded_cwd,
+    recorded_starting_commit,
     source_hash,
 )
 from dryheave.logs.service import discover_sources, import_session
@@ -154,7 +154,9 @@ def test_real_codex_paginated_shapes() -> None:
     }
     assert session.usage[0].usage.uncached_input == 14070
     assert session.usage[1].accounting == "superseded"
-    assert {"baseline_unknown", "compacted"} <= {warning.code for warning in session.warnings}
+    assert {"starting_commit_unknown", "compacted"} <= {
+        warning.code for warning in session.warnings
+    }
     assert "curator" in candidates(session)[0].issues[0]
 
 
@@ -182,7 +184,7 @@ def test_real_claude_shapes() -> None:
     }
     assert session.usage[0].usage.cache_write is not None
     assert session.metadata["cost_state"]["totalCostUSD"] == 0.6220835
-    assert "baseline_unknown" in {warning.code for warning in session.warnings}
+    assert "starting_commit_unknown" in {warning.code for warning in session.warnings}
 
 
 def test_codex_duplicate_representations_and_distinct_turns(tmp_path: Path) -> None:
@@ -418,19 +420,19 @@ def test_droid_harness_user_events_keep_a_recognizable_wrapper() -> None:
     )
 
 
-def test_droid_records_no_git_baseline(tmp_path: Path, store: ObjectStore) -> None:
+def test_droid_records_no_git_starting_commit(tmp_path: Path, store: ObjectStore) -> None:
     source = FIXTURES / "droid-recorded.jsonl"
     session = droid.parse(source)
-    assert recorded_baseline(session) is None
+    assert recorded_starting_commit(session) is None
     assert recorded_cwd(session) == "/fixture/repository"
     assert "git" not in session.metadata
-    assert "baseline_unknown" in {warning.code for warning in session.warnings}
+    assert "starting_commit_unknown" in {warning.code for warning in session.warnings}
     (tmp_path / "droid-recorded.jsonl").write_bytes(source.read_bytes())
     scan = scan_sessions(tmp_path, AgentKind.DROID, ImportLimits())
-    assert [(item.source_id, item.cwd, item.baseline_commit) for item in scan.sessions] == [
+    assert [(item.source_id, item.cwd, item.starting_commit) for item in scan.sessions] == [
         ("fixture-session", "/fixture/repository", None)
     ]
-    assert scan.sessions_with_baseline == 0
+    assert scan.sessions_with_starting_commit == 0
     identifier = import_session(store, source, AgentKind.DROID)
     assert store.load(identifier, Session, kind=ObjectKind.SESSION).agent == AgentKind.DROID
 
@@ -635,16 +637,16 @@ def test_pi_usage_keeps_the_last_record_per_response_and_marks_unidentified_usag
     ]
 
 
-def test_pi_records_branches_compaction_and_no_git_baseline() -> None:
+def test_pi_records_branches_compaction_and_no_git_starting_commit() -> None:
     session = pi.parse(FIXTURES / "pi-recorded.jsonl")
     assert [
         (warning.code, warning.line)
         for warning in session.warnings
         if warning.code in {"branched", "compacted"}
     ] == [("compacted", 14), ("branched", 15)]
-    assert recorded_baseline(session) is None
+    assert recorded_starting_commit(session) is None
     assert recorded_cwd(session) == "/fixture/repository"
-    assert "baseline_unknown" in {warning.code for warning in session.warnings}
+    assert "starting_commit_unknown" in {warning.code for warning in session.warnings}
 
 
 def test_pi_header_conflicts_and_malformed_records_warn(tmp_path: Path) -> None:
@@ -671,7 +673,7 @@ def test_pi_header_conflicts_and_malformed_records_warn(tmp_path: Path) -> None:
     assert [
         (warning.code, warning.line)
         for warning in session.warnings
-        if warning.code != "baseline_unknown"
+        if warning.code != "starting_commit_unknown"
     ] == [
         ("malformed_line", 4),
         ("malformed_line", 5),
@@ -699,7 +701,7 @@ def test_pi_scan_and_import(tmp_path: Path, store: ObjectStore) -> None:
     source = FIXTURES / "pi-recorded.jsonl"
     (tmp_path / "pi-recorded.jsonl").write_bytes(source.read_bytes())
     scan = scan_sessions(tmp_path, AgentKind.PI, ImportLimits())
-    assert [(item.source_id, item.cwd, item.baseline_commit) for item in scan.sessions] == [
+    assert [(item.source_id, item.cwd, item.starting_commit) for item in scan.sessions] == [
         ("fixture-session", "/fixture/repository", None)
     ]
     identifier = import_session(store, source, AgentKind.PI)
@@ -756,7 +758,7 @@ def test_real_opencode_shapes(opencode_db: Path) -> None:
     assert [
         (warning.code, warning.line)
         for warning in session.warnings
-        if warning.code != "baseline_unknown"
+        if warning.code != "starting_commit_unknown"
     ] == [("compacted", 11)]
 
 
@@ -825,7 +827,7 @@ def test_opencode_scan_reports_the_recorded_parent(opencode_db: Path) -> None:
         ("ses_fixture", None, "/fixture/repository"),
         ("ses_child", "ses_fixture", "/fixture/repository"),
     ]
-    assert scan.sessions_with_baseline == 0
+    assert scan.sessions_with_starting_commit == 0
 
 
 def test_opencode_reads_the_database_without_changing_it(opencode_db: Path) -> None:

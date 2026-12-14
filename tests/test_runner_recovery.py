@@ -27,7 +27,7 @@ def test_recovery_stops_only_recorded_process_identity_before_capture(store, ben
         execution.configure(RunOptions(mode="offline-fixture"))
         state = execution.reserve(experiment.trials[0].trial_id)
         root = execution.attempt_root(state) / "workspace"
-        materialize_repository(store, load_frozen_case(store, "task").repository_id, root)
+        materialize_repository(store, load_frozen_case(store, "task").source.repository, root)
         writer = subprocess.Popen(
             [
                 sys.executable,
@@ -58,14 +58,14 @@ def test_recovery_stops_only_recorded_process_identity_before_capture(store, ben
     try:
         result = run_experiment(store, resume=run_id, host=HOST)
         writer.wait(timeout=3)
-        capture = load_capture(store, result.pending_assessment[0])
+        capture = load_capture(store, result.pending_grading[0])
         assert capture.cleanup.known_writers_stopped
         assert capture.stop_reason == "interrupted"
         assert (
-            store.read_blob(result.pending_assessment[0], "workspace/writer.txt")
+            store.read_blob(result.pending_grading[0], "workspace/writer.txt")
             == (root / "writer.txt").read_bytes()
         )
-        assert capture.subject_seconds is None
+        assert capture.agent_seconds is None
         assert capture.interaction_coverage == "partial"
     finally:
         if writer.poll() is None:
@@ -84,7 +84,7 @@ def test_recovered_interrupted_attempt_carries_its_workflow_progress(
     experiment = load_experiment(store, identifier)
     run_id = RunStore(store.root).create(identifier)
     event = WorkflowEvent(
-        step_id="i-1",
+        follow_up_id="i-1",
         kind="inspect",
         outcome="failed",
         turn=2,
@@ -105,7 +105,7 @@ def test_recovered_interrupted_attempt_carries_its_workflow_progress(
             execution.attempts[state.attempt_id].model_copy(update={"workflow_position": 0})
         )
     result = run_experiment(store, resume=run_id, host=HOST)
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "interrupted"
     assert capture.interaction_coverage == "partial"
     assert capture.workflow.steps == ()
@@ -132,7 +132,7 @@ def test_an_inspection_intent_without_a_result_is_recovered_as_unknown(
         status="completed",
         judgments=(
             FactJudgment(
-                fact_id="punctuation", verdict="unmet", observation="No comma.", evidence="x"
+                criterion_id="punctuation", verdict="unmet", observation="No comma.", evidence="x"
             ),
         ),
     )
@@ -150,7 +150,7 @@ def test_an_inspection_intent_without_a_result_is_recovered_as_unknown(
             if inspection_id == "i-1":
                 execution.record(state, "fact-inspection", finished.model_dump(mode="json"))
     result = run_experiment(store, resume=run_id, host=HOST)
-    capture = load_capture(store, result.pending_assessment[0])
+    capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "interrupted"
     records = inspection_records(RunStore(store.root).inspect(run_id).events, capture.attempt_id)
     assert [(item.inspection_id, item.turn, item.result) for item in records] == [

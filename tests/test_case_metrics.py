@@ -7,6 +7,7 @@ import psutil
 import pytest
 
 from conftest import HOST
+from dryheave.case_file import Metric
 from dryheave.case_metrics import (
     MetricsPaths,
     execute_metrics,
@@ -14,7 +15,6 @@ from dryheave.case_metrics import (
     parse_metrics,
     process_failure,
 )
-from dryheave.cases import MetricsCommand
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.errors import InputError, LimitError
 from dryheave.models import CommandSpec, EnvironmentReference
@@ -129,7 +129,7 @@ def test_metrics_environment_passes_only_declared_references_and_contract_paths(
     )
     paths = MetricsPaths(
         workspace=tmp_path / "workspace",
-        baseline=tmp_path / "baseline",
+        starting=tmp_path / "starting",
         hidden=tmp_path / "hidden",
         output=tmp_path / "output" / "metrics.json",
     )
@@ -138,7 +138,7 @@ def test_metrics_environment_passes_only_declared_references_and_contract_paths(
         "TOOLCHAIN": "/opt/t",
         "HOME": "/home/u",
         "PATH": "/usr/bin",
-        "DRYHEAVE_BASELINE_DIR": str(tmp_path / "baseline"),
+        "DRYHEAVE_STARTING_DIR": str(tmp_path / "starting"),
         "DRYHEAVE_METRICS_OUTPUT": str(tmp_path / "output" / "metrics.json"),
     }
     with pytest.raises(InputError, match="unavailable: TOOLCHAIN"):
@@ -148,22 +148,22 @@ def test_metrics_environment_passes_only_declared_references_and_contract_paths(
 def run_script(tmp_path, program: str, *, timeout: int = 60, on_identities=None):
     paths = MetricsPaths(
         workspace=tmp_path / "workspace",
-        baseline=tmp_path / "baseline",
+        starting=tmp_path / "starting",
         hidden=tmp_path / "hidden",
         output=tmp_path / "output" / "metrics.json",
     )
-    for directory in (paths.workspace, paths.baseline, paths.hidden, paths.output.parent):
+    for directory in (paths.workspace, paths.starting, paths.hidden, paths.output.parent):
         directory.mkdir()
     (paths.workspace / "greet.py").write_text("final\n")
-    (paths.baseline / "greet.py").write_text("baseline\n")
-    (paths.hidden / "metrics.py").write_text(program)
-    command = MetricsCommand(
-        metrics_id="tests",
-        description="Measure the final workspace against its baseline.",
-        command=CommandSpec(
-            argv=(sys.executable, "{verifier}/metrics.py"), timeout_seconds=timeout
-        ),
-        entrypoint="metrics.py",
+    (paths.starting / "greet.py").write_text("starting\n")
+    (paths.hidden / "graders").mkdir()
+    (paths.hidden / "graders" / "metrics.py").write_text(program)
+    command = Metric(
+        id="tests",
+        measures="Measure the final workspace against its starting.",
+        script="graders/metrics.py",
+        run=(sys.executable, "{script}"),
+        timeout_seconds=timeout,
     )
     identities = []
     context = SimpleNamespace(
@@ -181,11 +181,11 @@ WRITE_METRICS = """
 import json, os
 from pathlib import Path
 print("compiling 3 targets... noise on stdout")
-baseline = Path(os.environ["DRYHEAVE_BASELINE_DIR"], "greet.py").read_text().strip()
+starting = Path(os.environ["DRYHEAVE_STARTING_DIR"], "greet.py").read_text().strip()
 final = Path("greet.py").read_text().strip()
 Path(os.environ["DRYHEAVE_METRICS_OUTPUT"]).write_text(json.dumps({"metrics": [
     {"metric_id": "tests_passed", "label": "Tests passed", "value": 12, "better": "higher"},
-    {"metric_id": "changed", "label": f"{baseline} -> {final}", "value": baseline != final},
+    {"metric_id": "changed", "label": f"{starting} -> {final}", "value": starting != final},
 ]}))
 """
 
@@ -196,7 +196,7 @@ def test_script_output_file_becomes_metrics_and_logs_stay_evidence(tmp_path):
     assert (result.outcome, result.error) == ("completed", None)
     assert result.values == (
         MetricValue(metric_id="tests_passed", label="Tests passed", value=12, better="higher"),
-        MetricValue(metric_id="changed", label="baseline -> final", value=True),
+        MetricValue(metric_id="changed", label="starting -> final", value=True),
     )
     assert (result.execution.outcome, result.execution.execution_observed) == ("pass", True)
     assert (evidence.root / "stdout.bin").read_bytes().startswith(b"compiling 3 targets")
@@ -281,18 +281,18 @@ def test_metrics_that_overflow_their_watched_files_report_no_values(tmp_path):
     assert (result.outcome, result.values, result.error) == (
         "error",
         (),
-        "metrics files exceeded their limits: controller_file_limit",
+        "metrics files exceeded their limits: role_file_limit",
     )
 
 
 @pytest.mark.integration
 def test_metrics_script_that_changes_its_hidden_input_reports_no_values(store, graded_benchmark):
-    from dryheave.assessments import assess_run
     from dryheave.experiments import create_experiment
-    from dryheave.integrity import load_assessment
+    from dryheave.grading import grade_run
+    from dryheave.integrity import load_grading
     from dryheave.runner import run_experiment
     from dryheave.runner_models import RunOptions
-    from test_assessments import measured_benchmark
+    from test_grading import measured_benchmark
 
     program = (WRITE_ONE_METRIC + 'open(__file__, "a").write("# changed\\n")\n').encode()
     summary = run_experiment(
@@ -301,7 +301,7 @@ def test_metrics_script_that_changes_its_hidden_input_reports_no_values(store, g
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    result = load_assessment(store, assess_run(store, summary.run_id)[0])
+    result = load_grading(store, grade_run(store, summary.run_id)[0])
     assert [(item.outcome, item.values, item.error) for item in result.metrics] == [
         ("error", (), "hidden_metrics_input_changed")
     ]

@@ -2,11 +2,11 @@ import json
 
 import pytest
 
-from dryheave.controllers import _codex_usage
 from dryheave.drivers.models import NativeEvent
 from dryheave.drivers.usage import usage_record
 from dryheave.logs import codex
 from dryheave.models import AgentKind
+from dryheave.role_calls import _codex_usage
 from dryheave.token_usage import CODEX_TOKEN_FIELDS, codex_usage
 
 

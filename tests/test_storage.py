@@ -24,50 +24,63 @@ from dryheave.storage import ObjectStore, default_store_path
 def test_hash_stability_deduplication_and_typed_round_trip(
     store: ObjectStore, payload: ExamplePayload
 ) -> None:
-    first = store.put(ObjectKind.PERSONA, payload, files={"b.txt": b"same", "a.txt": b"same"})
-    second = store.put(ObjectKind.PERSONA, payload, files={"a.txt": b"same", "b.txt": b"same"})
+    first = store.put(ObjectKind.VOICE, payload, files={"b.txt": b"same", "a.txt": b"same"})
+    second = store.put(ObjectKind.VOICE, payload, files={"a.txt": b"same", "b.txt": b"same"})
     assert first == second
-    assert store.load(first, ExamplePayload, kind=ObjectKind.PERSONA) == payload
+    assert store.load(first, ExamplePayload, kind=ObjectKind.VOICE) == payload
     assert store.read_blob(first, "a.txt") == b"same"
     assert len(list((store.object_path(first) / "blobs").iterdir())) == 1
     assert list((store.root / "objects").iterdir()) == [store.object_path(first)]
 
 
-def test_first_object_marks_the_store_with_format_two(
+def test_first_object_marks_the_store_with_format_three(
     tmp_path: Path, payload: ExamplePayload
 ) -> None:
     store = ObjectStore(tmp_path / "fresh")
     assert not store.root.exists()
-    store.put(ObjectKind.PERSONA, payload)
-    assert json.loads((store.root / "format.json").read_text()) == {"format": 2}
+    store.put(ObjectKind.VOICE, payload)
+    assert json.loads((store.root / "format.json").read_text()) == {"format": 3}
 
 
-def test_first_run_marks_an_empty_store_with_format_two(tmp_path: Path) -> None:
+def test_first_run_marks_an_empty_store_with_format_three(tmp_path: Path) -> None:
     from dryheave.journals import RunStore
 
     RunStore(tmp_path / "runs-only").create("a" * 64)
-    assert json.loads((tmp_path / "runs-only" / "format.json").read_text()) == {"format": 2}
+    assert json.loads((tmp_path / "runs-only" / "format.json").read_text()) == {"format": 3}
     assert ObjectStore(tmp_path / "runs-only").root == tmp_path / "runs-only"
 
 
 @pytest.mark.parametrize("holding", ["objects", "runs"])
-def test_store_with_data_but_no_format_marker_is_refused_with_the_old_cli_hint(
+def test_store_with_data_but_no_format_marker_is_refused_as_older(
     tmp_path: Path, holding: str
 ) -> None:
     root = tmp_path / "old"
     (root / holding / "entry").mkdir(parents=True)
-    with pytest.raises(InputError, match="no format marker") as raised:
+    with pytest.raises(InputError, match="made by an older Dryheave") as raised:
         ObjectStore(root)
+    assert f"Remove {root} to start fresh" in str(raised.value)
     assert "commit 626c1b1" in str(raised.value)
 
 
-@pytest.mark.parametrize("content", [b'{"format": 1}', b"{}", b"not json"])
-def test_store_with_another_format_marker_is_refused(tmp_path: Path, content: bytes) -> None:
+@pytest.mark.parametrize(("version", "commit"), [(2, "33ad50d"), (1, "626c1b1")])
+def test_store_with_an_older_format_names_the_store_to_remove(
+    tmp_path: Path, version: int, commit: str
+) -> None:
+    root = tmp_path / "older"
+    root.mkdir()
+    (root / "format.json").write_text(json.dumps({"format": version}))
+    with pytest.raises(InputError, match="made by an older Dryheave") as raised:
+        ObjectStore(root)
+    assert f"Remove {root} to start fresh" in str(raised.value)
+    assert f"commit {commit}" in str(raised.value)
+
+
+@pytest.mark.parametrize("content", [b'{"format": 4}', b"{}", b"not json"])
+def test_store_with_an_unknown_format_marker_is_refused(tmp_path: Path, content: bytes) -> None:
     (tmp_path / "other").mkdir()
     (tmp_path / "other" / "format.json").write_bytes(content)
-    with pytest.raises(InputError, match=r"unsupported format\.json") as raised:
+    with pytest.raises(InputError, match=r"unsupported format\.json; this Dryheave reads only"):
         ObjectStore(tmp_path / "other")
-    assert "626c1b1" in str(raised.value)
 
 
 def test_empty_store_directories_open_without_a_marker(tmp_path: Path) -> None:
@@ -90,11 +103,11 @@ def test_hash_covers_payload_kind_and_blob_names_and_contents(
     store: ObjectStore, payload: ExamplePayload
 ) -> None:
     identifiers = {
-        store.put(ObjectKind.PERSONA, payload, files={"a": b"one"}),
+        store.put(ObjectKind.VOICE, payload, files={"a": b"one"}),
         store.put(ObjectKind.PROFILE, payload, files={"a": b"one"}),
-        store.put(ObjectKind.PERSONA, ExamplePayload(title="other"), files={"a": b"one"}),
-        store.put(ObjectKind.PERSONA, payload, files={"b": b"one"}),
-        store.put(ObjectKind.PERSONA, payload, files={"a": b"two"}),
+        store.put(ObjectKind.VOICE, ExamplePayload(title="other"), files={"a": b"one"}),
+        store.put(ObjectKind.VOICE, payload, files={"b": b"one"}),
+        store.put(ObjectKind.VOICE, payload, files={"a": b"two"}),
     }
     assert len(identifiers) == 5
 
@@ -148,7 +161,7 @@ def test_hash_alone_does_not_accept_invalid_manifest(store: ObjectStore, content
 def test_reference_closure_is_checked_and_frozen(
     store: ObjectStore, payload: ExamplePayload
 ) -> None:
-    child = store.put(ObjectKind.PERSONA, payload, files={"instructions": b"first"})
+    child = store.put(ObjectKind.VOICE, payload, files={"instructions": b"first"})
     parent = store.put(ObjectKind.CASE, payload, references=(child, child))
     assert store.get(parent).references == (child,)
     assert parent != store.put(ObjectKind.CASE, payload)
@@ -224,11 +237,23 @@ def test_alias_updates_are_explicit_and_leave_old_inputs_valid(
         store.delete_alias("everyday")
 
 
-@pytest.mark.parametrize("alias", ["", "../elsewhere", "a/b", "a" * 129, "a" * 64])
+@pytest.mark.parametrize(
+    "alias", ["", "../elsewhere", "a/b/c", "Kind/b", "/b", "a/", "a" * 129, "a" * 64]
+)
 def test_invalid_aliases_fail(store: ObjectStore, payload: ExamplePayload, alias: str) -> None:
     identifier = store.put(ObjectKind.CASE, payload)
     with pytest.raises(InputError):
         store.set_alias(alias, identifier)
+
+
+def test_kind_prefixed_aliases_name_a_full_length_name(
+    store: ObjectStore, payload: ExamplePayload
+) -> None:
+    identifier = store.put(ObjectKind.CASE, payload)
+    name = "red-green/" + "a" * 128
+    store.set_alias(name, identifier)
+    assert store.resolve(name) == identifier
+    assert store.aliases() == {name: identifier}
 
 
 def test_alias_lock_contention_preserves_index(store: ObjectStore, payload: ExamplePayload) -> None:
@@ -288,7 +313,7 @@ def test_scoped_blob_read_traverses_closure_once_and_rechecks_returned_bytes(
     from dryheave.errors import IntegrityError
     from dryheave.models import ObjectKind
 
-    dependency = store.put(ObjectKind.PERSONA, payload, files={"dependency": b"stable"})
+    dependency = store.put(ObjectKind.VOICE, payload, files={"dependency": b"stable"})
     files = {f"file-{index}": str(index).encode() for index in range(40)}
     identifier = store.put(ObjectKind.RESULT, payload, files=files, references=(dependency,))
     original = store._manifest
@@ -344,6 +369,6 @@ def test_bounded_reads_authenticate_served_bytes_without_blob_allocation(
     limits.clear()
     assert store.read_blobs(identifier)["notes.txt"] == original
     assert limits == [MAX_BLOB_BYTES]
-    with pytest.raises(InputError, match="Expected persona object"):
-        store.read_payload(identifier, ExamplePayload, kind=ObjectKind.PERSONA)
+    with pytest.raises(InputError, match="Expected voice object"):
+        store.read_payload(identifier, ExamplePayload, kind=ObjectKind.VOICE)
     assert store.read_envelope(identifier).kind == ObjectKind.CASE

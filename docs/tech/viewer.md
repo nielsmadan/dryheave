@@ -7,7 +7,7 @@ launches a browser at that URL; without it nothing is opened. An optional run ID
 portable report ID or alias focuses the session and is exposed at `/api/target`;
 a 32-hex reference prefers a real run journal and otherwise falls back to alias
 and object resolution, while any other reference must resolve to a portable
-report. Viewing never runs, assesses, grades or calls a model.
+report. Viewing never runs, grades or calls a model.
 
 ```sh
 uv run dryheave --store .dryheave view --json
@@ -19,28 +19,28 @@ uv run dryheave --store .dryheave view RUN_ID --open --json
 Routes are fixed: the packaged `/`, `/viewer.css`, `/viewer.js` and the
 `/api.mjs`, `/dom.mjs`, `/filters.mjs`, `/format.mjs` and `/views.mjs` ES modules, plus
 `/api/target`, `/api/labels`, `/api/runs`, `/api/runs/<run-id>`,
-`/api/runs/<run-id>/progress`, `/api/runs/<run-id>/calibrations`,
-`/api/cases/<case-id>/calibrations`, `/api/cases/<case-id>`,
+`/api/runs/<run-id>/progress`, `/api/runs/<run-id>/red-green`,
+`/api/cases/<case-id>/red-green`, `/api/cases/<case-id>`,
 `/api/reports/<object-id>`, `/api/compare` and the per-attempt
 `.../attempts/<attempt-id>/{dialogue,patch,evidence,reasoning,review}` and
 `.../evidence/<file>` details. Attempt details accept either a run or a portable
 report as their source, so an imported report with omitted captures stays a valid
-degraded view; case-scoped calibrations exist because a portable report owns case
+degraded view; case-scoped red/green records exist because a portable report owns case
 identities but no run journal. `/api/cases/<case-id>` returns the frozen case
-rendered as data (title, initial prompt, phases, facts with kind, phase,
-disclosure, text, `check` and verifier command argv, prompt steps with their
-`after_phase`, effective rubrics marking case/default/overridden origin, metrics
-commands, budgets, tool requirements, repository/persona identity and baseline
-commit, and whether a reference patch exists) and 404s for an id the store does not retain; it
+rendered as data (title, opening prompt, phases, criteria with phase, `must`,
+`user_knows`, `user_volunteers` and `pass_if` or verifier command argv, background,
+follow-ups with their phase, effective rubrics marking case/default/overridden
+origin, skipped defaults, metrics, limits, required tools, repository/voice
+identity and starting commit, and whether a solution patch exists) and 404s for an id the store does not retain; it
 loads only the case's own metadata and its repository's commit identity, never
-the hidden verifier files or the reference patch bytes, and bounds what it
+the hidden verifier files or the solution patch bytes, and bounds what it
 reads the same way attempt detail bounds blob reads. `.../attempts/<attempt-id>/review`
 serves the attempt's review lanes (conversation, behind the scenes, gaps) from the
 same pure builder as `dryheave transcript` (see results.md); for a portable report
-it falls back to the capture and the report's embedded assessment and says what is
+it falls back to the capture and the report's embedded grading and says what is
 missing in `notes`. `.../attempts/<attempt-id>/reasoning` serves the judge's
-per-criterion and per-check rationale for the attempt's CURRENT assessment,
-located from the judge call recorded on that assessment's own role accounting
+per-criterion and per-check rationale for the attempt's CURRENT grading,
+located from the judge call recorded on that grading's own role accounting
 (never a superseded or regraded-over judge call); it reports `unavailable` when
 the attempt was never judged, when no judge response was retained, or for a
 portable report without that evidence. `/api/labels` reverses the store's alias
@@ -95,7 +95,7 @@ attempts already journals about 8.6 MB, mostly repeated attempt-state snapshots,
 which the earlier 8 MiB budget refused. Parsing that run takes about 0.6 s, so
 `ViewerService` keeps the last four parsed journals keyed by run ID and the events
 file's inode, size and modification time; any append changes the key and forces a
-fresh parse. Only the parsed journal is reused: capture, assessment and blob
+fresh parse. Only the parsed journal is reused: capture, grading and blob
 verification still run on every request. The run listing keeps its own 8 MiB
 aggregate budget (`MAX_LIST_JOURNAL_BYTES`).
 
@@ -111,28 +111,27 @@ than inferred. Content that is not valid UTF-8 is returned with
 are serialised against the response ceiling as they are encoded and refused with
 `response_too_large` before a whole oversized body exists.
 
-Calibration lookup scans the object store by manifest kind and exact case
-reference, never by a payload string. A scan is bounded per request and paginated
-by `?limit=` and `?after=<object-id>`, reporting `scanned`, `unreadable`,
-`attempted`, `verified`, `complete` and `next_cursor`. Each rendered row is
-verified through the calibration loader within a per-request verification budget
-and states `verified`, `failed` or `unverified`. `attempted` counts the rows the
-budget allowed the loader to check and `verified` counts only the rows that
-passed, so a store of corrupt calibrations reports attempts without claiming
-verifications. `unreadable` counts every object in the scan window whose envelope
-failed to read, of any kind, not only calibrations, and the rendered sentence says
-so. The loader reads blobs under the viewer's per-response read limit as well,
-shared across the rows of one request, so retained evidence above it leaves the
-row `unverified` with `reason_code: "serve_limit"` instead of allocating whole
-blobs up to the 256 MiB storage ceiling.
+Red/green lookup follows each frozen case's `red_green_id`; it never scans the
+object store. The run route lists the record of every case in the run's experiment
+and names in `unreadable_cases` any case whose payload could not be read; the case
+route lists the case's own record, or none for a case frozen without one. Each row
+is verified against its frozen case within a per-request verification budget and
+states `verified`, `failed` or `unverified`. The case's own files are checked by
+digest, so only its exclude and rubric files are read. Those, the record's cleanup
+report and its raw evidence are read under one per-response read limit shared by
+every row of the request, so evidence above it leaves the remaining rows
+`unverified` with `reason_code: "serve_limit"` instead of allocating whole blobs up
+to the 256 MiB storage ceiling. A record whose raw evidence is not in the store (a
+default bundle import) still verifies, with `evidence_complete: false` and an
+omission naming `--include-sensitive red-green-evidence`.
 
 ## Errors and disclosure
 
 Every response model extends `StrictModel`; unknown fields and schema versions are
 errors. Error bodies are `{"error": {"code": ..., "message": ...}}` with a fixed
 sentence per error code and a machine-readable `reason_code`; identifiers stay in
-typed `capture_id`, `quarantine_id`, `evidence_id`, `assessment_id` and
-`calibration_id` fields. Store paths and raw exception text are never disclosed,
+typed `capture_id`, `quarantine_id`, `evidence_id`, `grading_id` and
+`red_green_id` fields. Store paths and raw exception text are never disclosed,
 and absolute-path tokens raised below the viewer are scrubbed to `<path>`.
 Transcripts, patches and evidence are served as JSON text and are never
 interpreted as HTML or links.
@@ -155,49 +154,48 @@ A run list with a text filter, offset paging and a portable-report lookup drives
 eight sections: overview (report identities, variant groups, per-group
 distributions, aggregate role usage and cost), results (a per-variant quality
 and cost comparison — cost per role and total with its price basis, token and
-turn and duration distributions, stand-in replies, the Facts summary (outcomes,
-pass rate, independence, corrections, phases unreached, uncovered problems and per-fact rows), per-criterion pass rate and
+turn and duration distributions, simulated user replies, the Facts summary (outcomes,
+pass rate, unaided score, corrections, phases unreached, other problems and per-fact rows), per-criterion pass rate and
 mean score, and per-metric distribution, each union-ed across variants and keyed by case so a variant
 missing a measure another has renders `not measured` rather than a blank cell;
 a case ID in any of those rows is a clickable chip that opens the case
-section), attempts (search plus variant, stage and eligibility facets), attempt
-detail (identities including the assessment's `graded_case_id` and
+section), attempts (search plus variant, stage and counting facets), attempt
+detail (identities including the grading's `graded_case_id` and
 `rubric_set`, a Review card with the three lanes side by side — conversation
-with each user message's author, behind-the-scenes entries with stand-in purpose,
+with each user message's author, behind-the-scenes entries with simulated user purpose,
 handed set, citations, rejections and each inspection's per-fact verdicts, and
-the gaps left at the end — audit, criteria with their calibration and the judge's
-rationale, the fact results and fact account, case metrics, a Workflow card (declared/completed steps, inspection, fix-request
+the gaps left at the end — cheat check, every criterion result (source, role, outcome,
+verdict, score, red/green check and the judge's rationale), the facts with a verdict and
+the fact account, case metrics, a Workflow card (declared/completed steps, inspection, fix-request
 and dialog counts, first/final inspection verdict, inspection time and the
 workflow's events in order — step, kind, outcome, turn, unmet facts — or
 a plain note when the attempt carries no workflow), per-role usage records,
 dialogue, final patch and verifier evidence —
-the judge's rationale is read from a dedicated bounded route and renders
-`reasoning not included` per judged row when the current assessment carries no
-judge response for that rubric, and `not judged (deterministic)` for a
-verifier execution record, which is never judged; a case chip for a
+the judge's rationale is read from a dedicated bounded route; without it a rubric
+row shows `reasoning not included`, a judged fact row its observation, and a
+verifier row `not judged (deterministic)`; a case chip for a
 regraded attempt opens the case that was actually graded (`graded_case_id`
 when the attempt was regraded, otherwise `case_id`)), case (the frozen case
-rendered as data: title, initial prompt, phases in order, facts with their
-kind, phase, disclosure, text and `check` or verifier command argv — never the
-hidden entrypoint's content — prompt steps with their `after_phase`, effective
-rubrics marking case-authored/default/overridden origin and any disabled
-defaults, metrics commands with their description and command, budgets, tool requirements, repository/persona
-identity and baseline commit, and whether a reference patch exists; reachable
+rendered as data: title, opening prompt, phases in order, criteria with must or
+nice-to-have, phase, `user_knows` and `pass_if` or verifier command argv — never
+the grader script's content — background, follow-ups with their phase, effective
+rubrics marking case-authored/default/overridden origin and any skipped
+defaults, metrics with what they measure and their command, limits, required tools, repository/voice
+identity and starting commit, and whether a solution patch exists; reachable
 by a case chip anywhere in the page or by typing a case ID directly), progress,
-calibration (run-scoped, with a standalone case lookup and a control that
-continues a truncated scan from its cursor) and comparison. Finished, scored and
-eligible attempts stay separate, and an assessed attempt that is neither eligible
+red/green check (run-scoped, with a standalone case lookup) and comparison. Finished, scored and
+counted attempts stay separate, and a graded attempt that is neither counted
 nor excluded is reported as `ungraded` rather than excluded; unknown is never
 rendered as zero; reasoning is labelled as a subset of total output; group token
-and duration distributions are labelled as subject-scoped because the backend
-computes them from the subject role alone, while per-attempt cost and spend say
+and duration distributions are labelled as agent-scoped because the backend
+computes them from the agent role alone, while per-attempt cost and spend say
 that they cover every role and every retained attempt, and pairs state that they
 are latest-compatible. The Results tab opens with the agent-only Summary table
 described under HTML report in results.md, rendered from the report's `topline`
-fields, including the Outcome, Independence, First check, Corrections and Workflow columns and their
+fields, including the Outcome, Unaided score, Right first time, Corrections and Workflow columns and their
 variant-row ratios and means; `views.mjs` and `report_html.py` render the same
 cells from the same derived fields. The Results summary table labels every row with the
-population it covers — all retained attempts (retries included) or eligible
+population it covers — all retained attempts (retries included) or counted
 attempts only — rather than leaving one caption to describe rows with different
 populations. Client-side role spend applies the same zero-cost,
 no-currency guard as the backend. Currency, price-table version and price date
@@ -206,7 +204,7 @@ anywhere in the page — overview, results and per-attempt role usage — is an
 API-equivalent estimate from a dated price table, never a provider invoice,
 and the page says so beside the figure rather than leaving that to be assumed.
 Where the store records an alias, identity chips, run rows, the focused-target
-line and calibration rows show it beside the full immutable ID, which stays
+line and red/green rows show it beside the full immutable ID, which stays
 visible and authoritative.
 
 Loading, empty, error, corrupt and omitted states each render explicitly. Every

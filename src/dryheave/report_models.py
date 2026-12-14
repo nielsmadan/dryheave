@@ -2,11 +2,10 @@ from typing import Literal
 
 from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
-from dryheave.cases import FactKind
 from dryheave.models import Name, ObjectId, RunId, StrictModel
 from dryheave.result_models import (
-    Assessment,
     AttemptOutcome,
+    Grading,
     InspectionVerdict,
     OutcomeReason,
     RoleMetrics,
@@ -24,7 +23,7 @@ class Distribution(StrictModel):
     stdev: float | None
 
 
-Eligibility = Literal["eligible", "excluded", "ungraded", "unassessed"]
+Counting = Literal["counted", "excluded", "ungraded", "unchecked"]
 
 
 class PriceBasis(StrictModel):
@@ -37,23 +36,24 @@ class PriceBasis(StrictModel):
 
 class FactRow(StrictModel):
     case_id: ObjectId
-    fact_id: Name
-    kind: FactKind
+    criterion_id: Name
+    must: bool
     phase: Name | None
     attempts: int = Field(ge=0)
     met: int = Field(ge=0)
     unmet: int = Field(ge=0)
     unclear: int = Field(ge=0)
     disputed: int = Field(ge=0)
-    own: int = Field(ge=0)
-    elicited: int = Field(ge=0)
-    corrected: int = Field(ge=0)
+    unprompted: int = Field(ge=0)
+    mentioned: int = Field(ge=0)
+    nudged: int = Field(ge=0)
+    missed: int = Field(ge=0)
     unreached: int = Field(ge=0)
     raised: int = Field(ge=0)
     raised_rate: float | None = Field(ge=0, le=1)
-    first_inspection_met: int = Field(ge=0)
+    right_first_time_met: int = Field(ge=0)
     first_inspected: int = Field(ge=0)
-    first_inspection_met_rate: float | None = Field(ge=0, le=1)
+    right_first_time_met_rate: float | None = Field(ge=0, le=1)
     regressions: int = Field(ge=0)
 
 
@@ -62,10 +62,10 @@ class FactGroup(StrictModel):
     outcomes: dict[str, int] = Field(default_factory=dict)
     outcome_reasons: dict[str, int] = Field(default_factory=dict)
     pass_rate: float | None = Field(ge=0, le=1)
-    independence: Distribution
+    unaided_score: Distribution
     corrections: Distribution
     unreached_attempts: int = Field(default=0, ge=0)
-    uncovered: int = Field(default=0, ge=0)
+    other_problems: int = Field(default=0, ge=0)
     facts: tuple[FactRow, ...] = ()
 
 
@@ -78,12 +78,12 @@ class AttemptTopline(StrictModel):
     currency: str | None
     outcome: AttemptOutcome | None = None
     outcome_reason: OutcomeReason | None = None
-    independence: float | None = None
+    unaided_score: float | None = None
     corrections: int | None = None
-    first_inspection: InspectionVerdict | None = None
+    right_first_time: InspectionVerdict | None = None
     workflow: str | None = None
     workflow_completed: bool | None = None
-    eligible: bool = False
+    counted: bool = False
 
 
 class GroupTopline(StrictModel):
@@ -95,10 +95,10 @@ class GroupTopline(StrictModel):
     currency: str | None
     passes: int = 0
     graded: int = 0
-    independence: float | None = None
+    unaided_score: float | None = None
     corrections: float | None = None
-    first_inspection_passes: int = 0
-    first_inspection_attempts: int = 0
+    right_first_time_passes: int = 0
+    right_first_time_attempts: int = 0
     workflows_completed: int = 0
     workflow_attempts: int = 0
 
@@ -108,22 +108,22 @@ class AttemptReport(StrictModel):
     trial_id: Name
     variant: Name | None
     stage: str
-    assessment_id: ObjectId | None
+    grading_id: ObjectId | None
     capture_id: ObjectId | None = None
     quarantine_id: ObjectId | None = None
     pairing_id: ObjectId | None = None
-    result: Assessment | None
+    result: Grading | None
     current_exclusions: tuple[str, ...] = ()
     raw_evidence: Literal["available", "invalid", "unavailable"]
     mode: Literal["native", "offline-fixture"] | None = None
     roles: tuple[RoleMetrics, ...] = ()
-    eligibility: Eligibility | None = None
+    counting: Counting | None = None
     topline: AttemptTopline | None = None
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
-        for name in ("eligibility", "topline"):
+        for name in ("counting", "topline"):
             if getattr(self, name) is None:
                 value.pop(name, None)
         return value
@@ -152,12 +152,12 @@ class GroupMetrics(StrictModel):
     attempts: int
     completed: int
     scored: int
-    eligible: int
-    audit_excluded: int
-    exclusion_reasons: dict[str, int]
-    eligible_passes: int
-    eligible_completion_rate: float | None
-    subjects_reporting_completion: int
+    counted: int
+    cheat_check_excluded: int
+    not_counted_reasons: dict[str, int]
+    counted_passes: int
+    counted_completion_rate: float | None
+    agents_reporting_completion: int
     durations: Distribution
     input_tokens: Distribution
     output_tokens: Distribution
@@ -171,7 +171,7 @@ class GroupMetrics(StrictModel):
     total_input_tokens: Distribution | None = None
     criteria: tuple[CriterionSummary, ...] = ()
     metrics: tuple[MetricSummary, ...] = ()
-    stand_in_replies: Distribution | None = None
+    user_replies: Distribution | None = None
     cost_by_role: dict[str, Distribution] = Field(default_factory=dict)
     price_basis: PriceBasis | None = None
     facts: FactGroup | None = None
@@ -183,7 +183,7 @@ class GroupMetrics(StrictModel):
         for name in ("criteria", "metrics"):
             if not getattr(self, name):
                 value.pop(name, None)
-        for name in ("stand_in_replies", "price_basis", "facts", "topline"):
+        for name in ("user_replies", "price_basis", "facts", "topline"):
             if getattr(self, name) is None:
                 value.pop(name, None)
         return value
@@ -213,7 +213,7 @@ class RunReport(StrictModel):
     portable: bool = False
     omissions: tuple[str, ...] = ()
     limitations: tuple[str, ...] = (
-        "Quality distributions use eligible attempts; spending includes every retained attempt with observed costs.",
+        "Quality distributions use counted attempts; spending includes every retained attempt with observed costs.",
         "Native usage totals remain partial when descendant or category telemetry is missing.",
         "No significance claims are inferred from small samples.",
     )
@@ -237,7 +237,7 @@ class RunSetup(StrictModel):
     run_id: RunId
     case_ids: tuple[ObjectId, ...] | None = None
     variants: dict[str, ModelSetup] = Field(default_factory=dict)
-    stand_in: ModelSetup = Field(default_factory=_unavailable)
+    simulated_user: ModelSetup = Field(default_factory=_unavailable)
     judge: ModelSetup = Field(default_factory=_unavailable)
     inspector: ModelSetup = Field(default_factory=_unavailable)
     price_versions: tuple[str, ...] = ()
@@ -274,6 +274,6 @@ class Comparison(StrictModel):
     before_metrics: tuple[GroupMetrics, ...]
     after_metrics: tuple[GroupMetrics, ...]
     limitations: tuple[str, ...] = (
-        "Pairs require identical case, fact, criterion, stand-in, scoring, repetition, seed and execution mode identities.",
+        "Pairs require identical case, fact, criterion, simulated user, scoring, repetition, seed and execution mode identities.",
         "The latest retained attempt per compatible trial is selected; retries never erase prior spend.",
     )

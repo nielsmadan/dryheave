@@ -1,7 +1,7 @@
 from pathlib import Path
 from uuid import uuid4
 
-from dryheave.controller_models import DialogueMessage
+from dryheave.attempt_layout import RECOVERY_TERMINAL
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.fake import FakeTerminal
 from dryheave.drivers.log_source import NativeLogSource, native_log_root
@@ -11,12 +11,13 @@ from dryheave.errors import DryheaveError
 from dryheave.logs.base import mapping
 from dryheave.models import TrialStage
 from dryheave.native_recovery import reconcile_attempt
+from dryheave.role_models import DialogueMessage
 from dryheave.runner_attempt import TrialExecution
 from dryheave.serialization import canonical_json, parse_model
 
 
 def recover_attempt(execution: TrialExecution) -> None:
-    execution.subject_seconds = None
+    execution.agent_seconds = None
     execution.recovered = True
     execution.update(
         stage=TrialStage.STOPPING,
@@ -65,7 +66,7 @@ def _drain(execution: TrialExecution) -> None:
         return
     try:
         artifacts = ArtifactWriter(
-            execution.root / "recovery-driver" / uuid4().hex, 64 * 1024 * 1024
+            execution.root / RECOVERY_TERMINAL / uuid4().hex, 64 * 1024 * 1024
         )
         source = NativeLogSource(
             native_log_root(Path(plan.config_roots["config"]), plan.agent),

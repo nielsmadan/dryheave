@@ -38,7 +38,7 @@ def _reasoning(
             attempt.attempt_id: service.reasoning_for_identity(
                 report.run_id,
                 attempt.attempt_id,
-                AttemptIdentity(attempt.capture_id, attempt.quarantine_id, attempt.assessment_id),
+                AttemptIdentity(attempt.capture_id, attempt.quarantine_id, attempt.grading_id),
             )
             for attempt in report.attempts
         }

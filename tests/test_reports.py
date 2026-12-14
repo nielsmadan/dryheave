@@ -3,15 +3,15 @@ import sys
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
 from conftest import HOST
-from dryheave.assessments import assess_run
-from dryheave.controller_models import ControllerRecipe, RoleBudget
 from dryheave.errors import DryheaveError
 from dryheave.experiment_models import PriceRate, PriceTable, ScoringConfig
 from dryheave.experiments import create_experiment, load_experiment
+from dryheave.grading import grade_run
 from dryheave.models import CommandSpec, TokenUsage
 from dryheave.report_models import (
     AttemptReport,
@@ -23,18 +23,18 @@ from dryheave.report_models import (
 )
 from dryheave.reports import compare_runs, distribution, group_metrics, report_run, run_setups
 from dryheave.result_models import (
-    Assessment,
-    AuditReport,
+    CheatCheck,
     CheckExecution,
     CriterionResult,
     FactAccount,
     FactProgress,
-    FactResult,
+    Grading,
     MetricsResult,
     MetricValue,
     RoleMetrics,
     UsageCharge,
 )
+from dryheave.role_models import RoleBudget, RoleRecipe
 from dryheave.runner import run_experiment
 from dryheave.runner_models import RunOptions
 from dryheave.serialization import canonical_json, digest
@@ -44,8 +44,8 @@ from dryheave.serialization import canonical_json, digest
 def test_partial_judge_spend_across_attempts_uses_one_defensive_snapshot(
     store, benchmark, monkeypatch
 ):
-    from dryheave.controller_models import RoleCall
     from dryheave.journals import RunJournal, RunStore
+    from dryheave.role_models import RoleCall
     from dryheave.runner_state import ExecutionJournal
 
     summary = run_experiment(
@@ -96,9 +96,9 @@ def test_currencyless_proven_zero_is_neutral_and_pending_spend_is_visible(
         },
         "observed_model": "fixture-model",
     }
-    script = tmp_path / "stand_in.py"
+    script = tmp_path / "simulated_user.py"
     script.write_text("print(" + repr(json.dumps(response)) + ")\n")
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         command=CommandSpec(argv=(sys.executable, str(script))),
@@ -122,7 +122,8 @@ def test_currencyless_proven_zero_is_neutral_and_pending_spend_is_visible(
     summary = run_experiment(
         store,
         create_experiment(
-            store, graded_benchmark.model_copy(update={"stand_in": recipe, "scoring": scoring})
+            store,
+            graded_benchmark.model_copy(update={"simulated_user": recipe, "scoring": scoring}),
         ),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
@@ -130,7 +131,7 @@ def test_currencyless_proven_zero_is_neutral_and_pending_spend_is_visible(
     pending = report_run(store, summary.run_id)
     assert pending.groups[0].known_spend_by_currency == {"USD": 0.0002}
     assert pending.groups[0].costs.mean == 0.0002
-    assess_run(store, summary.run_id)
+    grade_run(store, summary.run_id)
     report = report_run(store, summary.run_id)
     assert report.groups[0].costs.mean == 0.0002
     assert report.groups[0].costs.unknown == 0
@@ -141,7 +142,7 @@ def test_currencyless_proven_zero_is_neutral_and_pending_spend_is_visible(
 def test_compatible_comparison_retains_partial_attempt_attrition(
     store, graded_benchmark, monkeypatch
 ):
-    from dryheave.fixture_subject import FixtureTerminal
+    from dryheave.fixture_agent import FixtureTerminal
 
     identifier = create_experiment(store, graded_benchmark.model_copy(update={"repetitions": 2}))
     before = run_experiment(
@@ -150,7 +151,7 @@ def test_compatible_comparison_retains_partial_attempt_attrition(
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    assess_run(store, before.run_id)
+    grade_run(store, before.run_id)
     cancelled = threading.Event()
     close = FixtureTerminal.close
 
@@ -168,7 +169,7 @@ def test_compatible_comparison_retains_partial_attempt_attrition(
         host=HOST,
     )
     assert len(after.unstarted_trials) == 1
-    assess_run(store, after.run_id)
+    grade_run(store, after.run_id)
     comparison = compare_runs(store, before.run_id, after.run_id)
     assert comparison.paired_count == 1
     assert comparison.after_metrics[0].scheduled_trials == 2
@@ -188,16 +189,16 @@ def test_unstarted_variant_scheduling_remains_visible(store, graded_benchmark):
     report = report_run(store, summary.run_id)
     assert report.groups[0].scheduled_trials == 1
     assert report.groups[0].attempts == 0
-    assert report.groups[0].eligible_completion_rate is None
+    assert report.groups[0].counted_completion_rate is None
 
 
 @pytest.mark.integration
-def test_latest_unassessed_retry_is_attrition_and_retains_earlier_spend(
+def test_latest_ungraded_retry_is_attrition_and_retains_earlier_spend(
     store, graded_benchmark, tmp_path
 ):
     from dryheave.bundles import export_bundle
-    from dryheave.controller_models import RoleCall
     from dryheave.journals import RunStore
+    from dryheave.role_models import RoleCall
     from dryheave.runner_state import ExecutionJournal
 
     summary = run_experiment(
@@ -219,7 +220,7 @@ def test_latest_unassessed_retry_is_attrition_and_retains_earlier_spend(
                 cost=0.25,
             ),
         )
-    assess_run(store, summary.run_id)
+    grade_run(store, summary.run_id)
     earlier = export_bundle(store, summary.run_id, tmp_path / "before.tar").roots[0]
     store.set_alias("earlier-report", earlier)
     retry = run_experiment(
@@ -250,7 +251,7 @@ def test_latest_unassessed_retry_is_attrition_and_retains_earlier_spend(
 
 
 @pytest.mark.integration
-def test_completely_unassessed_matching_run_is_reported_as_attrition(store, graded_benchmark):
+def test_completely_ungraded_matching_run_is_reported_as_attrition(store, graded_benchmark):
     identifier = create_experiment(store, graded_benchmark)
     before = run_experiment(
         store,
@@ -258,7 +259,7 @@ def test_completely_unassessed_matching_run_is_reported_as_attrition(store, grad
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    assess_run(store, before.run_id)
+    grade_run(store, before.run_id)
     after = run_experiment(
         store,
         identifier,
@@ -274,11 +275,11 @@ def test_completely_unassessed_matching_run_is_reported_as_attrition(store, grad
 def test_saved_variant_comparison_records_real_failure_improvement_and_selected_spend(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
-    from dryheave.controller_models import RoleCall
     from dryheave.experiment_models import VariantSpec
-    from dryheave.fixture_subject import FixtureTerminal
+    from dryheave.fixture_agent import FixtureTerminal
     from dryheave.journals import RunStore
     from dryheave.report_models import Comparison
+    from dryheave.role_models import RoleCall
     from dryheave.runner_state import ExecutionJournal
     from dryheave.serialization import canonical_json, parse_model
 
@@ -321,18 +322,18 @@ def test_saved_variant_comparison_records_real_failure_improvement_and_selected_
                     cost=0.1 if variants[state.trial_id] == "base" else 0.2,
                 ),
             )
-    assess_run(store, summary.run_id)
+    grade_run(store, summary.run_id)
     report = report_run(store, summary.run_id)
     results = {item.variant: item.result for item in report.attempts}
     assert [
-        (results[name].outcome, results[name].outcome_reason, results[name].eligible)
+        (results[name].outcome, results[name].outcome_reason, results[name].counted)
         for name in ("base", "changed")
     ] == [("fail", "unmet", True), ("pass", "all_met", True)]
-    assert [results[name].facts[0].source for name in ("base", "changed")] == [
+    assert [results[name].criteria[0].source for name in ("base", "changed")] == [
         "verifier",
         "verifier",
     ]
-    assert {group.variant: group.eligible_completion_rate for group in report.groups} == {
+    assert {group.variant: group.counted_completion_rate for group in report.groups} == {
         "base": 0.0,
         "changed": 1.0,
     }
@@ -370,15 +371,15 @@ def _fixture_role(name: str, tokens: TokenUsage) -> RoleMetrics:
     )
 
 
-def _fixture_assessment(tokens: TokenUsage, case_id: str = "a" * 64) -> Assessment:
-    audit = AuditReport(
+def _fixture_grading(tokens: TokenUsage, case_id: str = "a" * 64) -> Grading:
+    cheat_check = CheatCheck(
         input_integrity="verified",
         capture_integrity="verified",
         cleanup="stopped",
         capture_complete=True,
         coverage=(),
     )
-    return Assessment(
+    return Grading(
         run_id="a" * 32,
         experiment_id="a" * 64,
         trial_id="trial-1",
@@ -386,23 +387,23 @@ def _fixture_assessment(tokens: TokenUsage, case_id: str = "a" * 64) -> Assessme
         capture_id=None,
         case_id=case_id,
         profile_id=None,
-        stand_in_id=None,
+        simulated_user_id=None,
         scoring_id=None,
         criteria_id=None,
         variant="base",
         mode="offline-fixture",
         created_at=datetime.now(UTC),
         phase="finished",
-        audit=audit,
+        cheat_check=cheat_check,
         outcome="pass",
         outcome_reason="all_met",
-        eligible=True,
-        exclusion_reasons=(),
+        counted=True,
+        not_counted_reasons=(),
         stop_reason="completed",
-        subject_observation="completed",
+        agent_observation="completed",
         roles=(
-            _fixture_role("subject", tokens),
-            _fixture_role("stand_in", tokens),
+            _fixture_role("agent", tokens),
+            _fixture_role("simulated_user", tokens),
             _fixture_role("judge", tokens),
         ),
     )
@@ -422,8 +423,8 @@ def test_group_metrics_reports_total_input_as_sum_of_uncached_cache_read_and_cac
         trial_id="trial-1",
         variant="base",
         stage="finished",
-        assessment_id=None,
-        result=_fixture_assessment(tokens),
+        grading_id=None,
+        result=_fixture_grading(tokens),
         raw_evidence="unavailable",
     )
     groups = group_metrics((attempt,))
@@ -433,7 +434,7 @@ def test_group_metrics_reports_total_input_as_sum_of_uncached_cache_read_and_cac
     assert group.total_input_tokens is not None and group.total_input_tokens.mean == 150
 
 
-def test_group_metrics_token_distributions_count_an_ineligible_retained_attempt() -> None:
+def test_group_metrics_token_distributions_count_an_not_counted_retained_attempt() -> None:
     tokens = TokenUsage(
         uncached_input=100,
         cache_read=20,
@@ -442,29 +443,29 @@ def test_group_metrics_token_distributions_count_an_ineligible_retained_attempt(
         reasoning=0,
         provenance="fixture",
     )
-    eligible_attempt = AttemptReport(
+    counted_attempt = AttemptReport(
         attempt_id="attempt-1",
         trial_id="trial-1",
         variant="base",
         stage="finished",
-        assessment_id=None,
-        result=_fixture_assessment(tokens),
+        grading_id=None,
+        result=_fixture_grading(tokens),
         raw_evidence="unavailable",
     )
-    excluded_result = _fixture_assessment(tokens).model_copy(
-        update={"eligible": False, "exclusion_reasons": ("contaminated",)}
+    excluded_result = _fixture_grading(tokens).model_copy(
+        update={"counted": False, "not_counted_reasons": ("contaminated",)}
     )
     excluded_attempt = AttemptReport(
         attempt_id="attempt-2",
         trial_id="trial-2",
         variant="base",
         stage="finished",
-        assessment_id=None,
+        grading_id=None,
         result=excluded_result,
         raw_evidence="unavailable",
     )
-    group = group_metrics((eligible_attempt, excluded_attempt))[0]
-    assert group.eligible == 1
+    group = group_metrics((counted_attempt, excluded_attempt))[0]
+    assert group.counted == 1
     assert group.cache_read_tokens is not None
     assert group.cache_read_tokens.count == 2
 
@@ -472,7 +473,7 @@ def test_group_metrics_token_distributions_count_an_ineligible_retained_attempt(
 def test_group_metrics_reports_a_partial_role_known_cost_as_a_lower_bound() -> None:
     tokens = TokenUsage(provenance="fixture")
     priced = RoleMetrics(
-        role="subject",
+        role="agent",
         records=(
             UsageCharge(
                 identity="r1",
@@ -490,9 +491,13 @@ def test_group_metrics_reports_a_partial_role_known_cost_as_a_lower_bound() -> N
         coverage="partial",
         reasons=("fixture",),
     )
-    assessment = _fixture_assessment(tokens).model_copy(
+    grading = _fixture_grading(tokens).model_copy(
         update={
-            "roles": (priced, _fixture_role("stand_in", tokens), _fixture_role("judge", tokens))
+            "roles": (
+                priced,
+                _fixture_role("simulated_user", tokens),
+                _fixture_role("judge", tokens),
+            )
         }
     )
     attempt = AttemptReport(
@@ -500,50 +505,51 @@ def test_group_metrics_reports_a_partial_role_known_cost_as_a_lower_bound() -> N
         trial_id="trial-1",
         variant="base",
         stage="finished",
-        assessment_id=None,
-        result=assessment,
+        grading_id=None,
+        result=grading,
         raw_evidence="unavailable",
     )
     group = group_metrics((attempt,))[0]
-    assert group.cost_by_role["subject"].mean == 0.5
+    assert group.cost_by_role["agent"].mean == 0.5
 
 
-def _fact_result(fact_id: str, verdict: str = "met", phase: str = "fix") -> FactResult:
-    return FactResult(
-        fact_id=fact_id,
-        kind="requirement",
+def _fact_result(key: str, verdict: str = "met", phase: str = "fix") -> CriterionResult:
+    return CriterionResult(
+        criterion_id=key,
         phase=phase,
+        must=True,
+        source="judge",
+        outcome="pass" if verdict == "met" else "fail",
         verdict=verdict,
         observation="seen",
         evidence="greet.py:2",
-        source="judge",
     )
 
 
 def _progress(
-    fact_id: str, credit: str = "own", *, raised: int = 0, first: str | None = None
+    key: str, credit: str = "unprompted", *, raised: int = 0, first: str | None = None
 ) -> FactProgress:
     return FactProgress(
-        fact_id=fact_id,
-        kind="requirement",
+        criterion_id=key,
+        must=True,
         phase="fix",
         credit=credit,
         raised=raised,
-        elicited=credit == "elicited",
-        first_inspection=first,
+        mentioned=credit == "mentioned",
+        right_first_time=first,
     )
 
 
 def _account(
     *progress: FactProgress,
-    independence: float | None = 1.0,
+    unaided_score: float | None = 1.0,
     replies: int = 0,
     fix_rounds: int = 0,
     unreached: tuple[str, ...] = (),
 ) -> FactAccount:
     return FactAccount(
-        independence=independence,
-        stand_in_replies=replies,
+        unaided_score=unaided_score,
+        user_replies=replies,
         fix_rounds=fix_rounds,
         reached_phases=("fix",),
         unreached_phases=unreached,
@@ -551,13 +557,13 @@ def _account(
     )
 
 
-def _fixture_attempt(attempt_id: str, result: Assessment) -> AttemptReport:
+def _fixture_attempt(attempt_id: str, result: Grading) -> AttemptReport:
     return AttemptReport(
         attempt_id=attempt_id,
         trial_id=attempt_id,
         variant="base",
         stage="finished",
-        assessment_id=None,
+        grading_id=None,
         result=result,
         raw_evidence="unavailable",
     )
@@ -565,26 +571,28 @@ def _fixture_attempt(attempt_id: str, result: Assessment) -> AttemptReport:
 
 def test_group_metrics_summarizes_criterion_pass_counts_and_score_distribution() -> None:
     tokens = TokenUsage(provenance="fixture")
-    first = _fixture_assessment(tokens).model_copy(
+    first = _fixture_grading(tokens).model_copy(
         update={
             "criteria": (
                 CriterionResult(
                     criterion_id="code-quality",
-                    kind="judge",
-                    required=False,
+                    phase=None,
+                    must=False,
+                    source="rubric",
                     outcome="pass",
                     score=0.8,
                 ),
             )
         }
     )
-    second = _fixture_assessment(tokens).model_copy(
+    second = _fixture_grading(tokens).model_copy(
         update={
             "criteria": (
                 CriterionResult(
                     criterion_id="code-quality",
-                    kind="judge",
-                    required=False,
+                    phase=None,
+                    must=False,
+                    source="rubric",
                     outcome="fail",
                     score=0.2,
                 ),
@@ -603,15 +611,22 @@ def test_group_metrics_summarizes_criterion_pass_counts_and_score_distribution()
 def test_criterion_pass_rate_counts_a_crashed_verifier_as_a_graded_fail() -> None:
     tokens = TokenUsage(provenance="fixture")
 
-    def attempt(attempt_id: str, execution: CheckExecution) -> AttemptReport:
+    def attempt(
+        attempt_id: str,
+        execution: CheckExecution,
+        outcome: Literal["pass", "fail", "error"],
+        verdict: Literal["met", "unmet"] | None,
+    ) -> AttemptReport:
         criterion = CriterionResult(
             criterion_id="punctuation",
-            kind="deterministic",
-            required=True,
-            outcome=execution.outcome,
+            phase="fix",
+            must=True,
+            source="verifier",
+            outcome=outcome,
+            verdict=verdict,
             execution=execution,
         )
-        result = _fixture_assessment(tokens).model_copy(update={"criteria": (criterion,)})
+        result = _fixture_grading(tokens).model_copy(update={"criteria": (criterion,)})
         return _fixture_attempt(attempt_id, result)
 
     passed = CheckExecution(outcome="pass", returncode=0, process_outcome="exited")
@@ -624,9 +639,9 @@ def test_criterion_pass_rate_counts_a_crashed_verifier_as_a_graded_fail() -> Non
     not_launched = CheckExecution(outcome="error", error="InputError")
     group = group_metrics(
         (
-            attempt("attempt-1", passed),
-            attempt("attempt-2", crashed),
-            attempt("attempt-3", not_launched),
+            attempt("attempt-1", passed, "pass", "met"),
+            attempt("attempt-2", crashed, "fail", "unmet"),
+            attempt("attempt-3", not_launched, "error", None),
         )
     )[0]
     (summary,) = group.criteria
@@ -636,8 +651,8 @@ def test_criterion_pass_rate_counts_a_crashed_verifier_as_a_graded_fail() -> Non
 def test_group_metrics_metric_distribution_ignores_non_numeric_values() -> None:
     tokens = TokenUsage(provenance="fixture")
 
-    def with_metric(value: object) -> Assessment:
-        return _fixture_assessment(tokens).model_copy(
+    def with_metric(value: object) -> Grading:
+        return _fixture_grading(tokens).model_copy(
             update={
                 "metrics": (
                     MetricsResult(
@@ -672,32 +687,30 @@ def test_group_metrics_metric_distribution_ignores_non_numeric_values() -> None:
     assert (summary.values.count, summary.values.mean) == (1, 12)
 
 
-def test_group_metrics_stand_in_replies_distribution_counts_unaccounted_attempts_as_unknown() -> (
-    None
-):
+def test_group_metrics_user_replies_distribution_counts_unaccounted_attempts_as_unknown() -> None:
     tokens = TokenUsage(provenance="fixture")
-    accounted = _fixture_assessment(tokens).model_copy(update={"fact_account": _account(replies=2)})
-    unaccounted = _fixture_assessment(tokens)
+    accounted = _fixture_grading(tokens).model_copy(update={"fact_account": _account(replies=2)})
+    unaccounted = _fixture_grading(tokens)
     group = group_metrics(
         (_fixture_attempt("attempt-1", accounted), _fixture_attempt("attempt-2", unaccounted))
     )[0]
-    assert group.stand_in_replies is not None
-    assert (group.stand_in_replies.count, group.stand_in_replies.unknown) == (1, 1)
+    assert group.user_replies is not None
+    assert (group.user_replies.count, group.user_replies.unknown) == (1, 1)
     assert (group.criteria, group.metrics) == ((), ())
 
 
-def test_fact_group_does_not_pool_colliding_fact_ids_across_different_cases() -> None:
+def test_fact_group_does_not_pool_colliding_criterion_ids_across_different_cases() -> None:
     from dryheave.fact_metrics import fact_group
 
     tokens = TokenUsage(provenance="fixture")
     case_a, case_b = "a" * 64, "b" * 64
 
-    def with_fact(case_id: str, verdict: str) -> Assessment:
-        return _fixture_assessment(tokens, case_id=case_id).model_copy(
+    def with_fact(case_id: str, verdict: str) -> Grading:
+        return _fixture_grading(tokens, case_id=case_id).model_copy(
             update={
-                "facts": (_fact_result("builds", verdict),),
+                "criteria": (_fact_result("builds", verdict),),
                 "fact_account": _account(
-                    _progress("builds", "own" if verdict == "met" else "unmet")
+                    _progress("builds", "unprompted" if verdict == "met" else "missed")
                 ),
             }
         )
@@ -705,19 +718,21 @@ def test_fact_group_does_not_pool_colliding_fact_ids_across_different_cases() ->
     results = [with_fact(case_a, "met"), with_fact(case_a, "met"), with_fact(case_b, "unmet")]
     group = fact_group(results, results)
     assert group is not None
-    assert [(row.case_id, row.met, row.unmet, row.own, row.attempts) for row in group.facts] == [
+    assert [
+        (row.case_id, row.met, row.unmet, row.unprompted, row.attempts) for row in group.facts
+    ] == [
         (case_a, 2, 0, 2, 2),
         (case_b, 0, 1, 0, 1),
     ]
 
 
-def _graded_items(outcome: str, value: int, graded_case_id: str | None) -> Assessment:
-    return _fixture_assessment(TokenUsage(provenance="fixture")).model_copy(
+def _graded_items(outcome: str, value: int, graded_case_id: str | None) -> Grading:
+    return _fixture_grading(TokenUsage(provenance="fixture")).model_copy(
         update={
             "graded_case_id": graded_case_id,
             "criteria": (
                 CriterionResult(
-                    criterion_id="quality", kind="judge", required=False, outcome=outcome
+                    criterion_id="quality", phase=None, must=False, source="rubric", outcome=outcome
                 ),
             ),
             "metrics": (
@@ -806,7 +821,7 @@ def test_compare_pairs_attempts_only_when_graded_against_the_same_case(
     assert comparison.paired_count == paired
 
 
-def test_compare_rejects_incompatible_runs_naming_the_stand_in(store, monkeypatch) -> None:
+def test_compare_rejects_incompatible_runs_naming_the_simulated_user(store, monkeypatch) -> None:
     from dryheave import reports
     from dryheave.report_models import RunReport
 
@@ -825,11 +840,11 @@ def test_compare_rejects_incompatible_runs_naming_the_stand_in(store, monkeypatc
 
     reports_by_id = {"1" * 32: run("1" * 32, "b" * 64), "2" * 32: run("2" * 32, "c" * 64)}
     monkeypatch.setattr(reports, "report_run", lambda _store, run_id, **_: reports_by_id[run_id])
-    with pytest.raises(DryheaveError, match=r"case/criteria/stand-in/scoring"):
+    with pytest.raises(DryheaveError, match=r"case/criteria/simulated user/scoring"):
         compare_runs(store, "1" * 32, "2" * 32)
 
 
-def test_report_derives_group_price_basis_facts_and_eligibility() -> None:
+def test_report_derives_group_price_basis_facts_and_counting() -> None:
     from dryheave.report_models import PriceBasis, RunReport
     from dryheave.reports import with_derived
 
@@ -849,30 +864,30 @@ def test_report_derives_group_price_basis_facts_and_eligibility() -> None:
 
     tokens = TokenUsage(provenance="fixture")
 
-    def assessed(
+    def graded(
         attempt_id: str, trial_id: str, facts: tuple[str, ...] | None, **update: object
     ) -> AttemptReport:
-        role = _fixture_role("subject", tokens).model_copy(
+        role = _fixture_role("agent", tokens).model_copy(
             update={"records": (charge("estimated", "USD", "v1"), charge("unknown", None, None))}
         )
-        result = _fixture_assessment(tokens).model_copy(
+        result = _fixture_grading(tokens).model_copy(
             update={
                 "attempt_id": attempt_id,
                 "trial_id": trial_id,
                 "roles": (
                     role,
-                    _fixture_role("stand_in", tokens),
+                    _fixture_role("simulated_user", tokens),
                     _fixture_role("judge", tokens),
                 ),
-                "facts": tuple(_fact_result(fact_id) for fact_id in facts or ()),
+                "criteria": tuple(_fact_result(key) for key in facts or ()),
                 "fact_account": None
                 if facts is None
                 else _account(
                     *(
-                        _progress(fact_id, "elicited" if fact_id == "deadline" else "own")
-                        for fact_id in facts
+                        _progress(key, "mentioned" if key == "deadline" else "unprompted")
+                        for key in facts
                     ),
-                    independence=0.875 if "deadline" in facts else 1.0,
+                    unaided_score=0.875 if "deadline" in facts else 1.0,
                 ),
                 **update,
             }
@@ -880,13 +895,13 @@ def test_report_derives_group_price_basis_facts_and_eligibility() -> None:
         return _fixture_attempt(attempt_id, result).model_copy(update={"trial_id": trial_id})
 
     attempts = (
-        assessed("attempt-1", "trial-1", ("budget",), eligible=False, exclusion_reasons=("x",)),
-        assessed("attempt-2", "trial-1", ("budget", "deadline", "other")),
-        assessed("attempt-3", "trial-2", ("budget",)),
-        assessed("attempt-4", "trial-3", None),
-        assessed("attempt-5", "trial-4", None, eligible=False, phase="audited"),
+        graded("attempt-1", "trial-1", ("budget",), counted=False, not_counted_reasons=("x",)),
+        graded("attempt-2", "trial-1", ("budget", "deadline", "other")),
+        graded("attempt-3", "trial-2", ("budget",)),
+        graded("attempt-4", "trial-3", None),
+        graded("attempt-5", "trial-4", None, counted=False, phase="checked"),
         _fixture_attempt("attempt-6", None).model_copy(update={"trial_id": "trial-5"}),
-        _fixture_attempt("attempt-7", _fixture_assessment(tokens)).model_copy(
+        _fixture_attempt("attempt-7", _fixture_grading(tokens)).model_copy(
             update={"variant": "other", "current_exclusions": ("current_inputs_invalid",)}
         ),
     )
@@ -902,13 +917,13 @@ def test_report_derives_group_price_basis_facts_and_eligibility() -> None:
             groups=group_metrics(attempts),
         )
     )
-    assert [item.eligibility for item in report.attempts] == [
+    assert [item.counting for item in report.attempts] == [
         "excluded",
-        "eligible",
-        "eligible",
-        "eligible",
+        "counted",
+        "counted",
+        "counted",
         "ungraded",
-        "unassessed",
+        "unchecked",
         "excluded",
     ]
     by_variant = {(group.variant, group.mode): group for group in report.groups}
@@ -928,8 +943,8 @@ def test_report_derives_group_price_basis_facts_and_eligibility() -> None:
     facts = base.facts
     assert facts is not None
     assert (facts.attempts, facts.outcomes, facts.pass_rate) == (3, {"pass": 3}, 1.0)
-    assert (facts.independence.count, facts.independence.mean) == (2, pytest.approx(0.9375))
-    assert [(row.fact_id, row.met, row.own, row.elicited) for row in facts.facts] == [
+    assert (facts.unaided_score.count, facts.unaided_score.mean) == (2, pytest.approx(0.9375))
+    assert [(row.criterion_id, row.met, row.unprompted, row.mentioned) for row in facts.facts] == [
         ("budget", 2, 2, 0),
         ("deadline", 1, 0, 1),
         ("other", 1, 1, 0),
@@ -942,8 +957,8 @@ def test_report_derives_group_price_basis_facts_and_eligibility() -> None:
 def test_group_metrics_metric_distribution_counts_booleans_as_zero_and_one() -> None:
     tokens = TokenUsage(provenance="fixture")
 
-    def with_metric(value: object) -> Assessment:
-        return _fixture_assessment(tokens).model_copy(
+    def with_metric(value: object) -> Grading:
+        return _fixture_grading(tokens).model_copy(
             update={
                 "metrics": (
                     MetricsResult(
@@ -972,8 +987,8 @@ def test_group_metrics_metric_distribution_counts_booleans_as_zero_and_one() -> 
 def test_group_metrics_metric_distribution_skips_overflowing_and_non_finite_values() -> None:
     tokens = TokenUsage(provenance="fixture")
 
-    def with_metric(value: object) -> Assessment:
-        return _fixture_assessment(tokens).model_copy(
+    def with_metric(value: object) -> Grading:
+        return _fixture_grading(tokens).model_copy(
             update={
                 "metrics": (
                     MetricsResult(
@@ -1004,14 +1019,15 @@ def test_distribution_guards_stdev_overflow_on_large_finite_floats() -> None:
 def test_group_metrics_restricts_new_summaries_to_the_latest_retained_attempt_per_trial() -> None:
     tokens = TokenUsage(provenance="fixture")
 
-    def with_check(outcome: str, accepted_turns: int) -> Assessment:
+    def with_check(outcome: str, accepted_turns: int) -> Grading:
         verdict = "met" if outcome == "pass" else "unmet"
-        return _fixture_assessment(tokens).model_copy(
+        return _fixture_grading(tokens).model_copy(
             update={
                 "fact_account": _account(
-                    _progress("right-view", "own" if verdict == "met" else "unmet"), replies=1
+                    _progress("right-view", "unprompted" if verdict == "met" else "missed"),
+                    replies=1,
                 ),
-                "facts": (_fact_result("right-view", verdict),),
+                "criteria": (_fact_result("right-view", verdict),),
                 "accepted_turns": accepted_turns,
             }
         )
@@ -1021,7 +1037,7 @@ def test_group_metrics_restricts_new_summaries_to_the_latest_retained_attempt_pe
         trial_id="trial-1",
         variant="base",
         stage="finished",
-        assessment_id=None,
+        grading_id=None,
         result=with_check("fail", 5),
         raw_evidence="unavailable",
     )
@@ -1030,7 +1046,7 @@ def test_group_metrics_restricts_new_summaries_to_the_latest_retained_attempt_pe
         trial_id="trial-1",
         variant="base",
         stage="finished",
-        assessment_id=None,
+        grading_id=None,
         result=with_check("pass", 7),
         raw_evidence="unavailable",
     )
@@ -1051,8 +1067,8 @@ def test_group_metrics_restricts_new_summaries_to_the_latest_retained_attempt_pe
     ).groups[0]
     assert group.facts is not None
     assert [(row.met, row.unmet, row.attempts) for row in group.facts.facts] == [(1, 0, 1)]
-    assert group.stand_in_replies is not None
-    assert group.stand_in_replies.count == 1
+    assert group.user_replies is not None
+    assert group.user_replies.count == 1
     assert group.accepted_turns.count == 2
     assert group.accepted_turns.mean == 6
 
@@ -1063,7 +1079,7 @@ def _empty_distribution() -> Distribution:
     )
 
 
-def test_group_metrics_serializer_drops_empty_criteria_metrics_facts_and_stand_in_replies() -> None:
+def test_group_metrics_serializer_drops_empty_criteria_metrics_facts_and_user_replies() -> None:
     group = GroupMetrics(
         variant="base",
         mode="offline-fixture",
@@ -1071,12 +1087,12 @@ def test_group_metrics_serializer_drops_empty_criteria_metrics_facts_and_stand_i
         attempts=0,
         completed=0,
         scored=0,
-        eligible=0,
-        audit_excluded=0,
-        exclusion_reasons={},
-        eligible_passes=0,
-        eligible_completion_rate=None,
-        subjects_reporting_completion=0,
+        counted=0,
+        cheat_check_excluded=0,
+        not_counted_reasons={},
+        counted_passes=0,
+        counted_completion_rate=None,
+        agents_reporting_completion=0,
         durations=_empty_distribution(),
         input_tokens=_empty_distribution(),
         output_tokens=_empty_distribution(),
@@ -1087,10 +1103,10 @@ def test_group_metrics_serializer_drops_empty_criteria_metrics_facts_and_stand_i
         costs=_empty_distribution(),
         criteria=(),
         metrics=(),
-        stand_in_replies=None,
+        user_replies=None,
     )
     parsed = json.loads(canonical_json(group))
-    assert not {"criteria", "metrics", "facts", "stand_in_replies"} & set(parsed)
+    assert not {"criteria", "metrics", "facts", "user_replies"} & set(parsed)
 
 
 def test_portable_report_without_optional_group_fields_loads_them_defaulted(store) -> None:
@@ -1103,12 +1119,12 @@ def test_portable_report_without_optional_group_fields_loads_them_defaulted(stor
         "attempts": 0,
         "completed": 0,
         "scored": 0,
-        "eligible": 0,
-        "audit_excluded": 0,
-        "exclusion_reasons": {},
-        "eligible_passes": 0,
-        "eligible_completion_rate": None,
-        "subjects_reporting_completion": 0,
+        "counted": 0,
+        "cheat_check_excluded": 0,
+        "not_counted_reasons": {},
+        "counted_passes": 0,
+        "counted_completion_rate": None,
+        "agents_reporting_completion": 0,
         "durations": json.loads(canonical_json(_empty_distribution())),
         "input_tokens": json.loads(canonical_json(_empty_distribution())),
         "output_tokens": json.loads(canonical_json(_empty_distribution())),
@@ -1137,7 +1153,7 @@ def test_portable_report_without_optional_group_fields_loads_them_defaulted(stor
     identifier = store.put_manifest(manifest, files={})
     report = report_run(store, identifier)
     group = report.groups[0]
-    assert (group.criteria, group.metrics, group.stand_in_replies, group.facts) == (
+    assert (group.criteria, group.metrics, group.user_replies, group.facts) == (
         (),
         (),
         None,
@@ -1159,30 +1175,30 @@ def _topline_attempt(  # noqa: PLR0913
     cost: float,
     seconds: float,
     outcome: str = "pass",
-    independence: float | None = None,
+    unaided_score: float | None = None,
     fix_rounds: int = 0,
 ) -> AttemptReport:
     tokens = TokenUsage(
         uncached_input=100, cache_read=1000, cache_write=200, output=50, provenance="fixture"
     )
-    subject = _fixture_role("subject", tokens).model_copy(
+    agent = _fixture_role("agent", tokens).model_copy(
         update={"known_cost": cost, "currency": "USD"}
     )
     judge = _fixture_role("judge", TokenUsage(output=9999, provenance="fixture")).model_copy(
         update={"known_cost": 5.0, "currency": "USD"}
     )
-    result = _fixture_assessment(TokenUsage(provenance="fixture")).model_copy(
+    result = _fixture_grading(TokenUsage(provenance="fixture")).model_copy(
         update={
             "attempt_id": attempt_id,
             "trial_id": trial_id,
             "accepted_turns": 3,
-            "subject_seconds": seconds,
-            "roles": (subject, _fixture_role("stand_in", tokens), judge),
+            "agent_seconds": seconds,
+            "roles": (agent, _fixture_role("simulated_user", tokens), judge),
             "outcome": outcome,
             "outcome_reason": {"pass": "all_met", "fail": "unmet"}.get(outcome, "unclear"),
-            "eligible": outcome != "indeterminate",
-            "exclusion_reasons": () if outcome != "indeterminate" else ("unscorable",),
-            "fact_account": _account(independence=independence, fix_rounds=fix_rounds),
+            "counted": outcome != "indeterminate",
+            "not_counted_reasons": () if outcome != "indeterminate" else ("not_scored",),
+            "fact_account": _account(unaided_score=unaided_score, fix_rounds=fix_rounds),
         }
     )
     return _fixture_attempt(attempt_id, result).model_copy(update={"trial_id": trial_id})
@@ -1195,7 +1211,7 @@ def test_report_derives_agent_topline_per_attempt_and_variant_from_latest_attemp
     attempts = (
         _topline_attempt("attempt-1", "trial-1", cost=9.0, seconds=999.0, outcome="indeterminate"),
         _topline_attempt(
-            "attempt-2", "trial-1", cost=1.0, seconds=100.0, independence=0.75, fix_rounds=1
+            "attempt-2", "trial-1", cost=1.0, seconds=100.0, unaided_score=0.75, fix_rounds=1
         ),
         _topline_attempt(
             "attempt-3",
@@ -1203,7 +1219,7 @@ def test_report_derives_agent_topline_per_attempt_and_variant_from_latest_attemp
             cost=2.0,
             seconds=300.0,
             outcome="fail",
-            independence=0.25,
+            unaided_score=0.25,
             fix_rounds=3,
         ),
     )
@@ -1233,9 +1249,9 @@ def test_report_derives_agent_topline_per_attempt_and_variant_from_latest_attemp
         currency="USD",
         outcome="pass",
         outcome_reason="all_met",
-        independence=0.75,
+        unaided_score=0.75,
         corrections=1,
-        eligible=True,
+        counted=True,
     )
     assert report.groups[0].topline == GroupTopline(
         attempts=2,
@@ -1246,26 +1262,26 @@ def test_report_derives_agent_topline_per_attempt_and_variant_from_latest_attemp
         currency="USD",
         passes=1,
         graded=2,
-        independence=0.5,
+        unaided_score=0.5,
         corrections=2.0,
     )
 
 
-def test_group_topline_counts_passes_and_independence_over_eligible_attempts_only() -> None:
+def test_group_topline_counts_passes_and_unaided_score_over_counted_attempts_only() -> None:
     from dryheave.reports import attempt_topline, group_topline
 
-    counted = _topline_attempt("attempt-a", "trial-a", cost=1.0, seconds=1.0, independence=1.0)
+    counted = _topline_attempt("attempt-a", "trial-a", cost=1.0, seconds=1.0, unaided_score=1.0)
     failed = _topline_attempt(
-        "attempt-b", "trial-b", cost=1.0, seconds=1.0, outcome="fail", independence=0.0
+        "attempt-b", "trial-b", cost=1.0, seconds=1.0, outcome="fail", unaided_score=0.0
     )
     excluded = _topline_attempt(
-        "attempt-c", "trial-c", cost=1.0, seconds=1.0, independence=0.5, fix_rounds=4
+        "attempt-c", "trial-c", cost=1.0, seconds=1.0, unaided_score=0.5, fix_rounds=4
     ).model_copy(update={"current_exclusions": ("contamination_suspected",)})
     toplines = [attempt_topline(item, latest=True) for item in (counted, failed, excluded)]
-    assert [item.eligible for item in toplines] == [True, True, False]
+    assert [item.counted for item in toplines] == [True, True, False]
     group = group_topline(toplines)
     assert (group.attempts, group.passes, group.graded) == (3, 1, 2)
-    assert (group.independence, group.corrections) == (0.5, 0.0)
+    assert (group.unaided_score, group.corrections) == (0.5, 0.0)
 
 
 def test_attempt_topline_leaves_tokens_unknown_when_a_category_is_unobserved() -> None:
@@ -1279,7 +1295,7 @@ def test_attempt_topline_leaves_tokens_unknown_when_a_category_is_unobserved() -
                 update={
                     "roles": (
                         _fixture_role(
-                            "subject", TokenUsage(uncached_input=5, output=5, provenance="x")
+                            "agent", TokenUsage(uncached_input=5, output=5, provenance="x")
                         ),
                         *item.result.roles[1:],
                     )
@@ -1300,7 +1316,7 @@ def _workflow_outcome(**overrides: object):
         "inspections": 0,
         "fix_requests": 0,
         "dialogs_answered": 0,
-        "first_inspection": "none",
+        "right_first_time": "none",
         "final_inspection": "none",
         "inspection_seconds": 0.0,
     }
@@ -1308,7 +1324,7 @@ def _workflow_outcome(**overrides: object):
     return WorkflowOutcome(**base)
 
 
-def test_attempt_topline_keeps_subject_seconds_and_carries_workflow_fields() -> None:
+def test_attempt_topline_keeps_agent_seconds_and_carries_workflow_fields() -> None:
     from dryheave.reports import attempt_topline
 
     item = _topline_attempt("attempt-1", "trial-1", cost=1.0, seconds=100.0)
@@ -1318,7 +1334,7 @@ def test_attempt_topline_keeps_subject_seconds_and_carries_workflow_fields() -> 
         completed_steps=2,
         inspections=1,
         fix_requests=1,
-        first_inspection="passed",
+        right_first_time="passed",
         final_inspection="passed",
         inspection_seconds=15.0,
     )
@@ -1327,21 +1343,21 @@ def test_attempt_topline_keeps_subject_seconds_and_carries_workflow_fields() -> 
     )
     topline = attempt_topline(with_workflow, latest=True)
     assert topline.seconds == 100.0
-    assert (topline.first_inspection, topline.workflow, topline.workflow_completed) == (
+    assert (topline.right_first_time, topline.workflow, topline.workflow_completed) == (
         "passed",
         "2/2",
         False,
     )
 
 
-def test_group_topline_aggregates_first_check_and_workflow_completion() -> None:
+def test_group_topline_aggregates_right_first_time_and_workflow_completion() -> None:
     from dryheave.reports import attempt_topline, group_topline
 
     passed = _workflow_outcome(
         steps=2,
         completed_steps=2,
         inspections=1,
-        first_inspection="passed",
+        right_first_time="passed",
         final_inspection="passed",
         completed=True,
     )
@@ -1350,7 +1366,7 @@ def test_group_topline_aggregates_first_check_and_workflow_completion() -> None:
         completed_steps=0,
         inspections=1,
         fix_requests=2,
-        first_inspection="failed",
+        right_first_time="failed",
         final_inspection="failed",
     )
     attempt_a = _topline_attempt("attempt-a", "trial-a", cost=1.0, seconds=10.0)
@@ -1369,8 +1385,8 @@ def test_group_topline_aggregates_first_check_and_workflow_completion() -> None:
         attempt_topline(attempt_c, latest=True),
     ]
     group = group_topline(toplines)
-    assert group.first_inspection_passes == 1
-    assert group.first_inspection_attempts == 2
+    assert group.right_first_time_passes == 1
+    assert group.right_first_time_attempts == 2
     assert group.workflows_completed == 1
     assert group.workflow_attempts == 2
 
@@ -1380,14 +1396,14 @@ def test_attempt_topline_hides_workflow_fields_when_workflows_were_off() -> None
 
     attempt_a = _topline_attempt("attempt-a", "trial-a", cost=1.0, seconds=10.0)
     topline = attempt_topline(attempt_a, latest=True)
-    assert (topline.first_inspection, topline.workflow, topline.workflow_completed) == (
+    assert (topline.right_first_time, topline.workflow, topline.workflow_completed) == (
         None,
         None,
         None,
     )
     group = group_topline([topline])
     assert (
-        group.first_inspection_attempts,
+        group.right_first_time_attempts,
         group.workflow_attempts,
         group.workflows_completed,
     ) == (0, 0, 0)
@@ -1397,7 +1413,7 @@ def test_attempt_topline_counts_a_workflow_with_inspections_but_no_prompt_steps(
     from dryheave.reports import attempt_topline
 
     raised_only = _workflow_outcome(
-        inspections=2, fix_requests=1, first_inspection="failed", final_inspection="passed"
+        inspections=2, fix_requests=1, right_first_time="failed", final_inspection="passed"
     )
     attempt_a = _topline_attempt("attempt-a", "trial-a", cost=1.0, seconds=10.0)
     assert attempt_a.result is not None
@@ -1405,10 +1421,10 @@ def test_attempt_topline_counts_a_workflow_with_inspections_but_no_prompt_steps(
         update={"result": attempt_a.result.model_copy(update={"workflow": raised_only})}
     )
     topline = attempt_topline(with_workflow, latest=True)
-    assert (topline.first_inspection, topline.workflow) == ("failed", "0/0")
+    assert (topline.right_first_time, topline.workflow) == ("failed", "0/0")
 
 
-JUDGE = ControllerRecipe(
+JUDGE = RoleRecipe(
     kind="json-command",
     isolation="trusted-native",
     model="claude-opus-5-5",
@@ -1434,7 +1450,10 @@ def test_run_setups_read_the_frozen_case_roles_and_variant_profiles(store, bench
     assert setup.case_ids == experiment.case_ids
     assert setup.variants["base"].status == "configured"
     assert setup.variants["base"].identity == experiment.variants[0].profile_id
-    assert (setup.stand_in.kind, setup.stand_in.identity) == ("scripted", experiment.stand_in_id)
+    assert (setup.simulated_user.kind, setup.simulated_user.identity) == (
+        "scripted",
+        experiment.simulated_user_id,
+    )
     judge = ModelSetup(
         status="configured",
         kind="json-command",
@@ -1460,7 +1479,7 @@ def test_run_setups_show_no_inspector_when_its_budget_disables_inspection(store,
 def test_run_setups_mark_a_missing_experiment_unavailable_with_its_reason(store):
     (setup,) = run_setups(store, [_bare_report("f" * 64)])
     assert setup.case_ids is None
-    assert setup.stand_in.status == "unavailable"
+    assert setup.simulated_user.status == "unavailable"
     assert setup.issues[0].startswith("Experiment " + "f" * 64)
 
 
@@ -1504,8 +1523,8 @@ def test_report_joins_a_matching_pilot_as_a_floor_variant_with_its_budget(store,
     pilot = run_experiment(
         store, experiment_id, options=RunOptions(mode="offline-fixture"), host=HOST
     )
-    assess_run(store, pilot.run_id)
-    budget = RunBudget(max_turns=8, stand_in_replies=8, max_inspections=5)
+    grade_run(store, pilot.run_id)
+    budget = RunBudget(max_turns=8, max_user_replies=8, max_inspections=5)
     bench = run_experiment(
         store,
         experiment_id,
@@ -1521,13 +1540,13 @@ def test_report_joins_a_matching_pilot_as_a_floor_variant_with_its_budget(store,
         f"{variant} (n=1)",
         RunBudget(),
     )
-    assert report.floor.group.eligible_passes == 1
+    assert report.floor.group.counted_passes == 1
 
     other = create_experiment(
         store,
         graded_benchmark.model_copy(
             update={
-                "stand_in": graded_benchmark.stand_in.model_copy(
+                "simulated_user": graded_benchmark.simulated_user.model_copy(
                     update={"budget": RoleBudget(max_calls=5)}
                 )
             }

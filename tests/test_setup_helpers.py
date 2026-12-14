@@ -4,11 +4,11 @@ import sys
 import pytest
 
 from dryheave.cli import main
-from dryheave.controller_models import ControllerRecipe
 from dryheave.models import AgentKind
 from dryheave.profile_launch import materialize_profile
 from dryheave.profile_models import NativeRecipe
 from dryheave.profiles import diff_profiles, load_profile
+from dryheave.role_models import RoleRecipe
 from dryheave.setup_helpers import runtime_references
 from dryheave.skills import SKILL_NAMES
 
@@ -239,8 +239,8 @@ def test_legacy_serialization_does_not_add_implicit_policy_fields():
         "runtime_files": [],
     }
     assert recipe.model_dump(mode="json") == expected
-    controller = ControllerRecipe()
-    assert set(controller.model_dump()) == {
+    role = RoleRecipe()
+    assert set(role.model_dump()) == {
         "schema_version",
         "kind",
         "budget",
@@ -256,7 +256,7 @@ def test_legacy_serialization_does_not_add_implicit_policy_fields():
 def test_derive_options_require_a_change_and_reject_spec_mixing(store, benchmark, tmp_path, capsys):
     spec = tmp_path / "derive.json"
     spec.write_text('{"recipe_changes":{"model":"new"}}')
-    common = ["--store", str(store.root), "--json", "profile", "derive", "subject"]
+    common = ["--store", str(store.root), "--json", "profile", "derive", "agent"]
     for flags in (
         [],
         ["--spec", str(spec), "--model", "other"],

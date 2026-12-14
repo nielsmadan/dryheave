@@ -4,18 +4,19 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from dryheave.attempt_layout import AGENT_HOME, GRADING, REGRADES, WORKSPACE
 from dryheave.errors import DryheaveError, InputError
 from dryheave.journals import RunStore
 from dryheave.models import TrialStage
 from dryheave.runner_state import ExecutionJournal
 from dryheave.storage import ObjectStore
 
-WORKING_DIRECTORIES = ("workspace", "assessment", "regrades")
+WORKING_DIRECTORIES = (WORKSPACE, GRADING, REGRADES)
 PRUNED_PROFILE_DIRECTORY_NAMES = frozenset({"plugins", "skills", "cache"})
 PROFILE_CREDENTIAL_NAMES = frozenset({"auth.json", ".credentials.json"})
 COMPACTED_EVENT = "compacted"
 CHECK_MINIMUM_AGE_SECONDS = 3600.0
-UNASSESSED_STAGES = frozenset({TrialStage.CAPTURED, TrialStage.AUDITED, TrialStage.GRADING})
+UNGRADED_STAGES = frozenset({TrialStage.CAPTURED, TrialStage.CHECKED, TrialStage.GRADING})
 
 
 @dataclass(frozen=True)
@@ -38,9 +39,9 @@ def _size(path: Path) -> int:
 
 def _require_retained(store: ObjectStore, execution: ExecutionJournal) -> None:
     for state in execution.attempts.values():
-        if state.stage in UNASSESSED_STAGES:
+        if state.stage in UNGRADED_STAGES:
             raise InputError(
-                f"Attempt {state.attempt_id} is captured but not assessed; assess it first."
+                f"Attempt {state.attempt_id} is captured but not graded; grade it first."
             )
         if state.stage != TrialStage.FINISHED:
             raise InputError(
@@ -49,12 +50,12 @@ def _require_retained(store: ObjectStore, execution: ExecutionJournal) -> None:
             )
         retained = [
             identifier
-            for identifier in (state.capture_id, state.quarantine_id, state.assessment_id)
+            for identifier in (state.capture_id, state.quarantine_id, state.grading_id)
             if identifier is not None
         ]
-        if state.assessment_id is None and (state.capture_id or state.quarantine_id):
+        if state.grading_id is None and (state.capture_id or state.quarantine_id):
             raise InputError(
-                f"Attempt {state.attempt_id} is captured but not assessed; assess it first."
+                f"Attempt {state.attempt_id} is captured but not graded; grade it first."
             )
         for identifier in retained:
             try:
@@ -105,7 +106,7 @@ def _attempt_removals(root: Path) -> list[Path]:
         for name in WORKING_DIRECTORIES
         if (root / name).is_dir() and not (root / name).is_symlink()
     ]
-    profile_root = root / "profile"
+    profile_root = root / AGENT_HOME
     if not profile_root.is_dir() or profile_root.is_symlink():
         return working
     return [*working, *_profile_removals(profile_root)]

@@ -9,9 +9,9 @@ from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
 
 
-def test_assessment_index_observes_new_durable_events_and_keeps_attempts_separate(store):
-    from dryheave.assessment_inputs import saved_judge_calls
-    from dryheave.controller_models import RoleCall
+def test_grading_index_observes_new_durable_events_and_keeps_attempts_separate(store):
+    from dryheave.grading_inputs import saved_judge_calls
+    from dryheave.role_models import RoleCall
 
     run_id = RunStore(store.root).create("a" * 64)
     with RunStore(store.root).open(run_id) as journal:
@@ -106,10 +106,10 @@ def test_ownership_batch_with_unknown_fields_is_rejected_on_replay(store, benchm
             ExecutionJournal(journal)
 
 
-def test_regrade_scope_keeps_its_assessment_events_apart_from_the_normal_index(store):
-    from dryheave.assessment_inputs import saved_judge_calls
-    from dryheave.controller_models import RoleCall
+def test_regrade_scope_keeps_its_grading_events_apart_from_the_normal_index(store):
     from dryheave.drivers.models import CleanupReport
+    from dryheave.grading_inputs import saved_judge_calls
+    from dryheave.role_models import RoleCall
 
     run_id = RunStore(store.root).create("a" * 64)
     with RunStore(store.root).open(run_id) as journal:
@@ -125,7 +125,7 @@ def test_regrade_scope_keeps_its_assessment_events_apart_from_the_normal_index(s
         regrade.record(state, "criterion-intent", {"criterion_id": "quality"})
         regrade.evidence(
             state,
-            "assessment-recovery-cleanup",
+            "grading-recovery-cleanup",
             CleanupReport(terminal_closed=True, known_writers_stopped=True),
         )
         assert [call.call_id for call in saved_judge_calls(normal, state)] == ["j-old"]
@@ -134,8 +134,8 @@ def test_regrade_scope_keeps_its_assessment_events_apart_from_the_normal_index(s
         assert regrade.events_for(state.attempt_id, "criterion-intent")[0].data == {
             "criterion_id": "quality"
         }
-        assert regrade.assessment_root(state) == (
-            normal.attempt_root(state) / "regrades" / "r-1" / "assessment"
+        assert regrade.grading_root(state) == (
+            normal.attempt_root(state) / "regrades" / "r-1" / "grading"
         )
         raw = [event.data for event in journal.events if event.event == "judge-intent"]
         assert [item.get("regrade_id") for item in raw] == [None, "r-1"]

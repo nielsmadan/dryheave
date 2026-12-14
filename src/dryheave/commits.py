@@ -9,8 +9,8 @@ from dryheave.errors import DryheaveError, InputError, LimitError
 from dryheave.logs.base import (
     ImportLimits,
     Session,
-    recorded_baseline,
     recorded_cwd,
+    recorded_starting_commit,
 )
 from dryheave.logs.service import discover_sources, parser_for
 from dryheave.models import AgentKind, StrictModel
@@ -82,7 +82,7 @@ class ScannedSession(StrictModel):
     source_id: str | None
     parent_session_id: str | None
     cwd: str | None
-    baseline_commit: str | None
+    starting_commit: str | None
 
 
 class SkippedSession(StrictModel):
@@ -94,7 +94,7 @@ class SessionScan(StrictModel):
     root: str
     agent: AgentKind
     sessions: tuple[ScannedSession, ...]
-    sessions_with_baseline: int = Field(ge=0)
+    sessions_with_starting_commit: int = Field(ge=0)
     skipped: tuple[SkippedSession, ...]
     skipped_count: int = Field(ge=0)
 
@@ -105,7 +105,7 @@ class SessionMatch(StrictModel):
     source_id: str | None
     parent_session_id: str | None
     cwd: str | None
-    baseline_commit: str
+    starting_commit: str
     repository_match: RepositoryMatch
 
 
@@ -169,7 +169,7 @@ class CommitSurvey(StrictModel):
     candidates: tuple[CommitCandidate, ...]
     log_root: str | None
     sessions_scanned: int | None
-    sessions_with_baseline: int | None
+    sessions_with_starting_commit: int | None
     sessions_skipped: int | None
     skipped: tuple[SkippedSession, ...]
     join_note: str
@@ -429,7 +429,7 @@ def _matches(
         return (
             (),
             "no_parent",
-            "Root commit: it has no parent, so no session baseline can match it.",
+            "Root commit: it has no parent, so no session starting commit can match it.",
         )
     found = index.get(parent.lower(), [])
     matched = tuple(
@@ -439,7 +439,7 @@ def _matches(
             source_id=session.source_id,
             parent_session_id=session.parent_session_id,
             cwd=session.cwd,
-            baseline_commit=session.baseline_commit or "",
+            starting_commit=session.starting_commit or "",
             repository_match=_repository_match(session.cwd, repo),
         )
         for session in found
@@ -448,16 +448,20 @@ def _matches(
         return (
             matched,
             "none",
-            "No matching session: no scanned log records this parent as its starting baseline. The commit may be hand-written, or its session may have been deleted or lie outside the scanned root.",
+            "No matching session: no scanned log records this parent as its starting commit. The commit may be hand-written, or its session may have been deleted or lie outside the scanned root.",
         )
-    partial = "A session records only the baseline it started from, so a match identifies that session's first task, not every commit it produced. Confirm the recorded cwd names the same repository."
+    partial = "A session records only the starting commit it started from, so a match identifies that session's first task, not every commit it produced. Confirm the recorded cwd names the same repository."
     if len(matched) > 1:
         return (
             matched,
             "ambiguous",
-            f"Ambiguous: {len(matched)} scanned sessions record this parent as their starting baseline, so the commit cannot be attributed to one of them. Each match repeats the source_id and parent_session_id its log records, which is how a subagent or resumed rollout shows up where the log states one. {partial}",
+            f"Ambiguous: {len(matched)} scanned sessions record this parent as their starting commit, so the commit cannot be attributed to one of them. Each match repeats the source_id and parent_session_id its log records, which is how a subagent or resumed rollout shows up where the log states one. {partial}",
         )
-    return matched, "unique", f"One scanned session records this parent as its baseline. {partial}"
+    return (
+        matched,
+        "unique",
+        f"One scanned session records this parent as its starting commit. {partial}",
+    )
 
 
 def scan_sessions(root: Path, agent: AgentKind, limits: ImportLimits | None = None) -> SessionScan:
@@ -467,35 +471,35 @@ def scan_sessions(root: Path, agent: AgentKind, limits: ImportLimits | None = No
     skipped: list[SkippedSession] = []
     for path in discover_sources(agent, root, limits):
         try:
-            sessions.append(session_baseline(path, parser(path, limits)))
+            sessions.append(session_starting_commit(path, parser(path, limits)))
         except (DryheaveError, OSError, ValidationError) as error:
             skipped.append(SkippedSession(path=str(path), reason=str(error)))
     return SessionScan(
         root=str(root.absolute()),
         agent=agent,
         sessions=tuple(sessions),
-        sessions_with_baseline=sum(1 for item in sessions if item.baseline_commit),
+        sessions_with_starting_commit=sum(1 for item in sessions if item.starting_commit),
         skipped=tuple(skipped[:MAX_REPORTED_SKIPS]),
         skipped_count=len(skipped),
     )
 
 
-def session_baseline(path: Path, session: Session) -> ScannedSession:
+def session_starting_commit(path: Path, session: Session) -> ScannedSession:
     return ScannedSession(
         path=str(path),
         agent=session.agent,
         source_id=session.source_id,
         parent_session_id=session.parent_session_id,
         cwd=recorded_cwd(session),
-        baseline_commit=recorded_baseline(session),
+        starting_commit=recorded_starting_commit(session),
     )
 
 
 def _index(scan: SessionScan | None) -> dict[str, list[ScannedSession]]:
     index: dict[str, list[ScannedSession]] = {}
     for session in scan.sessions if scan is not None else ():
-        if session.baseline_commit:
-            index.setdefault(session.baseline_commit.lower(), []).append(session)
+        if session.starting_commit:
+            index.setdefault(session.starting_commit.lower(), []).append(session)
     return index
 
 
@@ -607,10 +611,12 @@ def survey_repository(
         candidates=tuple(candidates),
         log_root=scan.root if scan is not None else None,
         sessions_scanned=len(scan.sessions) if scan is not None else None,
-        sessions_with_baseline=scan.sessions_with_baseline if scan is not None else None,
+        sessions_with_starting_commit=scan.sessions_with_starting_commit
+        if scan is not None
+        else None,
         sessions_skipped=scan.skipped_count if scan is not None else None,
         skipped=scan.skipped if scan is not None else (),
-        join_note="A commit's parent is the repository state its session started from, so the join matches a session's recorded baseline. Every match is reported; none is asserted as the only possible one.",
+        join_note="A commit's parent is the repository state its session started from, so the join matches a session's recorded starting commit. Every match is reported; none is asserted as the only possible one.",
     )
 
 
@@ -636,7 +642,7 @@ def resolve_commit(
     commit = commits[0]
     if commit.merge:
         raise InputError(
-            "Merge commits record no single starting baseline; select one of the merged commits instead."
+            "Merge commits record no single starting commit; select one of the merged commits instead."
         )
     absolute = repo.absolute()
     matched, join, note = (

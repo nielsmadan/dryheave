@@ -174,8 +174,8 @@ def parse(path: Path, limits: ImportLimits | None = None) -> Session:
         warnings.append(Diagnostic(code="missing_metadata", message="No session identity found."))
     warnings.append(
         Diagnostic(
-            code="baseline_unknown",
-            message="Droid logs record no Git metadata, so no historical baseline SHA is established.",
+            code="starting_commit_unknown",
+            message="Droid logs record no Git metadata, so no historical starting-commit SHA is established.",
         )
     )
     return Session(

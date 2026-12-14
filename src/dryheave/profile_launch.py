@@ -13,6 +13,7 @@ from dryheave.codex_policy import (
     argument_bypasses,
     config_bypasses,
 )
+from dryheave.constants import CLAUDE_CREDENTIALS
 from dryheave.errors import InputError, PathError
 from dryheave.filesystem import atomic_write, ensure_directory, read_bytes
 from dryheave.live_config import (
@@ -45,7 +46,6 @@ NESTED_SESSION = {
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SSE_PORT",
 }
-CLAUDE_CREDENTIALS = {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
 
 
 def _issue(code: str, message: str) -> ProfileIssue:
@@ -410,7 +410,7 @@ def _live_issues(profile: FrozenProfile, roots: dict[str, str]) -> list[ProfileI
     issues = [
         _issue(
             "live-config",
-            f"Subject runs with a snapshot of the operator's live {label} config and inherited environment; its hooks, plugins and MCP servers act on the host.",
+            f"Agent runs with a snapshot of the operator's live {label} config and inherited environment; its hooks, plugins and MCP servers act on the host.",
         )
     ]
     if profile.recipe.live_codex and _codex_skill_rules(profile, roots):
@@ -419,7 +419,7 @@ def _live_issues(profile: FrozenProfile, roots: dict[str, str]) -> list[ProfileI
                 "codex-skills-config-override",
                 "The generated --config skills.config=[...] override replaces the live "
                 "config.toml [[skills.config]] array rather than merging into it; any skills "
-                "the operator disabled there are re-enabled for this subject.",
+                "the operator disabled there are re-enabled for this agent.",
             )
         )
     return issues
@@ -436,12 +436,12 @@ def _bypass_issues(
     issues = {
         "sandbox": _issue(
             "codex-sandbox-disabled",
-            f"{source} run Codex with the danger-full-access sandbox; the subject can read and write anywhere the operator can, including the run directory and the bound auth.json source."
+            f"{source} run Codex with the danger-full-access sandbox; the agent can read and write anywhere the operator can, including the run directory and the bound auth.json source."
             + trusted,
         ),
         "approvals": _issue(
             "codex-approvals-disabled",
-            f"{source} run Codex without approval prompts; the subject runs commands without asking first.",
+            f"{source} run Codex without approval prompts; the agent runs commands without asking first.",
         ),
     }
     return [issue for name, issue in issues.items() if name in found]

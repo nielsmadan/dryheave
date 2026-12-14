@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
-from dryheave.cases import PromptStep, load_frozen_case
+from dryheave.cases import FollowUpStep, load_frozen_case
 from dryheave.constants import MAX_RUNTIME_PATH_BYTES
 from dryheave.errors import DryheaveError, InputError
 from dryheave.experiment_models import FrozenExperiment
@@ -47,12 +47,12 @@ def load_capture(store: ObjectStore, reference: str) -> CapturedAttempt:
     if trial is None or (
         trial.case_id,
         trial.profile_id,
-        experiment.stand_in_id,
+        experiment.simulated_user_id,
         experiment.scoring_id,
-    ) != (captured.case_id, captured.profile_id, captured.stand_in_id, captured.scoring_id):
+    ) != (captured.case_id, captured.profile_id, captured.simulated_user_id, captured.scoring_id):
         raise InputError("Captured attempt input identities differ from the experiment.")
-    if load_frozen_case(store, captured.case_id).persona_id != captured.persona_id:
-        raise InputError("Captured persona differs from the frozen case.")
+    if load_frozen_case(store, captured.case_id).voice_id != captured.voice_id:
+        raise InputError("Captured voice differs from the frozen case.")
     if captured.launch_plan is not None and captured.launch_plan.profile_id != captured.profile_id:
         raise InputError("Captured launch plan differs from the trial profile.")
     blobs = store.read_blobs(identifier)
@@ -93,7 +93,7 @@ def _summary(
             for trial in (experiment.trials if experiment else ())
             if trial.trial_id not in attempted
         ),
-        pending_assessment=tuple(
+        pending_grading=tuple(
             state.capture_id
             for state in execution.attempts.values()
             if state.capture_id is not None and state.stage != TrialStage.FINISHED
@@ -132,7 +132,7 @@ class SlashTrial(NamedTuple):
 
 
 class WorkflowPlan(NamedTuple):
-    workflows: dict[str, tuple[PromptStep, ...]]
+    workflows: dict[str, tuple[FollowUpStep, ...]]
     slash_trials: tuple[SlashTrial, ...]
 
 
@@ -141,7 +141,9 @@ def workflow_plan(store: ObjectStore, experiment: FrozenExperiment) -> WorkflowP
         case_id: load_frozen_case(store, case_id)
         for case_id in sorted({trial.case_id for trial in experiment.trials})
     }
-    workflows = {case_id: workflow_steps(case, enabled=True) for case_id, case in cases.items()}
+    workflows = {
+        case_id: workflow_steps(case.case, enabled=True) for case_id, case in cases.items()
+    }
     skill_names = {
         case_id: tuple(step.skill_name for step in slash_steps(steps) if step.skill_name)
         for case_id, steps in workflows.items()
@@ -221,7 +223,7 @@ def run_experiment(  # noqa: PLR0913
         experiment = load_experiment(store, identifier)
         selected = _options(options or RunOptions())
         if selected.mode == "offline-fixture" and not experiment.fixture:
-            raise InputError("Offline fixture mode requires a frozen subject fixture.")
+            raise InputError("Offline fixture mode requires a frozen agent fixture.")
         if retry:
             raise InputError("Explicit retry requires --resume RUN_ID.")
         _require_workflow_inputs(
@@ -347,7 +349,7 @@ def _run_trials(  # noqa: PLR0913
     if len(set(retry)) != len(retry) or any(identifier not in attempted for identifier in retry):
         raise InputError("Retry must name distinct previously attempted trials in this run.")
     if any(state.capture_error for state in execution.attempts.values()):
-        raise InputError("Frozen input integrity failed; further subject launches are blocked.")
+        raise InputError("Frozen input integrity failed; further agent launches are blocked.")
     for state in tuple(execution.attempts.values()):
         if state.trial_id not in trials:
             raise InputError("Journal names a trial outside its experiment.")
@@ -364,7 +366,7 @@ def _run_trials(  # noqa: PLR0913
                 )
             )
     if any(state.capture_error for state in execution.attempts.values()):
-        raise InputError("Frozen input integrity failed; further subject launches are blocked.")
+        raise InputError("Frozen input integrity failed; further agent launches are blocked.")
     for trial in experiment.trials:
         if cancelled.is_set():
             break

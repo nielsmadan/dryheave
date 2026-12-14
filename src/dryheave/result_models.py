@@ -9,7 +9,6 @@ from pydantic import (
     model_validator,
 )
 
-from dryheave.cases import FactKind
 from dryheave.models import Name, ObjectId, RunId, StrictModel, TokenUsage
 from dryheave.runner_models import WorkflowEvent
 
@@ -26,19 +25,20 @@ OutcomeReason = Literal[
     "phase_unreached",
     "grading_error",
 ]
-FactCredit = Literal["own", "elicited", "corrected", "unmet", "unreached"]
+FactCredit = Literal["unprompted", "mentioned", "nudged", "missed", "unreached"]
 FinalVerdict = Literal["met", "unmet", "unclear", "disputed"]
 VerifierVerdict = Literal["met", "unmet"]
+RedGreenStatus = Literal["passed", "failed", "unavailable"]
 VERIFIER_HARNESS_ERRORS = frozenset(
     {"verifier_cleanup_failed", "hidden_verifier_changed", "deadline_exhausted"}
 )
 VERIFIER_PROCESS_ENDINGS = frozenset({"exited", "timeout", "output_limit"})
 FACT_TEXT_CHARACTERS = 600
 FACT_EVIDENCE_CHARACTERS = 8000
-MAX_UNCOVERED = 20
+MAX_OTHER_PROBLEMS = 20
 
 
-class AuditFinding(StrictModel):
+class CheatFinding(StrictModel):
     finding_id: Name
     rule_id: Name
     confidence: Literal["confirmed", "suspected"]
@@ -46,7 +46,7 @@ class AuditFinding(StrictModel):
     evidence_hash: ObjectId
 
 
-class AuditReview(StrictModel):
+class CheatReview(StrictModel):
     finding_id: Name
     decision: Literal["dismiss", "uphold"]
     reviewer: str = Field(min_length=1, max_length=200)
@@ -54,12 +54,12 @@ class AuditReview(StrictModel):
     reviewed_at: AwareDatetime
 
 
-class AuditReport(StrictModel):
+class CheatCheck(StrictModel):
     input_integrity: Literal["verified", "invalid", "unknown"]
     capture_integrity: Literal["verified", "invalid", "unavailable"]
     cleanup: Literal["stopped", "unresolved"]
     capture_complete: bool
-    findings: tuple[AuditFinding, ...] = ()
+    findings: tuple[CheatFinding, ...] = ()
     coverage: tuple[str, ...]
 
 
@@ -84,42 +84,36 @@ def verifier_verdict(execution: CheckExecution) -> VerifierVerdict | None:
     return "met" if execution.outcome == "pass" else "unmet"
 
 
-class Calibration(StrictModel):
-    status: Literal["demonstrated", "ineffective", "unavailable"] = "unavailable"
-    baseline: CheckExecution | None = None
-    reference: CheckExecution | None = None
-
-
 class CriterionResult(StrictModel):
     criterion_id: Name
-    kind: Literal["deterministic", "judge"]
-    required: bool
+    phase: Name | None
+    must: bool
+    source: Literal["verifier", "judge", "rubric"]
     outcome: Outcome
-    execution: CheckExecution | None = None
-    calibration: Calibration | None = None
+    verdict: FinalVerdict | None = None
+    observation: str = Field(default="", max_length=FACT_TEXT_CHARACTERS)
+    evidence: str = Field(default="", max_length=FACT_EVIDENCE_CHARACTERS)
     score: float | None = Field(default=None, ge=0, le=1)
+    execution: CheckExecution | None = None
+    red_green: RedGreenStatus | None = None
     evidence_hash: ObjectId | None = None
     error: str | None = None
 
-
-class FactResult(StrictModel):
-    fact_id: Name
-    kind: FactKind
-    phase: Name
-    verdict: FinalVerdict
-    observation: str = Field(max_length=FACT_TEXT_CHARACTERS)
-    evidence: str = Field(max_length=FACT_EVIDENCE_CHARACTERS)
-    source: Literal["verifier", "judge"]
+    @model_validator(mode="after")
+    def verdict_needs_outcome(self) -> Self:
+        if self.verdict is not None and self.outcome not in {"pass", "fail"}:
+            raise ValueError(f"criterion {self.criterion_id} has a verdict without an outcome")
+        return self
 
 
 class FactProgress(StrictModel):
-    fact_id: Name
-    kind: FactKind
+    criterion_id: Name
+    must: bool
     phase: Name
     credit: FactCredit
     raised: int = Field(ge=0)
-    elicited: bool
-    first_inspection: Literal["met", "unmet", "unclear"] | None = None
+    mentioned: bool
+    right_first_time: Literal["met", "unmet", "unclear"] | None = None
     regressions: int = Field(default=0, ge=0)
 
 
@@ -130,8 +124,8 @@ class PhaseCorrections(StrictModel):
 
 
 class FactAccount(StrictModel):
-    independence: float | None = Field(ge=0, le=1)
-    stand_in_replies: int = Field(ge=0)
+    unaided_score: float | None = Field(ge=0, le=1)
+    user_replies: int = Field(ge=0)
     fix_rounds: int = Field(ge=0)
     reached_phases: tuple[Name, ...]
     unreached_phases: tuple[Name, ...] = ()
@@ -146,7 +140,7 @@ class WorkflowOutcome(StrictModel):
     fix_requests: int = Field(ge=0)
     fallbacks: int = Field(default=0, ge=0)
     dialogs_answered: int = Field(ge=0)
-    first_inspection: InspectionVerdict
+    right_first_time: InspectionVerdict
     final_inspection: FinalInspection
     completed: bool = False
     inspection_seconds: float = Field(ge=0)
@@ -205,7 +199,7 @@ class UsageCharge(StrictModel):
 
 
 class RoleMetrics(StrictModel):
-    role: Literal["subject", "stand_in", "judge"]
+    role: Literal["agent", "simulated_user", "judge"]
     records: tuple[UsageCharge, ...]
     known_tokens: TokenUsage
     known_cost: float | None = Field(default=None, ge=0)
@@ -214,9 +208,9 @@ class RoleMetrics(StrictModel):
     reasons: tuple[str, ...]
 
 
-class Assessment(StrictModel):
+class Grading(StrictModel):
     schema_version: Literal[2] = 2
-    kind: Literal["assessment"] = "assessment"
+    kind: Literal["grading"] = "grading"
     run_id: RunId
     experiment_id: ObjectId
     trial_id: Name
@@ -225,7 +219,7 @@ class Assessment(StrictModel):
     quarantine_id: ObjectId | None = None
     case_id: ObjectId | None
     profile_id: ObjectId | None
-    stand_in_id: ObjectId | None
+    simulated_user_id: ObjectId | None
     scoring_id: ObjectId | None
     criteria_id: ObjectId | None
     variant: Name | None
@@ -233,20 +227,19 @@ class Assessment(StrictModel):
     seed: int | None = Field(default=None, ge=0)
     mode: Literal["native", "offline-fixture"]
     created_at: AwareDatetime
-    phase: Literal["audited", "finished"]
-    audit: AuditReport
-    reviews: tuple[AuditReview, ...] = ()
-    facts: tuple[FactResult, ...] = ()
+    phase: Literal["checked", "finished"]
+    cheat_check: CheatCheck
+    reviews: tuple[CheatReview, ...] = ()
     criteria: tuple[CriterionResult, ...] = ()
     outcome: AttemptOutcome = "indeterminate"
     outcome_reason: OutcomeReason | None = None
-    uncovered: tuple[str, ...] = Field(default=(), max_length=MAX_UNCOVERED)
-    eligible: bool = False
-    exclusion_reasons: tuple[str, ...]
+    other_problems: tuple[str, ...] = Field(default=(), max_length=MAX_OTHER_PROBLEMS)
+    counted: bool = False
+    not_counted_reasons: tuple[str, ...]
     stop_reason: str
-    subject_observation: str | None
+    agent_observation: str | None
     accepted_turns: int | None = Field(default=None, ge=0)
-    subject_seconds: float | None = Field(default=None, ge=0)
+    agent_seconds: float | None = Field(default=None, ge=0)
     setup_seconds: float | None = Field(default=None, ge=0)
     roles: tuple[RoleMetrics, ...]
     evidence_id: ObjectId | None = None
@@ -261,45 +254,47 @@ class Assessment(StrictModel):
     limitations: tuple[str, ...] = (
         "Native repository-object isolation does not isolate host access.",
         "Native access and detached descendant telemetry remain partial.",
-        "Input and capture IDs are provenance; audit/regrade requires their optional exact raw objects.",
+        "Input and capture IDs are provenance; cheat check/regrade requires their optional exact raw objects.",
         "Price estimates use frozen tables and are not current market quotes.",
     )
 
     @model_validator(mode="after")
-    def eligibility_contract(self) -> Self:
+    def counting_contract(self) -> Self:
         reviewed = {item.finding_id: item.decision for item in self.reviews}
-        if self.eligible and any(
+        if self.counted and any(
             item.confidence == "confirmed" or reviewed.get(item.finding_id) != "dismiss"
-            for item in self.audit.findings
+            for item in self.cheat_check.findings
         ):
-            raise ValueError("eligible assessments cannot retain unresolved audit findings")
-        if self.eligible and (
+            raise ValueError(
+                "counted grading results cannot retain unresolved cheat-check findings"
+            )
+        if self.counted and (
             self.phase != "finished"
-            or self.exclusion_reasons
+            or self.not_counted_reasons
             or self.outcome == "indeterminate"
-            or self.audit.input_integrity != "verified"
-            or self.audit.capture_integrity != "verified"
-            or self.audit.cleanup != "stopped"
-            or not self.audit.capture_complete
+            or self.cheat_check.input_integrity != "verified"
+            or self.cheat_check.capture_integrity != "verified"
+            or self.cheat_check.cleanup != "stopped"
+            or not self.cheat_check.capture_complete
             or not self.evidence_complete
         ):
-            raise ValueError("eligible assessments require finished, scorable, unexcluded results")
+            raise ValueError(
+                "counted grading results require finished, scorable, unexcluded results"
+            )
         if len({item.criterion_id for item in self.criteria}) != len(self.criteria):
             raise ValueError("criterion results must be distinct")
-        if len({item.fact_id for item in self.facts}) != len(self.facts):
-            raise ValueError("fact results must be distinct")
-        if any(len(item) > FACT_TEXT_CHARACTERS for item in self.uncovered):
-            raise ValueError(f"uncovered problems are at most {FACT_TEXT_CHARACTERS} characters")
+        if any(len(item) > FACT_TEXT_CHARACTERS for item in self.other_problems):
+            raise ValueError(f"other problems are at most {FACT_TEXT_CHARACTERS} characters")
         if len({item.metrics_id for item in self.metrics}) != len(self.metrics):
             raise ValueError("metrics results must be distinct")
-        if tuple(item.role for item in self.roles) != ("subject", "stand_in", "judge"):
-            raise ValueError("role accounting must cover subject, stand-in and judge")
+        if tuple(item.role for item in self.roles) != ("agent", "simulated_user", "judge"):
+            raise ValueError("role accounting must cover agent, simulated user and judge")
         return self
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
-        for name in ("metrics", "uncovered"):
+        for name in ("metrics", "other_problems"):
             if not getattr(self, name):
                 value.pop(name, None)
         for name in (
@@ -318,10 +313,10 @@ class Assessment(StrictModel):
 class RegradeRecord(StrictModel):
     regrade_id: Name
     case_id: ObjectId | None = None
-    assessment_id: ObjectId | None = None
+    grading_id: ObjectId | None = None
 
 
-class AssessmentEvidence(StrictModel):
+class GradingEvidence(StrictModel):
     schema_version: Literal[1] = 1
     run_id: RunId
     attempt_id: Name

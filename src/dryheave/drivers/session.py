@@ -50,7 +50,7 @@ SCREEN_ACTION_REFUSED = (
     "The screen action would choose a mode or permission option; no key was sent."
 )
 SCREEN_WAIT_EXPIRED = "The screen stayed unchanged past its busy wait bound."
-SUBJECT_EXITED = "Subject exited without matching completion evidence."
+AGENT_EXITED = "Agent exited without matching completion evidence."
 COMPOSER_UNREADABLE = "Native composer could not be read while clearing; delivery stopped."
 SCREEN_EVIDENCE_CHARS = 8000
 
@@ -476,12 +476,12 @@ class DriverSession:
         return (
             completed
             if completed.state in {"completed", "question", "cancelled"}
-            else self._observation("exited", SUBJECT_EXITED, screen.text)
+            else self._observation("exited", AGENT_EXITED, screen.text)
         )
 
     def _screen_outcome(self, screen: Screen) -> Observation:
         if self.cancelled.is_set():
-            return self._observation("cancelled", "Controller cancellation requested.", screen.text)
+            return self._observation("cancelled", "Role cancellation requested.", screen.text)
         if screen.exited is not None:
             return self.exit_observation(screen)
         found = dialog(self.agent, screen)
@@ -509,7 +509,7 @@ class DriverSession:
     def _dialog_stop(self, reason: str) -> Observation:
         text = self.terminal.state().text
         if self.cancelled.is_set():
-            return self._observation("cancelled", "Controller cancellation requested.", text)
+            return self._observation("cancelled", "Role cancellation requested.", text)
         if time.monotonic() >= self.deadline:
             return self._observation("timeout", "Driver lifetime or polling limit reached.", text)
         return self._observation("unsupported", reason, text)
@@ -752,7 +752,7 @@ class DriverSession:
 
     def _blocked(self, screen: Screen) -> Observation | None:
         if self.cancelled.is_set():
-            return self._observation("cancelled", "Controller cancellation requested.", screen.text)
+            return self._observation("cancelled", "Role cancellation requested.", screen.text)
         found = dialog(self.agent, screen)
         if found is not None:
             return found

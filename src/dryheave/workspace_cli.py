@@ -20,6 +20,7 @@ from dryheave.transport_setup import (
     usable_transport,
 )
 from dryheave.workspace_git import (
+    GITATTRIBUTES,
     GITIGNORE,
     UPDATE_MESSAGE,
     checkpoint,
@@ -127,6 +128,7 @@ def _initialize(args: argparse.Namespace, _store: ObjectStore) -> dict[str, Json
         (
             workspace.root / CONFIG_FILE,
             workspace.root / GITIGNORE,
+            workspace.root / GITATTRIBUTES,
             *(path for item in skills for path in item.owned_paths),
         ),
         (path for item in skills for path in item.changed_paths),

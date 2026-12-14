@@ -53,8 +53,8 @@
                   aria-controls="panel-case" aria-selected="false" tabindex="-1">Case</button>
           <button id="tab-progress" class="tab" type="button" role="tab"
                   aria-controls="panel-progress" aria-selected="false" tabindex="-1">Progress</button>
-          <button id="tab-calibration" class="tab" type="button" role="tab"
-                  aria-controls="panel-calibration" aria-selected="false" tabindex="-1">Calibration</button>
+          <button id="tab-red-green" class="tab" type="button" role="tab"
+                  aria-controls="panel-red-green" aria-selected="false" tabindex="-1">Red/green</button>
           <button id="tab-compare" class="tab" type="button" role="tab"
                   aria-controls="panel-compare" aria-selected="false" tabindex="-1">Compare</button>
         </div>
@@ -75,13 +75,13 @@
               <select id="attempt-variant"></select>
               <label class="field" for="attempt-stage">Stage</label>
               <select id="attempt-stage"></select>
-              <label class="field" for="attempt-eligibility">Eligibility</label>
-              <select id="attempt-eligibility">
+              <label class="field" for="attempt-counting">Counting</label>
+              <select id="attempt-counting">
                 <option value="">All</option>
-                <option value="eligible">Eligible</option>
+                <option value="counted">Counted</option>
                 <option value="excluded">Excluded</option>
-                <option value="ungraded">Audited, not graded</option>
-                <option value="unassessed">Unassessed</option>
+                <option value="ungraded">Cheat-checked, not graded</option>
+                <option value="unchecked">Not cheat-checked</option>
               </select>
             </p>
           </form>
@@ -105,13 +105,13 @@
         </section>
         <section id="panel-progress" class="panel" role="tabpanel" aria-labelledby="tab-progress"
                  tabindex="0" hidden></section>
-        <section id="panel-calibration" class="panel" role="tabpanel"
-                 aria-labelledby="tab-calibration" tabindex="0" hidden>
-          <form id="calibration-filters" class="filters">
+        <section id="panel-red-green" class="panel" role="tabpanel"
+                 aria-labelledby="tab-red-green" tabindex="0" hidden>
+          <form id="red-green-filters" class="filters">
             <p class="field-row">
-              <label class="field" for="calibration-search">Filter calibrations</label>
-              <input id="calibration-search" type="search" autocomplete="off" spellcheck="false"
-                     placeholder="calibration id, case id, status">
+              <label class="field" for="red-green-search">Filter red/green checks</label>
+              <input id="red-green-search" type="search" autocomplete="off" spellcheck="false"
+                     placeholder="red/green id, case id, status">
             </p>
             <p class="field-row">
               <label class="field" for="case-id">Standalone case lookup</label>
@@ -121,7 +121,7 @@
               <button id="case-clear" type="button">Back to run</button>
             </p>
           </form>
-          <div id="calibration-body"></div>
+          <div id="red-green-body"></div>
         </section>
         <section id="panel-compare" class="panel" role="tabpanel" aria-labelledby="tab-compare"
                  tabindex="0" hidden>

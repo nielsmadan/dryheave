@@ -133,9 +133,9 @@ class NativeRecipe(StrictModel):
         return value
 
     @model_validator(mode="after")
-    def subject_contract(self) -> Self:
+    def agent_contract(self) -> Self:
         if self.agent not in {AgentKind.CLAUDE, AgentKind.CODEX}:
-            raise ValueError("Native recipes run only Claude and Codex subjects")
+            raise ValueError("Native recipes run only Claude and Codex agents")
         return self
 
     @model_validator(mode="after")
@@ -165,7 +165,7 @@ class NativeRecipe(StrictModel):
             validate_effort(self.model, self.effort)
             if self.launcher or any(argument != "--verbose" for argument in self.arguments):
                 raise ValueError(
-                    "Claude selected policy supports only --verbose native arguments; subjects must use the native TUI without permission bypasses"
+                    "Claude selected policy supports only --verbose native arguments; agents must use the native TUI without permission bypasses"
                 )
             names = [item.name for item in self.environment]
             if "CLAUDE_CODE_OAUTH_TOKEN" not in names or any(

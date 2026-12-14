@@ -2,15 +2,24 @@ import base64
 import re
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal
 
-from dryheave.calibration_models import CaseCalibration
-from dryheave.calibrations import load_calibration
-from dryheave.cases import DEFAULT_RUBRIC_IDS, FrozenCase
+from dryheave.case_file import DEFAULT_RUBRIC_IDS, metric_command, verifier_command
+from dryheave.cases import (
+    FrozenCase,
+    LoadedCase,
+    after_run_checks,
+    case_blob_names,
+    case_references,
+    follow_ups,
+    load_frozen_case,
+    loaded_case,
+    phase_criteria,
+    solution_patch,
+)
 from dryheave.errors import DryheaveError, InputError, IntegrityError, LimitError, NotFoundError
 from dryheave.experiment_models import FrozenExperiment
-from dryheave.filesystem import directory_names
 from dryheave.journals import RunStore
 from dryheave.judges import JudgeResponse
 from dryheave.models import (
@@ -20,10 +29,12 @@ from dryheave.models import (
     TrialStage,
     validate_relative_path,
 )
+from dryheave.red_green import RedGreenCheck, check_red_green_digests
+from dryheave.red_green_models import RedGreenRecord
 from dryheave.report_models import AttemptReport, Comparison, RunReport
 from dryheave.reports import compare_runs, report_run
 from dryheave.repositories import load_repository
-from dryheave.result_models import Assessment, AssessmentEvidence
+from dryheave.result_models import Grading, GradingEvidence
 from dryheave.rubrics import effective_rubrics
 from dryheave.runner_models import (
     AttemptCheckpoint,
@@ -38,14 +49,10 @@ from dryheave.storage import ObjectStore
 from dryheave.transcript import AttemptRefs, load_material, review_lanes, run_refs
 from dryheave.viewer_models import (
     AttemptProgress,
-    CalibrationEntry,
-    CalibrationScan,
-    CalibrationView,
-    CaptureOmissionView,
-    CaseCalibrationView,
-    CaseFactView,
+    CaseCriterionView,
+    CaseFollowUpView,
     CaseMetricsView,
-    CasePromptStepView,
+    CaseRedGreenView,
     CaseRubricView,
     CaseView,
     ContentEncoding,
@@ -58,10 +65,13 @@ from dryheave.viewer_models import (
     JudgeReasoningView,
     LabelIndex,
     PatchView,
+    RedGreenEntry,
+    RedGreenView,
     ReviewView,
     RunListing,
     RunProgress,
     RunRow,
+    SavedFileOmissionView,
     SessionView,
     ViewerTarget,
 )
@@ -75,8 +85,11 @@ MAX_ROW_JOURNAL_BYTES = 256 * 1024
 MAX_REQUEST_JOURNAL_BYTES = 64 * 1024 * 1024
 MAX_LIST_JOURNAL_BYTES = 8 * 1024 * 1024
 PARSED_JOURNAL_CACHE = 4
-MAX_SCAN_OBJECTS = 4096
-MAX_VERIFIED_CALIBRATIONS = 32
+MAX_VERIFIED_RED_GREEN = 32
+RED_GREEN_EVIDENCE_OMITTED = (
+    "Raw red/green evidence is not in this store; it travels only with "
+    "--include-sensitive red-green-evidence."
+)
 
 REASONS = {
     "not_found": "The referenced object is not retained in this store.",
@@ -96,7 +109,7 @@ def _failure(error: DryheaveError) -> tuple[str, str]:
 class AttemptIdentity:
     capture_id: str | None
     quarantine_id: str | None
-    assessment_id: str | None
+    grading_id: str | None
 
 
 @dataclass(frozen=True)
@@ -111,9 +124,9 @@ class CaptureView:
 
 
 @dataclass(frozen=True)
-class AssessmentRecord:
-    assessment: Assessment | None
-    assessment_id: str | None
+class GradingRecord:
+    grading: Grading | None
+    grading_id: str | None
     status: DetailStatus
     reason: str | None = None
     reason_code: str | None = None
@@ -121,10 +134,10 @@ class AssessmentRecord:
 
 @dataclass(frozen=True)
 class EvidenceView:
-    assessment: Assessment | None
-    evidence: AssessmentEvidence | None
+    grading: Grading | None
+    evidence: GradingEvidence | None
     evidence_id: str | None
-    assessment_id: str | None
+    grading_id: str | None
     status: DetailStatus
     reason: str | None = None
     reason_code: str | None = None
@@ -140,16 +153,23 @@ class DetailContent:
     sha256: str | None = None
     encoding: ContentEncoding | None = None
     content: str | None = None
-    omissions: tuple[CaptureOmissionView, ...] = ()
+    omissions: tuple[SavedFileOmissionView, ...] = ()
 
 
-@dataclass(frozen=True)
-class CalibrationCandidates:
-    entries: list[tuple[str, str]] = field(default_factory=list)
-    scanned: int = 0
-    unreadable: int = 0
-    truncated: bool = False
-    cursor: str | None = None
+def _unverified_red_green(store: ObjectStore, name: str) -> RedGreenCheck:
+    record = store.read_payload(name, RedGreenRecord, kind=ObjectKind.RED_GREEN)
+    return RedGreenCheck(record, store.object_path(record.evidence_id).exists())
+
+
+def _check_red_green(store: ObjectStore, case_id: str, name: str) -> RedGreenCheck:
+    frozen = load_frozen_case(store, case_id)
+    return check_red_green_digests(
+        store,
+        name,
+        frozen,
+        loaded_case(frozen, store.read_blobs(case_id, case_blob_names(frozen))),
+        store.read_envelope(case_id).files,
+    )
 
 
 def _stages(
@@ -174,8 +194,8 @@ def _stages(
     return mode, stages
 
 
-def _rubric_views(case: FrozenCase) -> tuple[CaseRubricView, ...]:
-    declared = {item.criterion_id for item in case.criteria}
+def _rubric_views(case: LoadedCase) -> tuple[CaseRubricView, ...]:
+    declared = {item.criterion_id for item in case.rubrics}
     views = []
     for item in effective_rubrics(case):
         origin: Literal["case", "default", "overridden"]
@@ -219,8 +239,7 @@ class ViewerService:
         *,
         target: ViewerTarget | None = None,
         max_detail_bytes: int = MAX_DETAIL_BYTES,
-        max_scan_objects: int = MAX_SCAN_OBJECTS,
-        max_verified_calibrations: int = MAX_VERIFIED_CALIBRATIONS,
+        max_verified_red_green: int = MAX_VERIFIED_RED_GREEN,
         max_request_journal_bytes: int = MAX_REQUEST_JOURNAL_BYTES,
     ) -> None:
         self.store = store
@@ -228,8 +247,7 @@ class ViewerService:
         self._executions: OrderedDict[tuple[str, int, int, int], ExecutionJournal] = OrderedDict()
         self._executions_lock = threading.Lock()
         self.max_detail_bytes = max_detail_bytes
-        self.max_scan_objects = max_scan_objects
-        self.max_verified_calibrations = max_verified_calibrations
+        self.max_verified_red_green = max_verified_red_green
         self.max_request_journal_bytes = max_request_journal_bytes
 
     def session(self) -> SessionView:
@@ -319,7 +337,7 @@ class ViewerService:
                     stage=state.stage.value,
                     capture_id=state.capture_id,
                     quarantine_id=state.quarantine_id,
-                    assessment_id=state.assessment_id,
+                    grading_id=state.grading_id,
                 )
                 for state in execution.attempts.values()
             ),
@@ -361,11 +379,11 @@ class ViewerService:
             if state is None:
                 raise NotFoundError(f"Run has no retained attempt: {attempt_id}")
             return execution.journal.metadata.run_id, AttemptIdentity(
-                state.capture_id, state.quarantine_id, state.assessment_id
+                state.capture_id, state.quarantine_id, state.grading_id
             )
         run_id, attempt = self._report_attempt(source_id, attempt_id)
         return run_id, AttemptIdentity(
-            attempt.capture_id, attempt.quarantine_id, attempt.assessment_id
+            attempt.capture_id, attempt.quarantine_id, attempt.grading_id
         )
 
     def _report_attempt(self, report_id: str, attempt_id: str) -> tuple[str, AttemptReport]:
@@ -515,7 +533,7 @@ class ViewerService:
             )
         if name is None:
             omissions = tuple(
-                CaptureOmissionView(
+                SavedFileOmissionView(
                     path=item.path, reason=item.reason, intentional=item.intentional
                 )
                 for item in capture.workspace.omissions
@@ -542,86 +560,82 @@ class ViewerService:
             )
         return self._read_detail(identifier, name)
 
-    def _assessment_record(
+    def _grading_record(
         self, run_id: str, attempt_id: str, identity: AttemptIdentity
-    ) -> AssessmentRecord:
-        if identity.assessment_id is None:
-            return AssessmentRecord(
-                assessment=None,
-                assessment_id=None,
+    ) -> GradingRecord:
+        if identity.grading_id is None:
+            return GradingRecord(
+                grading=None,
+                grading_id=None,
                 status="unavailable",
-                reason="No finished assessment.",
+                reason="No finished grading.",
                 reason_code="not_retained",
             )
         try:
-            assessment = self.store.read_payload(
-                identity.assessment_id, Assessment, kind=ObjectKind.RESULT
-            )
-            if (assessment.run_id, assessment.attempt_id) != (run_id, attempt_id):
-                raise IntegrityError("Assessment identity differs from the retained attempt.")
+            grading = self.store.read_payload(identity.grading_id, Grading, kind=ObjectKind.RESULT)
+            if (grading.run_id, grading.attempt_id) != (run_id, attempt_id):
+                raise IntegrityError("Grading identity differs from the retained attempt.")
         except DryheaveError as error:
             code, reason = _failure(error)
-            return AssessmentRecord(
-                assessment=None,
-                assessment_id=identity.assessment_id,
+            return GradingRecord(
+                grading=None,
+                grading_id=identity.grading_id,
                 status="unavailable" if isinstance(error, NotFoundError) else "invalid",
                 reason=reason,
                 reason_code=code,
             )
-        return AssessmentRecord(
-            assessment=assessment, assessment_id=identity.assessment_id, status="ok"
-        )
+        return GradingRecord(grading=grading, grading_id=identity.grading_id, status="ok")
 
     def _evidence(self, run_id: str, attempt_id: str, identity: AttemptIdentity) -> EvidenceView:
-        record = self._assessment_record(run_id, attempt_id, identity)
-        if record.assessment is None:
+        record = self._grading_record(run_id, attempt_id, identity)
+        if record.grading is None:
             return EvidenceView(
-                assessment=None,
+                grading=None,
                 evidence=None,
                 evidence_id=None,
-                assessment_id=record.assessment_id,
+                grading_id=record.grading_id,
                 status=record.status,
                 reason=record.reason,
                 reason_code=record.reason_code,
             )
-        assessment = record.assessment
-        if assessment.evidence_id is None:
+        grading = record.grading
+        if grading.evidence_id is None:
             return EvidenceView(
-                assessment=assessment,
+                grading=grading,
                 evidence=None,
                 evidence_id=None,
-                assessment_id=record.assessment_id,
+                grading_id=record.grading_id,
                 status="unavailable",
-                reason="The assessment retained no verifier evidence.",
+                reason="The grading retained no verifier evidence.",
                 reason_code="not_retained",
             )
         try:
             evidence = self.store.read_payload(
-                assessment.evidence_id, AssessmentEvidence, kind=ObjectKind.ASSESSMENT_EVIDENCE
+                grading.evidence_id, GradingEvidence, kind=ObjectKind.GRADING_EVIDENCE
             )
             if (evidence.run_id, evidence.attempt_id) != (run_id, attempt_id):
                 raise IntegrityError("Evidence identity differs from the retained attempt.")
         except DryheaveError as error:
             code, reason = _failure(error)
             return EvidenceView(
-                assessment=assessment,
+                grading=grading,
                 evidence=None,
-                evidence_id=assessment.evidence_id,
-                assessment_id=record.assessment_id,
+                evidence_id=grading.evidence_id,
+                grading_id=record.grading_id,
                 status="unavailable" if isinstance(error, NotFoundError) else "invalid",
                 reason=reason,
                 reason_code=code,
             )
         return EvidenceView(
-            assessment=assessment,
+            grading=grading,
             evidence=evidence,
-            evidence_id=assessment.evidence_id,
-            assessment_id=record.assessment_id,
+            evidence_id=grading.evidence_id,
+            grading_id=record.grading_id,
             status="ok",
         )
 
     def _latest_judge_response(
-        self, evidence_id: str, evidence: AssessmentEvidence, judge_calls: list[str]
+        self, evidence_id: str, evidence: GradingEvidence, judge_calls: list[str]
     ) -> JudgeResponse | None:
         by_call: dict[str, str] = {}
         for name in evidence.files:
@@ -649,18 +663,18 @@ class ViewerService:
         self, run_id: str, attempt_id: str, identity: AttemptIdentity
     ) -> JudgeReasoningView:
         view = self._evidence(run_id, attempt_id, identity)
-        if view.assessment is None or view.evidence is None or view.evidence_id is None:
+        if view.grading is None or view.evidence is None or view.evidence_id is None:
             return JudgeReasoningView(
                 attempt_id=attempt_id,
-                assessment_id=view.assessment_id,
+                grading_id=view.grading_id,
                 status=view.status,
                 reason=view.reason,
                 reason_code=view.reason_code,
             )
-        assessment = view.assessment
+        grading = view.grading
         judge_calls = [
             charge.identity
-            for role in assessment.roles
+            for role in grading.roles
             if role.role == "judge"
             for charge in role.records
         ]
@@ -668,22 +682,22 @@ class ViewerService:
         if response is None:
             return JudgeReasoningView(
                 attempt_id=attempt_id,
-                assessment_id=view.assessment_id,
+                grading_id=view.grading_id,
                 status="unavailable",
-                reason="No judge reasoning was retained for this assessment.",
+                reason="No judge reasoning was retained for this grading.",
                 reason_code="not_retained",
             )
         criterion_rationale = {item.criterion_id: item.rationale for item in response.judgments}
         return JudgeReasoningView(
             attempt_id=attempt_id,
-            assessment_id=view.assessment_id,
+            grading_id=view.grading_id,
             status="ok",
             criteria=tuple(
                 CriterionReasoning(
                     criterion_id=item.criterion_id,
                     rationale=criterion_rationale.get(item.criterion_id),
                 )
-                for item in assessment.criteria
+                for item in grading.criteria
             ),
         )
 
@@ -701,73 +715,83 @@ class ViewerService:
                 attempt_id=attempt_id,
                 capture_id=attempt.capture_id,
                 quarantine_id=attempt.quarantine_id,
-                assessment_id=None,
+                grading_id=None,
                 case_id=attempt.result.case_id if attempt.result else None,
             )
-            material = load_material(self.store, refs, None, assessment=attempt.result)
+            material = load_material(self.store, refs, None, grading=attempt.result)
         return ReviewView(attempt_id=attempt_id, status="ok", lanes=review_lanes(material))
 
-    def _frozen_case_for_view(self, store: ObjectStore, case_id: str) -> FrozenCase:
+    def _frozen_case_for_view(self, store: ObjectStore, case_id: str) -> LoadedCase:
         case = store.load(case_id, FrozenCase, kind=ObjectKind.CASE)
         manifest = store.get(case_id, kind=ObjectKind.CASE)
-        if manifest.references != tuple(sorted({case.repository_id, case.persona_id})):
+        if manifest.references != case_references(case):
             raise InputError("Frozen case reference closure does not match its runtime inputs.")
-        expected = set(case.hidden_files.values())
-        if case.reference_patch_file:
-            expected.add(case.reference_patch_file)
-        if set(manifest.files) != expected:
-            raise InputError("Frozen case blob map does not match its declared hidden inputs.")
-        return case
+        if tuple(sorted(manifest.files)) != case.files:
+            raise InputError("Frozen case blob list does not match its declared files.")
+        return loaded_case(case, store.read_blobs(case_id, case_blob_names(case)))
 
     def case(self, case_id: str) -> CaseView:
         if not re.fullmatch(OBJECT_ID_PATTERN, case_id):
             raise InputError("Expected a lowercase SHA-256 case ID.")
         bounded = ObjectStore(self.store.root, read_budget=self.max_detail_bytes)
         case = self._frozen_case_for_view(bounded, case_id)
+        frozen = case.frozen
+        content = frozen.case
         try:
-            baseline_commit = load_repository(bounded, case.repository_id).commit
+            starting_commit = load_repository(bounded, frozen.source.repository).commit
         except DryheaveError:
-            baseline_commit = None
+            starting_commit = None
         return CaseView(
             case_id=case_id,
-            title=case.title,
-            initial_prompt=case.initial_prompt,
-            phases=case.phases,
-            facts=tuple(
-                CaseFactView(
-                    fact_id=item.fact_id,
-                    kind=item.kind,
+            title=content.title,
+            opening_prompt=content.start.opening_prompt,
+            phases=tuple(phase.name for phase in content.phase),
+            criteria=tuple(
+                CaseCriterionView(
+                    criterion_id=item.criterion.id,
                     phase=item.phase,
-                    disclosure=item.disclosure,
-                    text=item.text,
-                    check=item.check,
-                    verifier=item.verifier.command if item.verifier else None,
+                    must=item.criterion.must,
+                    user_knows=item.criterion.user_knows,
+                    user_volunteers=item.criterion.user_volunteers,
+                    pass_if=item.criterion.pass_if,
+                    verifier=verifier_command(item.criterion.verifier)
+                    if item.criterion.verifier
+                    else None,
                 )
-                for item in case.allowed_facts
+                for item in (
+                    *phase_criteria(content),
+                    *(
+                        check
+                        for check in after_run_checks(content)
+                        if check.criterion.verifier is not None
+                    ),
+                )
             ),
-            workflow=tuple(
-                CasePromptStepView(
-                    step_id=item.step_id,
-                    after_phase=item.after_phase,
+            background=content.user.background,
+            follow_ups=tuple(
+                CaseFollowUpView(
+                    follow_up_id=item.follow_up_id,
+                    phase=item.phase,
                     prompt=item.prompt,
+                    if_asked=item.if_asked,
                     slash=item.slash,
                 )
-                for item in case.workflow
+                for item in follow_ups(content)
             ),
             rubrics=_rubric_views(case),
-            disabled_rubrics=case.disabled_rubrics,
+            skip_defaults=content.after_the_run.skip_defaults,
             metrics=tuple(
                 CaseMetricsView(
-                    metrics_id=item.metrics_id, description=item.description, command=item.command
+                    metrics_id=item.id, description=item.measures, command=metric_command(item)
                 )
-                for item in case.metrics
+                for item in content.after_the_run.metric
             ),
-            budgets=case.budgets,
-            tool_requirements=case.tool_requirements,
-            repository_id=case.repository_id,
-            persona_id=case.persona_id,
-            baseline_commit=baseline_commit,
-            reference_patch=case.reference_patch_file is not None,
+            limits=content.limits,
+            required_tools=content.start.required_tools,
+            repository_id=frozen.source.repository,
+            voice_id=frozen.voice_id,
+            starting_commit=starting_commit,
+            solution_patch=solution_patch(frozen) is not None,
         )
 
     def evidence(self, kind: str, source_id: str, attempt_id: str) -> EvidenceListing:
@@ -776,7 +800,7 @@ class ViewerService:
         if view.evidence is None:
             return EvidenceListing(
                 attempt_id=attempt_id,
-                assessment_id=view.assessment_id,
+                grading_id=view.grading_id,
                 evidence_id=view.evidence_id,
                 status=view.status,
                 reason=view.reason,
@@ -784,7 +808,7 @@ class ViewerService:
             )
         return EvidenceListing(
             attempt_id=attempt_id,
-            assessment_id=view.assessment_id,
+            grading_id=view.grading_id,
             evidence_id=view.evidence_id,
             status="ok",
             files=tuple(sorted(view.evidence.files)),
@@ -804,7 +828,7 @@ class ViewerService:
         detail = self._evidence_detail(view, name)
         return EvidenceFileView(
             attempt_id=attempt_id,
-            assessment_id=view.assessment_id,
+            grading_id=view.grading_id,
             evidence_id=view.evidence_id,
             name=name,
             status=detail.status,
@@ -826,9 +850,7 @@ class ViewerService:
             raise NotFoundError(f"Evidence has no file named {name!r}.")
         return self._read_detail(view.evidence_id, name)
 
-    def calibrations(
-        self, run_id: str, *, after: str | None = None, limit: int | None = None
-    ) -> CalibrationView:
+    def red_green(self, run_id: str) -> RedGreenView:
         if not re.fullmatch(RUN_ID_PATTERN, run_id):
             raise InputError("Expected a 32-character lowercase run ID.")
         metadata = RunStore(self.store.root).read_metadata(run_id)
@@ -841,115 +863,58 @@ class ViewerService:
             case_ids = experiment.case_ids
         except DryheaveError as error:
             input_error = _failure(error)[1]
-        candidates = (
-            self._scan_calibrations(set(case_ids), after=after, limit=self._scan_limit(limit))
-            if case_ids
-            else CalibrationCandidates()
-        )
-        matches, counts = self._entries(candidates, case_ids)
-        return CalibrationView(
+        budget = self.max_verified_red_green
+        bounded = ObjectStore(self.store.root, read_budget=self.max_detail_bytes)
+        red_green: dict[str, tuple[RedGreenEntry, ...]] = {}
+        unreadable: list[str] = []
+        for case_id in dict.fromkeys(case_ids):
+            try:
+                entries = self._case_entries(bounded, case_id, verify=budget > 0)
+            except DryheaveError:
+                unreadable.append(case_id)
+                entries = ()
+            budget -= len(entries)
+            red_green[case_id] = entries
+        return RedGreenView(
             run_id=run_id,
             experiment_id=metadata.experiment_id,
             input_error=input_error,
-            calibrations={case_id: tuple(entries) for case_id, entries in matches.items()},
-            scan=self._scan_state(candidates, counts, complete=input_error is None),
+            red_green=red_green,
+            unreadable_cases=tuple(unreadable),
         )
 
-    def case_calibrations(
-        self, case_id: str, *, after: str | None = None, limit: int | None = None
-    ) -> CaseCalibrationView:
+    def case_red_green(self, case_id: str) -> CaseRedGreenView:
         if not re.fullmatch(OBJECT_ID_PATTERN, case_id):
             raise InputError("Expected a lowercase SHA-256 case ID.")
-        candidates = self._scan_calibrations({case_id}, after=after, limit=self._scan_limit(limit))
-        matches, counts = self._entries(candidates, (case_id,))
-        return CaseCalibrationView(
+        return CaseRedGreenView(
             case_id=case_id,
-            calibrations=tuple(matches[case_id]),
-            scan=self._scan_state(candidates, counts, complete=True),
+            red_green=self._case_entries(
+                ObjectStore(self.store.root, read_budget=self.max_detail_bytes),
+                case_id,
+                verify=self.max_verified_red_green > 0,
+            ),
         )
 
-    def _scan_limit(self, limit: int | None) -> int:
-        if limit is None:
-            return self.max_scan_objects
-        if not 1 <= limit <= self.max_scan_objects:
-            raise InputError(f"Scan limit must be between 1 and {self.max_scan_objects}.")
-        return limit
+    def _case_entries(
+        self, bounded: ObjectStore, case_id: str, *, verify: bool
+    ) -> tuple[RedGreenEntry, ...]:
+        frozen = self.store.read_payload(case_id, FrozenCase, kind=ObjectKind.CASE)
+        if frozen.red_green_id is None:
+            return ()
+        return (self._red_green_entry(bounded, case_id, frozen.red_green_id, verify=verify),)
 
-    def _scan_state(
-        self, candidates: CalibrationCandidates, counts: tuple[int, int], *, complete: bool
-    ) -> CalibrationScan:
-        attempted, verified = counts
-        return CalibrationScan(
-            complete=complete and not candidates.truncated,
-            scanned=candidates.scanned,
-            unreadable=candidates.unreadable,
-            attempted=attempted,
-            verified=verified,
-            next_cursor=candidates.cursor,
-        )
-
-    def _entries(
-        self, candidates: CalibrationCandidates, case_ids: tuple[str, ...]
-    ) -> tuple[dict[str, list[CalibrationEntry]], tuple[int, int]]:
-        matches: dict[str, list[CalibrationEntry]] = {case_id: [] for case_id in case_ids}
-        bounded = ObjectStore(self.store.root, read_budget=self.max_detail_bytes)
-        attempted = verified = 0
-        for case_id, name in candidates.entries:
-            verify = attempted < self.max_verified_calibrations
-            attempted += int(verify)
-            entry = self._calibration_entry(bounded, case_id, name, verify=verify)
-            verified += int(entry.verification == "verified")
-            matches[case_id].append(entry)
-        return matches, (attempted, verified)
-
-    def _scan_calibrations(
-        self, wanted: set[str], *, after: str | None, limit: int
-    ) -> CalibrationCandidates:
-        if after is not None and not re.fullmatch(OBJECT_ID_PATTERN, after):
-            raise InputError("Expected a lowercase SHA-256 scan cursor.")
-        try:
-            names = sorted(directory_names(self.store.root / "objects"))
-        except (OSError, DryheaveError):
-            names = []
-        entries: list[tuple[str, str]] = []
-        scanned = unreadable = 0
-        truncated = False
-        cursor: str | None = None
-        for name in names:
-            if not re.fullmatch(OBJECT_ID_PATTERN, name) or (after is not None and name <= after):
-                continue
-            if scanned >= limit:
-                truncated = True
-                break
-            scanned += 1
-            cursor = name
-            try:
-                envelope = self.store.read_envelope(name)
-            except DryheaveError:
-                unreadable += 1
-                continue
-            if envelope.kind != ObjectKind.CALIBRATION or len(envelope.references) != 1:
-                continue
-            if envelope.references[0] in wanted:
-                entries.append((envelope.references[0], name))
-        return CalibrationCandidates(
-            entries, scanned, unreadable, truncated, cursor if truncated else None
-        )
-
-    def _calibration_entry(
+    def _red_green_entry(
         self, store: ObjectStore, case_id: str, name: str, *, verify: bool
-    ) -> CalibrationEntry:
+    ) -> RedGreenEntry:
         try:
-            record = (
-                load_calibration(store, name)
+            checked = (
+                _check_red_green(store, case_id, name)
                 if verify
-                else store.read_payload(name, CaseCalibration, kind=ObjectKind.CALIBRATION)
+                else _unverified_red_green(store, name)
             )
-            if record.case_id != case_id:
-                raise IntegrityError("Calibration payload differs from its referenced case.")
         except LimitError:
-            return CalibrationEntry(
-                calibration_id=name,
+            return RedGreenEntry(
+                red_green_id=name,
                 case_id=case_id,
                 verification="unverified",
                 reason="Retained evidence exceeds the viewer's per-response read limit.",
@@ -957,23 +922,24 @@ class ViewerService:
             )
         except DryheaveError as error:
             code, reason = _failure(error)
-            return CalibrationEntry(
-                calibration_id=name,
+            return RedGreenEntry(
+                red_green_id=name,
                 case_id=case_id,
                 verification="failed",
                 reason=reason,
                 reason_code=code,
             )
-        return CalibrationEntry(
-            calibration_id=name,
+        return RedGreenEntry(
+            red_green_id=name,
             case_id=case_id,
             verification="verified" if verify else "unverified",
             reason=None
             if verify
             else "Verification was not attempted within the viewer's per-request budget.",
             reason_code=None if verify else "verification_budget",
-            status=record.status,
-            created_at=record.created_at,
-            evidence_complete=record.evidence_complete,
-            omissions=record.omissions,
+            status=checked.record.status,
+            created_at=checked.record.created_at,
+            evidence_complete=checked.record.evidence_complete and checked.evidence,
+            omissions=checked.record.omissions
+            + (() if checked.evidence else (RED_GREEN_EVIDENCE_OMITTED,)),
         )

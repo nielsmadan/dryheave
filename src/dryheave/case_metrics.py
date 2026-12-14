@@ -10,19 +10,11 @@ from typing import Self
 import psutil
 from pydantic import Field, ValidationError, model_validator
 
-from dryheave.cases import MetricsCommand
-from dryheave.controller_watch import ControllerWatch
+from dryheave.case_file import Metric, metric_command
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import CleanupReport
 from dryheave.errors import DryheaveError, InputError, LimitError
 from dryheave.filesystem import atomic_write, ensure_directory, read_bytes
-from dryheave.grading import (
-    GradingContext,
-    VerifierContext,
-    hidden_inputs,
-    materialize_check,
-    trusted_command,
-)
 from dryheave.models import CommandSpec, StrictModel
 from dryheave.process_ownership import ProcessOwner
 from dryheave.processes import CommandControl, CommandResult, run_command
@@ -33,7 +25,15 @@ from dryheave.result_models import (
     MetricsResult,
     MetricValue,
 )
+from dryheave.role_watch import RoleWatch
 from dryheave.serialization import canonical_json, digest, parse_json
+from dryheave.verifiers import (
+    GradingContext,
+    VerifierContext,
+    hidden_inputs,
+    materialize_check,
+    trusted_command,
+)
 
 MAX_METRICS_OUTPUT_BYTES = 1024 * 1024
 _WRITE_BITS = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
@@ -52,7 +52,7 @@ class MetricsOutput(StrictModel):
 @dataclass(frozen=True)
 class MetricsPaths:
     workspace: Path
-    baseline: Path
+    starting: Path
     hidden: Path
     output: Path
 
@@ -96,7 +96,7 @@ def metrics_environment(
         {item.name: inherited[item.name] for item in spec.environment}
         | {name: inherited[name] for name in ("HOME", "PATH") if name in inherited}
         | {
-            "DRYHEAVE_BASELINE_DIR": str(paths.baseline),
+            "DRYHEAVE_STARTING_DIR": str(paths.starting),
             "DRYHEAVE_METRICS_OUTPUT": str(paths.output),
         }
     )
@@ -109,16 +109,18 @@ class LockedPath:
     inode: int
 
 
-def _locked_paths(baseline: Path) -> tuple[LockedPath, ...]:
-    for directory in (baseline.parent, baseline):
+def _locked_paths(starting: Path) -> tuple[LockedPath, ...]:
+    for directory in (starting.parent, starting):
         if not stat.S_ISDIR(directory.lstat().st_mode):
-            raise InputError(f"refusing to lock a non-directory baseline path: {directory.name}")
+            raise InputError(
+                f"refusing to lock a non-directory starting copy path: {directory.name}"
+            )
     walked = [
         Path(directory) / name
-        for directory, directories, files in os.walk(baseline)
+        for directory, directories, files in os.walk(starting)
         for name in (*directories, *files)
     ]
-    infos = ((path, path.lstat()) for path in (baseline.parent, baseline, *walked))
+    infos = ((path, path.lstat()) for path in (starting.parent, starting, *walked))
     return tuple(
         LockedPath(path, info.st_dev, info.st_ino)
         for path, info in infos
@@ -160,7 +162,7 @@ def _read_output(path: Path) -> bytes | None:
 
 
 def _outcome(
-    command: MetricsCommand,
+    command: Metric,
     result: CommandResult | None,
     output: bytes | None,
     failure: str | None,
@@ -169,7 +171,7 @@ def _outcome(
         return (), failure
     if result is None:
         return (), "metrics command did not run"
-    process = process_failure(result, command.command.timeout_seconds)
+    process = process_failure(result, command.timeout_seconds)
     if process is not None:
         return (), process
     if output is None:
@@ -181,7 +183,7 @@ def _outcome(
 
 
 def execute_metrics(
-    command: MetricsCommand,
+    command: Metric,
     paths: MetricsPaths,
     artifacts: ArtifactWriter,
     context: VerifierContext,
@@ -189,7 +191,7 @@ def execute_metrics(
 ) -> MetricsResult:
     started = time.monotonic()
     owner = ProcessOwner()
-    watch = ControllerWatch(
+    watch = RoleWatch(
         (artifacts.root, paths.output.parent),
         context.cancelled,
         max_bytes=artifacts.max_bytes + MAX_METRICS_OUTPUT_BYTES,
@@ -210,10 +212,10 @@ def execute_metrics(
             raise KeyboardInterrupt
         forbidden = (
             paths.workspace,
-            paths.baseline,
+            paths.starting,
             *((context.original_workspace,) if context.original_workspace else ()),
         )
-        spec = trusted_command(command.command, command.entrypoint, paths.hidden, forbidden)
+        spec = trusted_command(metric_command(command), command.script, paths.hidden, forbidden)
         artifacts.record("command", spec)
         artifacts.record(
             "executable",
@@ -273,7 +275,7 @@ def _execution(
 
 
 def _result(
-    command: MetricsCommand,
+    command: Metric,
     outcome: tuple[tuple[MetricValue, ...], str | None],
     execution: CheckExecution,
     cleanup: tuple[CleanupReport, str | None],
@@ -285,7 +287,7 @@ def _result(
     elif watch_error is not None:
         values, error = (), f"metrics files exceeded their limits: {watch_error}"
     return MetricsResult(
-        metrics_id=command.metrics_id,
+        metrics_id=command.id,
         outcome="error" if error else "completed",
         values=values,
         execution=execution,
@@ -294,12 +296,12 @@ def _result(
 
 
 def run_metrics(
-    context: GradingContext, command: MetricsCommand, inherited: Mapping[str, str]
+    context: GradingContext, command: Metric, inherited: Mapping[str, str]
 ) -> MetricsResult:
-    root = context.root / "metrics" / command.metrics_id
+    root = context.root / "metrics" / command.id
     paths = MetricsPaths(
         workspace=root / "workspace",
-        baseline=root / "baseline" / "workspace",
+        starting=root / "starting" / "workspace",
         hidden=root / "hidden",
         output=root / "output" / "metrics.json",
     )
@@ -309,27 +311,25 @@ def run_metrics(
     try:
         ensure_directory(root)
         artifacts = ArtifactWriter(
-            root / (command.metrics_id + "-evidence"),
-            max(65536, 8 * command.command.max_output_bytes) + MAX_METRICS_OUTPUT_BYTES,
+            root / (command.id + "-evidence"),
+            max(65536, 8 * metric_command(command).max_output_bytes) + MAX_METRICS_OUTPUT_BYTES,
         )
         materialize_check(context, "final", paths.workspace)
-        materialize_check(context, "baseline", paths.baseline)
-        locked = _locked_paths(paths.baseline)
+        materialize_check(context, "starting", paths.starting)
+        locked = _locked_paths(paths.starting)
         if _set_writable(locked, writable=False):
-            raise InputError("metrics baseline could not be locked")
+            raise InputError("metrics starting copy could not be locked")
         ensure_directory(paths.output.parent)
         hidden_inputs(context, root)
         result = execute_metrics(command, paths, artifacts, context, inherited)
     except (DryheaveError, OSError) as error:
         if artifacts is not None:
             artifacts.record("error", {"type": type(error).__name__, "message": str(error)})
-        result = MetricsResult(
-            metrics_id=command.metrics_id, outcome="error", error=type(error).__name__
-        )
+        result = MetricsResult(metrics_id=command.id, outcome="error", error=type(error).__name__)
     finally:
         skipped = _set_writable(locked, writable=True)
         if skipped:
-            restore_error = "metrics_baseline_changed"
+            restore_error = "metrics_starting_changed"
             if artifacts is not None:
                 with suppress(DryheaveError, OSError):
                     artifacts.record(

@@ -4,8 +4,7 @@ from pathlib import Path
 
 import psutil
 
-from dryheave.calibration_recovery import reconcile_calibrations
-from dryheave.controller_runtime import reconcile_runtimes
+from dryheave.attempt_layout import ROLES
 from dryheave.drivers.models import CleanupReport, ProcessIdentity
 from dryheave.errors import InputError
 from dryheave.filesystem import directory_names
@@ -13,6 +12,8 @@ from dryheave.inspection_scratch import writers_confirmed_stopped
 from dryheave.journals import RunStore
 from dryheave.models import TrialStage
 from dryheave.process_ownership import ProcessOwner
+from dryheave.red_green_recovery import reconcile_red_green
+from dryheave.role_runtime import reconcile_runtimes
 from dryheave.runner_models import AttemptState
 from dryheave.runner_state import ExecutionJournal
 from dryheave.storage import ObjectStore
@@ -85,7 +86,7 @@ def reconcile_attempt(
         and previous is not None
         and cleanup_resolved(previous)
     ):
-        reconcile_runtimes(execution.attempt_root(state) / "role-runtime")
+        reconcile_runtimes(execution.attempt_root(state) / ROLES)
         scratch_errors = reconcile_inspection_scratch(execution, state)
         if not scratch_errors:
             return previous
@@ -133,7 +134,7 @@ def reconcile_attempt(
         }
     )
     if cleanup_resolved(cleanup):
-        reconcile_runtimes(execution.attempt_root(state) / "role-runtime")
+        reconcile_runtimes(execution.attempt_root(state) / ROLES)
         scratch_errors = reconcile_inspection_scratch(execution, state)
         if scratch_errors:
             cleanup = cleanup.model_copy(
@@ -166,12 +167,12 @@ def reconcile_execution(execution: ExecutionJournal) -> None:
         unresolved = unresolved or not cleanup_resolved(cleanup)
     if unresolved:
         raise InputError(
-            f"Run {execution.journal.metadata.run_id} has unresolved recorded writers or terminal ownership; reconciliation before another subject launch is required."
+            f"Run {execution.journal.metadata.run_id} has unresolved recorded writers or terminal ownership; reconciliation before another agent launch is required."
         )
 
 
 def reconcile_store_ownership(store: ObjectStore, current: ExecutionJournal | None = None) -> None:
-    reconcile_calibrations(store)
+    reconcile_red_green(store)
     if current is not None:
         reconcile_execution(current)
     runs = RunStore(store.root)

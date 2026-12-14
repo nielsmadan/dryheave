@@ -1,10 +1,12 @@
 import os
 import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from conftest import FIXTURES
 from dryheave import workspace_git
 from dryheave.errors import ConflictError, InputError, PathError
 from dryheave.models import ObjectKind
@@ -19,6 +21,7 @@ from dryheave.workspace_git import (
     relative_paths,
     require_git,
     setup_repository,
+    update_gitattributes,
     update_gitignore,
     workspace_commit,
 )
@@ -76,6 +79,12 @@ def test_init_creates_a_repository_and_gitignore(make_workspace):
     ignored = (workspace.root / ".gitignore").read_text().splitlines()
     assert ignored[:3] == [".dryheave/", ".dryheave-workspace.json", "__pycache__/"]
     assert "replays/" in ignored
+    attributes = workspace.root / ".gitattributes"
+    assert attributes.read_text() == "cases/**/*.patch -text\n"
+    (workspace.root / ".gitattributes").write_text("*.png binary")
+    assert update_gitattributes(workspace) == ("cases/**/*.patch -text",)
+    assert attributes.read_text() == "*.png binary\ncases/**/*.patch -text\n"
+    assert update_gitattributes(workspace) == ()
 
 
 @pytest.mark.integration
@@ -373,21 +382,22 @@ def test_auto_in_a_directory_that_lost_its_repository_reports_the_failure(make_w
 
 
 @pytest.mark.integration
-def test_case_freeze_commits_the_draft_and_the_files_it_names_but_not_other_files(make_workspace):
+def test_case_freeze_commits_the_case_folder_files_but_not_other_files(make_workspace):
     workspace = make_workspace("auto")
-    draft = workspace.cases_dir / "c" / "case.json"
-    draft.parent.mkdir(parents=True)
-    draft.write_text('{"hidden_files": {"check.py": "check.py"}, "reference_patch": "ref.patch"}')
-    (draft.parent / "check.py").write_text("check")
-    (draft.parent / "ref.patch").write_text("patch")
-    (draft.parent / "scratch.py").write_text("wip")
-    assert case_paths(draft) == (draft, draft.parent / "check.py", draft.parent / "ref.patch")
-    result = checkpoint(workspace, "case: freeze c", case_paths(draft))
+    folder = workspace.cases_dir / "c"
+    shutil.copytree(FIXTURES / "cases" / "juggler", folder)
+    (folder / "solution.patch").write_text("patch")
+    (folder / "scratch.py").write_text("wip")
+    result = checkpoint(workspace, "case: freeze c", case_paths(folder))
     assert result["commit"]["state"] == "committed"
     assert git(workspace.root, "show", "--name-only", "--format=", "HEAD").splitlines() == [
-        "cases/c/case.json",
-        "cases/c/check.py",
-        "cases/c/ref.patch",
+        "cases/c/case.toml",
+        "cases/c/graders/capture_exclude.json",
+        "cases/c/graders/codebase-consistency.md",
+        "cases/c/graders/metrics.py",
+        "cases/c/graders/test-quality.md",
+        "cases/c/solution.patch",
+        "cases/c/source.json",
     ]
 
 
@@ -396,6 +406,7 @@ class RecordingStore:
         self.error = error
         self.existing = existing or {}
         self.calls = []
+        self.root = Path("/stores/main")
 
     def aliases(self):
         return {name: f"id-{kind}" for name, kind in self.existing.items()}
@@ -409,68 +420,91 @@ class RecordingStore:
         self.calls.append((name, identifier, replace))
 
 
-def test_case_alias_points_the_case_folder_name_at_the_id_and_reports_failures(make_workspace):
+def case_folder(workspace, name="mine"):
+    folder = workspace.cases_dir / name
+    folder.mkdir(parents=True)
+    (folder / "case.toml").write_text("")
+    return folder
+
+
+RETRY = "retry with: dryheave --store /stores/main store alias set mine"
+
+
+def test_case_alias_points_the_case_folder_name_at_the_id(make_workspace):
     workspace = make_workspace("off")
     store = RecordingStore()
-    draft = workspace.cases_dir / "mine" / "case.json"
-    assert case_alias(store, workspace, draft, "a" * 32) == {"alias": "mine"}
-    assert store.calls == [("mine", "a" * 32, True)]
-    other = [workspace.root / "drafts" / "case.json", workspace.cases_dir / "mine" / "other.json"]
-    assert [case_alias(store, workspace, path, "b" * 32) for path in other] == [{}, {}]
-    assert case_alias(store, None, draft, "b" * 32) == {}
-    assert len(store.calls) == 1
+    folder = case_folder(workspace)
+    for path in (folder, folder / "case.toml"):
+        assert case_alias(store, workspace, path, "a" * 32) == {"alias": "mine"}
+    assert store.calls == [("mine", "a" * 32, True)] * 2
+    (workspace.root / "drafts").mkdir()
+    (workspace.root / "drafts" / "case.toml").write_text("")
+    (workspace.cases_dir / "empty").mkdir()
+    other = [workspace.root / "drafts", workspace.cases_dir / "empty", folder / "other.toml"]
+    assert [case_alias(store, workspace, path, "b" * 32) for path in other] == [{}, {}, {}]
+    assert case_alias(store, None, folder, "b" * 32) == {}
+    assert len(store.calls) == 2
+
+
+def test_a_failed_case_alias_is_an_error_naming_the_retry_command(make_workspace):
+    workspace = make_workspace("off")
+    folder = case_folder(workspace)
     failing = RecordingStore(ConflictError("alias busy"))
-    assert case_alias(failing, workspace, draft, "c" * 32) == {"alias_error": "alias busy"}
+    with pytest.raises(ConflictError, match="alias busy") as raised:
+        case_alias(failing, workspace, folder, "c" * 64)
+    assert f"Froze case {'c' * 64}" in str(raised.value)
+    assert f"{RETRY} {'c' * 64} --replace" in str(raised.value)
 
 
 def test_case_alias_keeps_aliases_that_point_at_other_kinds_and_replaces_case_aliases(
     make_workspace,
 ):
     workspace = make_workspace("off")
-    draft = workspace.cases_dir / "mine" / "case.json"
+    folder = case_folder(workspace)
     store = RecordingStore(existing={"mine": "profile"})
-    assert case_alias(store, workspace, draft, "a" * 32) == {
-        "alias_error": "Alias 'mine' already points at a profile object; "
-        "rename the case folder or move that alias first."
-    }
+    with pytest.raises(ConflictError, match="already points at a profile object") as raised:
+        case_alias(store, workspace, folder, "a" * 32)
+    assert "move that alias first" in str(raised.value)
+    assert RETRY in str(raised.value)
     assert store.calls == []
     store = RecordingStore(existing={"mine": "case"})
-    assert case_alias(store, workspace, draft, "a" * 32) == {"alias": "mine"}
+    assert case_alias(store, workspace, folder, "a" * 32) == {"alias": "mine"}
     assert store.calls == [("mine", "a" * 32, True)]
 
 
-def test_case_alias_matches_the_draft_through_dotdot_and_symlinked_prefixes(
+def test_case_alias_matches_the_folder_through_dotdot_and_symlinked_prefixes(
     make_workspace, tmp_path
 ):
     workspace = make_workspace("off")
-    (workspace.cases_dir / "mine").mkdir(parents=True)
-    (workspace.cases_dir / "mine" / "sub").mkdir()
+    folder = case_folder(workspace)
+    (folder / "sub").mkdir()
     link = tmp_path / "link"
     link.symlink_to(workspace.root)
-    spellings = [
-        workspace.cases_dir / "mine" / "sub" / ".." / "case.json",
-        link / "cases" / "mine" / "case.json",
-    ]
-    for draft in spellings:
+    spellings = [folder / "sub" / "..", link / "cases" / "mine" / "case.toml"]
+    for path in spellings:
         store = RecordingStore()
-        assert case_alias(store, workspace, draft, "a" * 32) == {"alias": "mine"}
+        assert case_alias(store, workspace, path, "a" * 32) == {"alias": "mine"}
         assert store.calls == [("mine", "a" * 32, True)]
-    assert (
-        case_alias(
-            RecordingStore(),
-            workspace,
-            workspace.cases_dir / "mine" / "sub" / "case.json",
-            "a" * 32,
+    assert case_alias(RecordingStore(), workspace, folder / "sub", "a" * 32) == {}
+
+
+def test_case_paths_list_the_case_files_and_fall_back_when_unreadable(tmp_path):
+    folder = tmp_path / "case"
+    fixed = (folder / "case.toml", folder / "source.json")
+    assert case_paths(folder) == fixed
+    shutil.copytree(FIXTURES / "cases" / "juggler", folder)
+    graders = [
+        folder / "graders" / name
+        for name in (
+            "capture_exclude.json",
+            "codebase-consistency.md",
+            "metrics.py",
+            "test-quality.md",
         )
-        == {}
-    )
-
-
-def test_case_paths_falls_back_to_the_draft_when_it_cannot_be_read(tmp_path):
-    draft = tmp_path / "case.json"
-    assert case_paths(draft) == (draft,)
-    draft.write_text("not json")
-    assert case_paths(draft) == (draft,)
+    ]
+    assert case_paths(folder / "case.toml") == (*fixed, *graders)
+    (folder / "case.toml").write_text("not toml [")
+    assert case_paths(folder) == fixed
 
 
 @pytest.mark.integration

@@ -128,7 +128,7 @@ def test_evidence_requires_visibility_and_immutable_session_id() -> None:
     assert evidence.visibility == "curator"
     with pytest.raises(ValidationError):
         EvidenceReference.model_validate_json(
-            '{"session_id":"alias","event_id":"x","visibility":"subject"}'
+            '{"session_id":"alias","event_id":"x","visibility":"agent"}'
         )
 
 

@@ -44,21 +44,21 @@ def _view(store, *arguments):
 
 
 def test_view_prints_the_url_before_it_opens_a_browser(
-    store, assessed, stub_server, monkeypatch, capsys
+    store, graded_run, stub_server, monkeypatch, capsys
 ):
     opened = []
     monkeypatch.setattr(
         viewer_cli.webbrowser, "open", lambda url: opened.append((url, capsys.readouterr().err))
     )
-    assert _view(store, assessed.run_id, "--open") == 0
+    assert _view(store, graded_run.run_id, "--open") == 0
     assert opened == [(STUB_URL, f"Serving {STUB_URL} (read-only; Ctrl-C to stop).\n")]
     assert stub_server["served"] == 1
     data = json.loads(capsys.readouterr().out)["data"]
-    assert data == {"url": STUB_URL, "target": {"kind": "run", "id": assessed.run_id}}
+    assert data == {"url": STUB_URL, "target": {"kind": "run", "id": graded_run.run_id}}
 
 
 def test_view_opens_a_browser_only_when_requested(
-    store, assessed, stub_server, monkeypatch, capsys
+    store, graded_run, stub_server, monkeypatch, capsys
 ):
     opened = []
     monkeypatch.setattr(viewer_cli.webbrowser, "open", opened.append)
@@ -72,11 +72,11 @@ def test_view_opens_a_browser_only_when_requested(
     assert stub_server["services"][0].target is None
 
 
-def test_resolve_target_accepts_runs_reports_and_aliases(store, assessed, tmp_path):
-    target = viewer_cli.resolve_target(store, assessed.run_id)
-    assert (target.kind, target.id) == ("run", assessed.run_id)
+def test_resolve_target_accepts_runs_reports_and_aliases(store, graded_run, tmp_path):
+    target = viewer_cli.resolve_target(store, graded_run.run_id)
+    assert (target.kind, target.id) == ("run", graded_run.run_id)
     bundle = tmp_path / "summary.tar"
-    export_bundle(store, assessed.run_id, bundle)
+    export_bundle(store, graded_run.run_id, bundle)
     imported = ObjectStore(tmp_path / "imported")
     report_id = import_bundle(imported, bundle).roots[0]
     report_target = resolve_target(imported, report_id)
@@ -86,10 +86,10 @@ def test_resolve_target_accepts_runs_reports_and_aliases(store, assessed, tmp_pa
     assert (alias_target.kind, alias_target.id) == ("report", report_id)
 
 
-def test_resolve_target_rejects_references_that_are_not_reports(store, assessed):
+def test_resolve_target_rejects_references_that_are_not_reports(store, graded_run):
     with pytest.raises(InputError, match="Expected portable-report object"):
-        resolve_target(store, assessed.experiment_id)
-    store.set_alias("experiment", assessed.experiment_id)
+        resolve_target(store, graded_run.experiment_id)
+    store.set_alias("experiment", graded_run.experiment_id)
     with pytest.raises(InputError, match="Expected portable-report object"):
         resolve_target(store, "experiment")
     with pytest.raises(NotFoundError, match="Alias does not exist"):
@@ -98,7 +98,7 @@ def test_resolve_target_rejects_references_that_are_not_reports(store, assessed)
         resolve_target(store, "0" * 32)
 
 
-def test_view_reports_a_missing_reference_without_serving(store, assessed, stub_server, capsys):
+def test_view_reports_a_missing_reference_without_serving(store, graded_run, stub_server, capsys):
     assert _view(store, "0" * 32) == 1
     assert stub_server["served"] == 0
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "not_found"
@@ -119,7 +119,7 @@ def test_serve_returns_on_keyboard_interrupt_and_closes_the_socket(store, monkey
 
 
 @pytest.mark.integration
-def test_view_never_triggers_assessment_or_model_calls(
+def test_view_never_triggers_grading_or_model_calls(
     store, graded_benchmark, stub_server, monkeypatch, capsys
 ):
     summary = run_experiment(
@@ -136,9 +136,9 @@ def test_view_never_triggers_assessment_or_model_calls(
     monkeypatch.setattr(subprocess, "Popen", refuse)
     monkeypatch.setattr(subprocess, "run", refuse)
     monkeypatch.setattr(viewer_cli.webbrowser, "open", refuse)
-    monkeypatch.setattr("dryheave.assessments.assess_run", refuse)
-    monkeypatch.setattr("dryheave.assessments._assess_one", refuse)
-    monkeypatch.setattr("dryheave.grading.grade_fact", refuse)
+    monkeypatch.setattr("dryheave.grading.grade_run", refuse)
+    monkeypatch.setattr("dryheave.grading._grade_one", refuse)
+    monkeypatch.setattr("dryheave.verifiers.grade_verifier", refuse)
     assert _view(store, summary.run_id) == 0
     assert stub_server["served"] == 1
     capsys.readouterr()

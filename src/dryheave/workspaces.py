@@ -20,10 +20,10 @@ from dryheave.filesystem import (
     read_bytes,
 )
 from dryheave.models import RunId, StrictModel
-from dryheave.serialization import parse_model, validation_message
-from dryheave.storage import LEGACY_STORE_COMMIT, ensure_store_format
+from dryheave.serialization import parse_json, parse_model, validation_message
+from dryheave.storage import LAST_FORMAT_2_COMMIT, ensure_store_format, older_dryheave
 
-WORKSPACE_SCHEMA_VERSION = 2
+WORKSPACE_SCHEMA_VERSION = 3
 CONFIG_FILE = "dryheave.toml"
 WORKSPACE_OWNER_FILE = ".dryheave-workspace.json"
 DIRECTORY_OWNER_FILE = ".dryheave-owned.json"
@@ -37,7 +37,7 @@ GIT_COMMIT_MODES: tuple[GitCommitMode, ...] = ("ask", "auto", "off")
 
 
 class WorkspaceConfig(StrictModel):
-    schema_version: Literal[2] = 2
+    schema_version: Literal[3] = 3
     authoring: str = ".dryheave/authoring"
     store: str = ".dryheave/store"
     runtime: str = ".dryheave/rt"
@@ -62,7 +62,7 @@ class WorkspaceConfig(StrictModel):
 
 
 class WorkspaceOwnership(StrictModel):
-    schema_version: Literal[2] = 2
+    schema_version: Literal[3] = 3
     owner: Literal["dryheave"] = "dryheave"
     workspace_id: RunId
     config: WorkspaceConfig
@@ -138,14 +138,7 @@ def read_workspace(root: Path) -> Workspace:
     path = root / CONFIG_FILE
     try:
         value = tomllib.loads(read_bytes(path, limit=CONFIG_LIMIT).decode("utf-8"))
-        version = value.get("schema_version", WORKSPACE_SCHEMA_VERSION)
-        if version != WORKSPACE_SCHEMA_VERSION:
-            raise InputError(
-                f"Workspace {path} uses schema_version {version}, the pre-redesign format; "
-                "this Dryheave reads only schema_version 2 and has no migration. Use the "
-                f"Dryheave CLI from commit {LEGACY_STORE_COMMIT} for the old workspace, "
-                "or create a new workspace with dryheave init."
-            )
+        _check_version(root, value.get("schema_version", WORKSPACE_SCHEMA_VERSION), value)
         config = WorkspaceConfig.model_validate(_flatten_git(value))
     except (tomllib.TOMLDecodeError, UnicodeError) as error:
         raise InputError(f"Invalid workspace TOML: {path}") from error
@@ -154,6 +147,30 @@ def read_workspace(root: Path) -> Workspace:
     workspace = Workspace(root.absolute(), config)
     _validate_paths(workspace)
     return workspace
+
+
+def _older_paths(root: Path, value: dict[str, Any]) -> tuple[Path, ...]:
+    defaults = WorkspaceConfig()
+    directories = (
+        configured if isinstance(configured := value.get(role), str) else getattr(defaults, role)
+        for role in ("authoring", "store", "runtime")
+    )
+    return (
+        root.absolute() / CONFIG_FILE,
+        root.absolute() / WORKSPACE_OWNER_FILE,
+        *(root.absolute() / directory for directory in directories),
+    )
+
+
+def _check_version(root: Path, version: object, value: dict[str, Any]) -> None:
+    if (
+        isinstance(version, int)
+        and not isinstance(version, bool)
+        and version < WORKSPACE_SCHEMA_VERSION
+    ):
+        raise older_dryheave(
+            f"Workspace {root.absolute()}", _older_paths(root, value), LAST_FORMAT_2_COMMIT
+        )
 
 
 def _flatten_git(value: dict[str, Any]) -> dict[str, Any]:
@@ -181,13 +198,8 @@ def initialized_workspace(
     workspace = discover_workspace(start)
     if workspace is None:
         raise InputError(missing)
-    try:
-        parse_model(
-            read_bytes(workspace.root / WORKSPACE_OWNER_FILE, limit=CONFIG_LIMIT),
-            WorkspaceOwnership,
-        )
-    except FileNotFoundError as error:
-        raise ConflictError(f"Workspace is not initialized: {workspace.root}") from error
+    if _ownership(workspace.root) is None:
+        raise ConflictError(f"Workspace is not initialized: {workspace.root}")
     return workspace
 
 
@@ -214,11 +226,16 @@ def _config_bytes(config: WorkspaceConfig) -> bytes:
 
 def _ownership(root: Path) -> WorkspaceOwnership | None:
     try:
-        return parse_model(
-            read_bytes(root / WORKSPACE_OWNER_FILE, limit=CONFIG_LIMIT), WorkspaceOwnership
-        )
+        content = read_bytes(root / WORKSPACE_OWNER_FILE, limit=CONFIG_LIMIT)
     except FileNotFoundError:
         return None
+    try:
+        value = parse_json(content)
+    except InputError:
+        value = {}
+    config = value.get("config")
+    _check_version(root, value.get("schema_version"), config if isinstance(config, dict) else {})
+    return parse_model(content, WorkspaceOwnership)
 
 
 def _check_directory(path: Path, expected: WorkspaceDirectoryOwnership) -> bool:

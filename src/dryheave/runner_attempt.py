@@ -13,25 +13,22 @@ from uuid import uuid4
 import psutil
 from pydantic import JsonValue
 
-from dryheave.capture_models import CaptureOmission, WorkspaceCapture
-from dryheave.cases import CapturePolicy, PromptStep, graded_facts, load_frozen_case
-from dryheave.controller_models import (
-    ControllerRecipe,
-    DialogPrompt,
-    DialogueMessage,
-    RaisedFact,
-    RoleCall,
-    StandInDecision,
+from dryheave.attempt_layout import (
+    AGENT_HOME,
+    RECOVERY_TERMINAL,
+    ROLES,
+    SCRATCH,
+    SETUP,
+    SIMULATED_USER,
+    TERMINAL,
 )
-from dryheave.controllers import (
-    CallContext,
-    dialog_projection,
-    dialog_selection,
-    invoke_controller,
-    is_controller_limit_error,
-    screen_answer,
-    screen_projection,
-    stand_in_projection,
+from dryheave.cases import (
+    FollowUpStep,
+    SavedFilesLimits,
+    load_case,
+    must_criteria,
+    phase_criteria,
+    saved_files_limits,
 )
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.auth import RuntimeBindings
@@ -64,17 +61,15 @@ from dryheave.experiment_models import (
 )
 from dryheave.experiments import load_role
 from dryheave.filesystem import ensure_directory
-from dryheave.final_capture import CaptureBuilder, capture_workspace
-from dryheave.fixture_subject import FixtureTerminal
+from dryheave.fixture_agent import FixtureTerminal
 from dryheave.inspection import InspectionRequest, InspectionResult, inspect_workspace
 from dryheave.judges import (
     FactInspection,
-    RaiseEvent,
+    NudgeEvent,
     TranscriptEntry,
     judge_transcript_from_events,
 )
 from dryheave.models import AgentKind, JournalEvent, ObjectKind, StrictModel, TrialStage
-from dryheave.personas import load_frozen_persona
 from dryheave.process_ownership import ProcessOwner
 from dryheave.processes import CommandControl, run_command
 from dryheave.profile_launch import (
@@ -85,6 +80,24 @@ from dryheave.profile_launch import (
 )
 from dryheave.profile_models import LiveConfigManifest
 from dryheave.repositories import materialize_repository
+from dryheave.role_calls import (
+    CallContext,
+    dialog_projection,
+    dialog_selection,
+    invoke_role,
+    is_role_limit_error,
+    screen_answer,
+    screen_projection,
+    simulated_user_projection,
+)
+from dryheave.role_models import (
+    DialogPrompt,
+    DialogueMessage,
+    NudgedCriterion,
+    RoleCall,
+    RoleRecipe,
+    SimulatedUserDecision,
+)
 from dryheave.runner_models import (
     AttemptState,
     CapturedAttempt,
@@ -94,17 +107,20 @@ from dryheave.runner_models import (
     WorkflowStepRecord,
 )
 from dryheave.runner_state import ExecutionJournal
+from dryheave.saved_files import SavedFilesBuilder, save_files
+from dryheave.saved_files_models import SavedFileOmission, SavedFiles
 from dryheave.serialization import canonical_json, digest, parse_model
 from dryheave.storage import ObjectStore
+from dryheave.voices import load_frozen_voice
 from dryheave.workflow import (
     FACT_INSPECTION_EVENT,
     INSPECTION_INTENT_EVENT,
-    RAISE_EVENT,
+    NUDGE_EVENT,
     blocking_phase,
     dialog_source,
     inspection_verdict,
     next_workflow_action,
-    raised_facts,
+    nudged_criteria,
     workflow_steps,
 )
 
@@ -114,14 +130,14 @@ INSPECTION_ATTEMPTS = 2
 INSPECTION_SECONDS = 600
 STOP_WITH_FINDINGS = "stop_with_findings"
 STOP_CORRECTION = (
-    "You answered stop, but when you tried the result you still saw what inspection lists. "
+    "You answered stop, but when you tried the result you still saw what nudges lists. "
     "Do not stop: describe what you saw, in this user's words."
 )
 FALLBACK_FIX_REPLY = "I tried it again and it still doesn't work the way I described."
-FALLBACK_DECISION = StandInDecision(
+FALLBACK_DECISION = SimulatedUserDecision(
     action="reply",
     text=FALLBACK_FIX_REPLY,
-    reason="Fallback fix request: the user stand-in stopped twice although "
+    reason="Fallback fix request: the simulated user stopped twice although "
     "the inspection found problems.",
 )
 WORKFLOW_STEP_EVENT = "workflow-step"
@@ -150,7 +166,7 @@ class ScreenTally:
 @dataclass(frozen=True)
 class DialogAsk:
     prompt: DialogPrompt | None
-    answer_hint: str | None
+    if_asked: str | None
     dialogue: tuple[DialogueMessage, ...]
     screen: str | None = None
 
@@ -170,7 +186,7 @@ def _combine_cleanup(*reports: CleanupReport) -> CleanupReport:
                 error
                 for report in reports
                 for error in report.errors
-                if not is_controller_limit_error(error)
+                if not is_role_limit_error(error)
             )
         ),
         coverage="fixture"
@@ -180,7 +196,7 @@ def _combine_cleanup(*reports: CleanupReport) -> CleanupReport:
 
 
 def workflow_progress(
-    steps: tuple[PromptStep, ...],
+    steps: tuple[FollowUpStep, ...],
     events: tuple[JournalEvent, ...],
     attempt_id: str,
     *,
@@ -194,7 +210,7 @@ def workflow_progress(
     if not enabled and not records:
         return None
     return WorkflowProgress(
-        steps=tuple(step.step_id for step in steps),
+        steps=tuple(step.follow_up_id for step in steps),
         position=records[-1].position if records else 0,
         events=tuple(record.event for record in records),
     )
@@ -222,10 +238,11 @@ class TrialExecution:
         self.state, self.cancelled, self.options = state, cancelled, journal.options
         self.root = journal.attempt_root(state)
         self.workspace = Path(state.workspace)
-        self.case = load_frozen_case(store, trial.case_id)
-        self.persona = load_frozen_persona(store, self.case.persona_id)
+        self.case = load_case(store, trial.case_id)
+        self.content = self.case.frozen.case
+        self.voice = load_frozen_voice(store, self.case.frozen.voice_id)
         self.recipe = load_role(
-            store, experiment.stand_in_id, ControllerRecipe, ObjectKind.STAND_IN
+            store, experiment.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
         )
         self.inspector = (
             inspection_recipe(
@@ -234,20 +251,20 @@ class TrialExecution:
             if self.options.workflow
             else None
         )
-        self.steps = workflow_steps(self.case, enabled=self.options.workflow)
+        self.steps = workflow_steps(self.content, enabled=self.options.workflow)
         self.position = state.workflow_position or 0
         self.inspections = 0
         self.inspection_seconds = 0.0
         self.inspected: list[FactInspection] = []
         self.pending: WorkflowEvent | None = None
-        self.pending_raise: tuple[RaiseEvent, WorkflowEvent] | None = None
+        self.pending_nudge: tuple[NudgeEvent, WorkflowEvent] | None = None
         self.inspection_root = journal.journal.path / "inspections" / state.attempt_id
         self.driver: DriverSession | None = None
         self.terminal: TuiTestTerminal | None = None
         self.dialogue: list[DialogueMessage] = []
         self.observation: Observation | None = None
         self.accepted = self.deliveries = 0
-        self.subject_seconds: float | None = 0.0
+        self.agent_seconds: float | None = 0.0
         self.setup_seconds: float | None = None
         self.recovered = False
         self.started: float | None = None
@@ -278,8 +295,8 @@ class TrialExecution:
 
     def _setup(self, inherited: Mapping[str, str]) -> None:
         started = time.monotonic()
-        deadline = started + self.case.budgets.setup_seconds
-        evidence = ArtifactWriter(self.root / "setup", 16 * 1024 * 1024)
+        deadline = started + self.content.limits.setup_seconds
+        evidence = ArtifactWriter(self.root / SETUP, 16 * 1024 * 1024)
         owner = ProcessOwner()
 
         def claim(pid: int) -> None:
@@ -290,7 +307,7 @@ class TrialExecution:
             owner.publish(self.own, force=force)
 
         try:
-            for command in self.case.setup:
+            for command in self.content.start.setup:
                 if self.cancelled.is_set() or time.monotonic() >= deadline:
                     raise InputError("Setup cancelled or exhausted its overall deadline.")
                 environment = {
@@ -340,8 +357,8 @@ class TrialExecution:
     def _driver(self) -> DriverSession:
         if self.state.launch_plan is None:
             raise InputError("Driver needs a saved launch plan.")
-        limits = DriverLimits.for_duration(float(self.case.budgets.subject_seconds))
-        artifacts = ArtifactWriter(self.root / "driver", limits.max_artifact_bytes)
+        limits = DriverLimits.for_duration(float(self.content.limits.agent_seconds))
+        artifacts = ArtifactWriter(self.root / TERMINAL, limits.max_artifact_bytes)
         if self.options.mode == "offline-fixture":
             source = FakeEventSource([])
             return DriverSession(
@@ -385,12 +402,12 @@ class TrialExecution:
         try:
             self.update(stage=TrialStage.PREPARING)
             ensure_directory(self.root)
-            materialize_repository(self.store, self.case.repository_id, self.workspace)
+            materialize_repository(self.store, self.case.frozen.source.repository, self.workspace)
             self._setup(inherited)
             plan = materialize_profile(
                 self.store,
                 self.trial.profile_id,
-                self.root / "profile",
+                self.root / AGENT_HOME,
                 self.workspace,
                 LaunchOptions(
                     strict=self.options.strict,
@@ -402,9 +419,9 @@ class TrialExecution:
             if not plan.launchable:
                 raise InputError("Frozen profile preflight is not launchable.")
             if self.cancelled.is_set():
-                raise InputError("Subject cancelled before launch.")
+                raise InputError("Agent cancelled before launch.")
             self.started = time.monotonic()
-            self.deadline = self.started + self.case.budgets.subject_seconds
+            self.deadline = self.started + self.content.limits.agent_seconds
             self.driver = self._driver()
             with RuntimeBindings(plan, inherited), self.driver:
                 self.update(stage=TrialStage.LAUNCHING, launch_attempted=True)
@@ -428,7 +445,7 @@ class TrialExecution:
         if self.observation.state != "ready":
             self.update(stop_reason=self._stop_reason(self.observation))
             return
-        prompt: str = self.case.initial_prompt
+        prompt: str = self.content.start.opening_prompt
         policy: SubmissionPolicy = self.experiment.initial_input_policy
         while True:
             if self.cancelled.is_set() or time.monotonic() >= self.deadline:
@@ -461,7 +478,7 @@ class TrialExecution:
             )
             if self.accepted > previous:
                 self._accept_pending()
-            self.pending = self.pending_raise = None
+            self._drop_pending()
             if self.observation.state not in {"completed", "question"}:
                 self.update(
                     stop_reason=self.state.stop_reason or self._stop_reason(self.observation)
@@ -518,18 +535,18 @@ class TrialExecution:
         return DialogAsk(
             prompt=dialog,
             screen=screen,
-            answer_hint=source.answer_hint if source is not None else None,
+            if_asked=source.if_asked if source is not None else None,
             dialogue=tuple(self.dialogue)
             if self.accepted > delivered
             else (*self.dialogue, DialogueMessage(role="user", text=prompt)),
-        ), source.step_id if source is not None else "dialog"
+        ), source.follow_up_id if source is not None else "dialog"
 
     def _answer_dialog(
         self, inherited: Mapping[str, str], asked: QuestionDialog, prompt: str, delivered: int
     ) -> Observation | None:
         if self.driver is None:
             raise InputError("Dialog answers need a started driver.")
-        dialog, step_id = self._ask(
+        dialog, follow_up_id = self._ask(
             prompt,
             delivered,
             dialog=DialogPrompt(
@@ -541,7 +558,7 @@ class TrialExecution:
             screen=None,
         )
         before = {call.call_id for call in self.state.calls}
-        decision = self._stand_in_turn(inherited, dialog=dialog)
+        decision = self._simulated_user_turn(inherited, dialog=dialog)
         selection = (
             None
             if decision is None or dialog.prompt is None
@@ -552,7 +569,7 @@ class TrialExecution:
         answered = self.driver.answered
         observation = self.driver.answer(asked, selection)
         if self.driver.answered > answered:
-            self._answered(step_id, before)
+            self._answered(follow_up_id, before)
         return observation
 
     def _answer_screen(
@@ -578,15 +595,17 @@ class TrialExecution:
                 return self._screen_stop(
                     current, "needs_input", "The screen stayed open after its bounded answer steps."
                 )
-            dialog, step_id = self._ask(prompt, delivered, dialog=None, screen=current.text)
-            decision = self._stand_in_turn(inherited, dialog=dialog)
+            dialog, follow_up_id = self._ask(prompt, delivered, dialog=None, screen=current.text)
+            decision = self._simulated_user_turn(inherited, dialog=dialog)
             if decision is None:
-                return self._screen_stop(current, None, "The stand-in did not answer the screen.")
+                return self._screen_stop(
+                    current, None, "The simulated user did not answer the screen."
+                )
             if decision.screen_kind == "approval":
                 return self._screen_stop(
                     current,
                     "needs_input",
-                    "The stand-in judged the screen a permission prompt; it was not answered.",
+                    "The simulated user judged the screen a permission prompt; it was not answered.",
                     state="approval",
                 )
             steps += 1
@@ -626,7 +645,7 @@ class TrialExecution:
                     and observation.state not in SCREEN_UNSETTLED
                     and observation.reason != SCREEN_KEY_UNCERTAIN
                 ):
-                    self._answered(step_id, tally.before)
+                    self._answered(follow_up_id, tally.before)
                 tally = ScreenTally(
                     () if following is None else screen_identity(following.text),
                     self._call_ids(),
@@ -660,29 +679,29 @@ class TrialExecution:
             }
         )
 
-    def _answered(self, step_id: str, before: AbstractSet[str]) -> None:
+    def _answered(self, follow_up_id: str, before: AbstractSet[str]) -> None:
         self._record(
             WorkflowEvent(
-                step_id=step_id,
+                follow_up_id=follow_up_id,
                 kind="dialog",
                 outcome="answered",
                 turn=self.driver.accepted_count if self.driver is not None else self.accepted,
                 call_ids=tuple(
                     call.call_id
                     for call in self.state.calls
-                    if call.call_id not in before and call.role == "stand_in"
+                    if call.call_id not in before and call.role == "simulated_user"
                 ),
             )
         )
 
     def _follow(self, inherited: Mapping[str, str]) -> tuple[str, SubmissionPolicy] | None:
-        decision = self._stand_in_turn(inherited)
+        decision = self._simulated_user_turn(inherited)
         if decision is None:
             return None
         if decision.action == "reply":
             return decision.text, "conversation"
         if not self.options.workflow or decision.stop_kind != "done":
-            self.update(stop_reason="stand_in_stop")
+            self.update(stop_reason="simulated_user_stop")
             return None
         return self._done_point(inherited)
 
@@ -693,8 +712,8 @@ class TrialExecution:
         inspection = self._inspect(inherited)
         if inspection is None:
             return None
-        verdicts = {item.fact_id: item.verdict for item in inspection.judgments}
-        action = next_workflow_action(self.case, self.position, verdicts)
+        verdicts = {item.criterion_id: item.verdict for item in inspection.judgments}
+        action = next_workflow_action(self.content, self.position, verdicts)
         if action == "complete":
             self.update(stop_reason="workflow_complete")
             return None
@@ -702,22 +721,26 @@ class TrialExecution:
             step = self.steps[self.position]
             delivered = delivered_prompt(self._agent(), step.prompt)
             self.pending = WorkflowEvent(
-                step_id=step.step_id,
+                follow_up_id=step.follow_up_id,
                 kind="prompt",
                 outcome="sent",
                 turn=self.accepted,
                 delivered_text=None if delivered == step.prompt else delivered,
             )
             return delivered, ("curated-native-command" if step.slash else "conversation")
-        phase = blocking_phase(self.case, verdicts)
+        phase = blocking_phase(self.content, verdicts)
         if phase is None:
-            raise InputError("A raise needs a phase with an unmet requirement.")
-        observed = {item.fact_id: item.observation for item in inspection.judgments}
-        raised = tuple(
-            RaisedFact(fact_id=fact.fact_id, text=fact.text, observation=observed[fact.fact_id])
-            for fact in raised_facts(self.case, phase, verdicts)
+            raise InputError("A nudge needs a phase with an unmet must criterion.")
+        crashed = set(inspection.crashed)
+        nudges = tuple(
+            NudgedCriterion(
+                criterion_id=item.criterion.id,
+                user_knows=item.criterion.user_knows or "",
+                outcome="check crashed" if item.criterion.id in crashed else "not met",
+            )
+            for item in nudged_criteria(self.content, phase, verdicts)
         )
-        return self._request_fix(phase, raised, inherited)
+        return self._request_fix(phase, nudges, inherited)
 
     def _agent(self) -> AgentKind:
         if self.state.launch_plan is None:
@@ -725,30 +748,33 @@ class TrialExecution:
         return self.state.launch_plan.agent
 
     def _request_fix(
-        self, phase: str, raised: tuple[RaisedFact, ...], inherited: Mapping[str, str]
+        self, phase: str, nudges: tuple[NudgedCriterion, ...], inherited: Mapping[str, str]
     ) -> tuple[str, SubmissionPolicy] | None:
         before = {call.call_id for call in self.state.calls}
-        decision = self._stand_in_turn(inherited, inspection=raised)
+        decision = self._simulated_user_turn(inherited, nudges=nudges)
         if decision is None or decision.action != "reply":
             return None
         made = tuple(
             call.call_id
             for call in self.state.calls
-            if call.call_id not in before and call.role == "stand_in"
+            if call.call_id not in before and call.role == "simulated_user"
         )
         fallback = decision is FALLBACK_DECISION
-        handed = tuple(item.fact_id for item in raised)
-        self.pending_raise = (
-            RaiseEvent(
-                call_id=made[-1],
-                phase=phase,
-                fact_ids=handed,
-                cited=() if fallback else decision.fact_ids,
-                cause="fallback" if fallback else "fix_request",
-                turn=self.accepted,
-            ),
+        handed = tuple(item.criterion_id for item in nudges)
+        nudge = NudgeEvent(
+            call_id=made[-1],
+            phase=phase,
+            criterion_ids=handed,
+            cited=() if fallback else decision.criterion_ids,
+            cause="fallback" if fallback else "fix_request",
+            turn=self.accepted,
+            accepted=False,
+        )
+        self.journal.record(self.state, NUDGE_EVENT, nudge.model_dump(mode="json"))
+        self.pending_nudge = (
+            nudge,
             WorkflowEvent(
-                step_id=phase,
+                follow_up_id=phase,
                 kind="inspect",
                 outcome="fix_requested",
                 turn=self.accepted,
@@ -762,11 +788,15 @@ class TrialExecution:
         if self.pending is not None:
             self._advance(self.pending, self.position + 1)
             self.pending = None
-        if self.pending_raise is not None:
-            raised, requested = self.pending_raise
-            self.journal.record(self.state, RAISE_EVENT, raised.model_dump(mode="json"))
+        if self.pending_nudge is not None:
+            nudge, requested = self.pending_nudge
+            accepted = nudge.model_copy(update={"accepted": True})
+            self.journal.record(self.state, NUDGE_EVENT, accepted.model_dump(mode="json"))
             self._record(requested)
-            self.pending_raise = None
+            self.pending_nudge = None
+
+    def _drop_pending(self) -> None:
+        self.pending = self.pending_nudge = None
 
     def _advance(self, event: WorkflowEvent, position: int) -> None:
         self.journal.record(
@@ -830,17 +860,17 @@ class TrialExecution:
         self._exclude(time.monotonic() - started)
         inspection = result.inspection
         self.journal.record(self.state, FACT_INSPECTION_EVENT, inspection.model_dump(mode="json"))
-        verdicts = {item.fact_id: item.verdict for item in inspection.judgments}
+        verdicts = {item.criterion_id: item.verdict for item in inspection.judgments}
         unmet = tuple(
-            fact.fact_id
-            for fact in graded_facts(self.case)
-            if fact.kind == "requirement" and verdicts.get(fact.fact_id) == "unmet"
+            item.criterion.id
+            for item in must_criteria(self.content)
+            if verdicts.get(item.criterion.id) == "unmet"
         )
         self._record(
             WorkflowEvent(
-                step_id=inspection_id,
+                follow_up_id=inspection_id,
                 kind="inspect",
-                outcome=inspection_verdict(self.case, self.position, inspection),
+                outcome=inspection_verdict(self.content, self.position, inspection),
                 turn=self.accepted,
                 failed_criteria=unmet,
                 call_ids=tuple(call.call_id for call in result.calls),
@@ -902,7 +932,7 @@ class TrialExecution:
             store=self.store,
             case_id=self.trial.case_id,
             case=self.case,
-            facts=graded_facts(self.case),
+            criteria=phase_criteria(self.content),
             workspace=self.workspace,
             transcript=self._transcript(),
             recipe=self.inspector,
@@ -966,48 +996,48 @@ class TrialExecution:
             else observation.state
         )
 
-    def _stand_in_turn(
+    def _simulated_user_turn(
         self,
         inherited: Mapping[str, str],
         *,
         retry: bool = True,
-        inspection: tuple[RaisedFact, ...] = (),
+        nudges: tuple[NudgedCriterion, ...] = (),
         dialog: DialogAsk | None = None,
         correction: str | None = None,
-    ) -> StandInDecision | None:
-        made = tuple(call for call in self.state.calls if call.role == "stand_in")
+    ) -> SimulatedUserDecision | None:
+        made = tuple(call for call in self.state.calls if call.role == "simulated_user")
         spent = sum(call.elapsed_seconds or 0 for call in made)
-        if len(made) >= self.options.budget.stand_in_replies:
-            self.update(stop_reason="stand_in_budget")
+        if len(made) >= self.options.budget.max_user_replies:
+            self.update(stop_reason="simulated_user_budget")
             return None
         if len(made) >= self.recipe.budget.max_calls or spent >= self.recipe.budget.total_seconds:
-            self.update(stop_reason="controller_budget")
+            self.update(stop_reason="role_budget")
             return None
-        request = stand_in_projection(
-            self.case,
-            self.persona,
+        request = simulated_user_projection(
+            self.content,
+            self.voice,
             tuple(self.dialogue) if dialog is None else dialog.dialogue,
             self.trial.seed,
             recipe=self.recipe,
-            inspection=inspection,
+            nudges=nudges,
         )
         if correction is not None:
             request = request.model_copy(update={"correction": correction})
         if dialog is not None and dialog.screen is not None:
             request = screen_projection(
-                request, dialog.screen, dialog.answer_hint, self.recipe.budget.max_input_bytes
+                request, dialog.screen, dialog.if_asked, self.recipe.budget.max_input_bytes
             )
         elif dialog is not None and dialog.prompt is not None:
             request = dialog_projection(
-                request, dialog.prompt, dialog.answer_hint, self.recipe.budget.max_input_bytes
+                request, dialog.prompt, dialog.if_asked, self.recipe.budget.max_input_bytes
             )
         call_id = "c-" + uuid4().hex
         call = RoleCall(call_id=call_id, status="intent")
         index = len(made)
         self.update(calls=(*self.state.calls, call))
-        self.journal.evidence(self.state, "controller-intent", call)
+        self.journal.evidence(self.state, "role-intent", call)
         artifacts = ArtifactWriter(
-            self.root / "controller" / call_id,
+            self.root / SIMULATED_USER / call_id,
             8 * self.recipe.budget.max_output_bytes + self.recipe.budget.max_input_bytes,
         )
         deadline = min(
@@ -1022,18 +1052,18 @@ class TrialExecution:
             cancelled=self.cancelled,
             inherited=inherited,
             on_identities=self.own,
-            runtime_root=self.root / "role-runtime" / call_id,
+            runtime_root=self.root / ROLES / call_id,
         )
         self._publish()
         try:
-            call = invoke_controller(self.recipe, request, artifacts, context)
+            call = invoke_role(self.recipe, request, artifacts, context)
         finally:
             self._replace_call(call.model_copy(update={"cleanup": context.cleanup}))
-        rejection = self._rejection(call.decision, inspection, dialog)
+        rejection = self._rejection(call.decision, nudges, dialog)
         if rejection is not None:
             call = call.model_copy(update={"status": "failed", "error": rejection})
             self._replace_call(call.model_copy(update={"cleanup": context.cleanup}))
-        self.journal.evidence(self.state, "controller-result", call)
+        self.journal.evidence(self.state, "role-result", call)
         if call.status != "completed" or call.decision is None:
             stopped = (
                 context.cleanup.known_writers_stopped
@@ -1041,32 +1071,32 @@ class TrialExecution:
                 else call.error in RETRIED_REJECTIONS
             )
             if retry and stopped and self._interruption() is None:
-                return self._stand_in_turn(
+                return self._simulated_user_turn(
                     inherited,
                     retry=False,
-                    inspection=inspection,
+                    nudges=nudges,
                     dialog=dialog,
                     correction=STOP_CORRECTION if call.error == STOP_WITH_FINDINGS else None,
                 )
             if call.error == STOP_WITH_FINDINGS and self._interruption() is None:
-                self.journal.evidence(self.state, "stand-in-fallback", FALLBACK_DECISION)
+                self.journal.evidence(self.state, "simulated-user-fallback", FALLBACK_DECISION)
                 return FALLBACK_DECISION
             self.update(
                 stop_reason=self._interruption()
-                or ("needs_input" if call.error in UNANSWERED_REJECTIONS else "controller_error")
+                or ("needs_input" if call.error in UNANSWERED_REJECTIONS else "role_error")
             )
             return None
         return call.decision
 
     @staticmethod
     def _rejection(
-        decision: StandInDecision | None,
-        inspection: tuple[RaisedFact, ...],
+        decision: SimulatedUserDecision | None,
+        nudges: tuple[NudgedCriterion, ...],
         dialog: DialogAsk | None,
     ) -> str | None:
         if decision is None:
             return None
-        if inspection and decision.action == "stop":
+        if nudges and decision.action == "stop":
             return STOP_WITH_FINDINGS
         if dialog is not None and dialog.screen is not None:
             return None if screen_answer(decision) else INVALID_SCREEN_ANSWER
@@ -1083,9 +1113,7 @@ class TrialExecution:
 
     def stop(self) -> None:
         if self.started is not None:
-            self.subject_seconds = max(
-                0.0, time.monotonic() - self.started - self.inspection_seconds
-            )
+            self.agent_seconds = max(0.0, time.monotonic() - self.started - self.inspection_seconds)
         previous = self.cleanup
         try:
             self.update(
@@ -1130,19 +1158,19 @@ class TrialExecution:
         try:
             if not quiescent:
                 raise InputError("Capture requires reconciled terminal and writer cleanup.")
-            workspace, blobs = capture_workspace(
+            workspace, blobs = save_files(
                 self.store,
-                self.case.repository_id,
+                self.case.frozen.source.repository,
                 self.workspace,
-                self.case.capture_policy,
-                self.root / "scratch",
+                saved_files_limits(self.case),
+                self.root / SCRATCH,
             )
         except (OSError, DryheaveError):
-            workspace = WorkspaceCapture(
+            workspace = SavedFiles(
                 complete=False,
                 git_complete=False,
                 omissions=(
-                    CaptureOmission(
+                    SavedFileOmission(
                         path=".",
                         reason="capture_unavailable" if quiescent else "cleanup_unresolved",
                     ),
@@ -1157,13 +1185,13 @@ class TrialExecution:
             attempt_id=self.state.attempt_id,
             case_id=self.trial.case_id,
             profile_id=self.trial.profile_id,
-            persona_id=self.case.persona_id,
-            stand_in_id=self.experiment.stand_in_id,
+            voice_id=self.case.frozen.voice_id,
+            simulated_user_id=self.experiment.simulated_user_id,
             scoring_id=self.experiment.scoring_id,
             mode=self.options.mode,
             created_at=self.state.created_at,
             captured_at=datetime.now(UTC),
-            subject_seconds=self.subject_seconds,
+            agent_seconds=self.agent_seconds,
             setup_seconds=self.setup_seconds,
             interaction_coverage="partial" if self.recovered else "observed",
             stop_reason=self.state.stop_reason or "interrupted",
@@ -1175,7 +1203,7 @@ class TrialExecution:
             launch=self.state.launch,
             cleanup=self.cleanup,
             usage=self.usage,
-            controller_calls=self.state.calls,
+            role_calls=self.state.calls,
             workflow=workflow_progress(
                 self.steps,
                 self.journal.journal.events,
@@ -1204,12 +1232,12 @@ class TrialExecution:
         self.update(stage=TrialStage.CAPTURED, capture_id=identifier)
 
     def _evidence(self) -> tuple[dict[str, bytes], tuple[str, ...]]:
-        builder = CaptureBuilder(
-            CapturePolicy(max_bytes=128 * 1024 * 1024, max_files=30000, max_depth=32)
+        builder = SavedFilesBuilder(
+            SavedFilesLimits(max_bytes=128 * 1024 * 1024, max_files=30000, max_depth=32)
         )
         sources = [
             (name, self.root / name)
-            for name in ("setup", "driver", "controller", "recovery-driver")
+            for name in (SETUP, TERMINAL, SIMULATED_USER, RECOVERY_TERMINAL)
         ]
         if self.state.runtime is not None:
             sources.append(("transport", Path(self.state.runtime)))

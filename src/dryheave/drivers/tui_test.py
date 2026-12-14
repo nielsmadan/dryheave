@@ -63,7 +63,7 @@ class TuiTestTerminal:
             max_processes=self.limits.max_processes, max_observations=self.limits.max_events
         )
         self.calls = 0
-        self.controller_pid = os.getpid()
+        self.owner_pid = os.getpid()
         self.created = time.time()
         self.deadline = time.monotonic() + self.limits.duration_seconds
         self.started = False
@@ -91,10 +91,8 @@ class TuiTestTerminal:
             self.owner.add(psutil.Process(pid))
 
     def _check(self) -> None:
-        if os.getpid() != self.controller_pid:
-            raise TransportError(
-                "Terminal operations require their original persistent controller."
-            )
+        if os.getpid() != self.owner_pid:
+            raise TransportError("Terminal operations require their original persistent owner.")
         if self.closed is not None:
             raise TransportError("Terminal is closed.")
         if self.watchdog_error is not None:

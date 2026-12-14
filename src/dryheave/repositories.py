@@ -62,8 +62,8 @@ class RepositorySnapshot(StrictModel):
     source_path: str
     source_git_path: str
     known_disallowed_commits: tuple[GitSha, ...] = ()
-    audit_coverage: Literal["complete_at_capture", "partial"] = "partial"
-    audit_limit: int
+    cheat_check_coverage: Literal["complete_at_capture", "partial"] = "partial"
+    cheat_check_limit: int
     warnings: tuple[str, ...] = ()
 
     @model_validator(mode="after")
@@ -76,7 +76,7 @@ class RepositorySnapshot(StrictModel):
         if len({entry.path for entry in self.entries}) != len(self.entries):
             raise ValueError("snapshot entry paths must be unique")
         if self.commit in self.known_disallowed_commits:
-            raise ValueError("baseline cannot be a disallowed commit")
+            raise ValueError("starting commit cannot be a disallowed commit")
         return self
 
 
@@ -180,7 +180,7 @@ def _initialize(git: Git, object_format: str) -> None:
         "--quiet",
         "--template=",
         f"--object-format={object_format}",
-        "--initial-branch=baseline",
+        "--initial-branch=starting",
         ".",
     )
     atomic_write(
@@ -321,7 +321,7 @@ def _archive(
     return output.getvalue(), tuple(tracked)
 
 
-def _audit(git: Git, commit: str) -> tuple[tuple[str, ...], str, tuple[str, ...]]:
+def _cheat_check_inventory(git: Git, commit: str) -> tuple[tuple[str, ...], str, tuple[str, ...]]:
     ancestry = set(
         git.run("rev-list", commit, limit=git.limits.max_objects * 65).stdout.decode().splitlines()
     )
@@ -351,7 +351,7 @@ def _audit(git: Git, commit: str) -> tuple[tuple[str, ...], str, tuple[str, ...]
         tuple(commits),
         "complete_at_capture",
         (
-            "Audit inventory covers locally present commits at capture only; later source history remains unknown.",
+            "Cheat-check inventory covers locally present commits at capture only; later source history remains unknown.",
         ),
     )
 
@@ -387,7 +387,7 @@ def capture_repository(
             "rev-list", "--objects", "--no-object-names", commit, limit=limits.max_objects * 65
         ).stdout
         if len(reachable.splitlines()) > limits.max_objects:
-            raise LimitError("Baseline ancestry exceeds the object limit.")
+            raise LimitError("Starting-commit ancestry exceeds the object limit.")
         entries, blobs = _tree(git, commit)
         archive, tracked = _archive(entries, blobs)
         pack = git.run(
@@ -398,7 +398,7 @@ def capture_repository(
             "--no-reuse-object",
             input_bytes=f"{commit}\n".encode(),
         ).stdout
-        disallowed, coverage, warnings = _audit(git, commit)
+        disallowed, coverage, warnings = _cheat_check_inventory(git, commit)
     snapshot = RepositorySnapshot.model_validate(
         {
             "commit": commit,
@@ -408,8 +408,8 @@ def capture_repository(
             "source_path": str(repo.absolute()),
             "source_git_path": str(common),
             "known_disallowed_commits": disallowed,
-            "audit_coverage": coverage,
-            "audit_limit": limits.max_disallowed_commits,
+            "cheat_check_coverage": coverage,
+            "cheat_check_limit": limits.max_disallowed_commits,
             "warnings": warnings,
             "limits": limits,
             "patch_file": "initial.patch" if initial_patch is not None else None,
@@ -481,7 +481,7 @@ def _materialize(snapshot: RepositorySnapshot, files: dict[str, bytes], destinat
             git.run("rev-parse", f"{snapshot.commit}^{{tree}}").stdout.decode().strip()
             != snapshot.tree
         ):
-            raise IntegrityError("Snapshot tree identity does not match its baseline commit.")
+            raise IntegrityError("Snapshot tree identity does not match its starting commit.")
         entries, blobs = _tree(git, snapshot.commit)
         archive, tracked = _archive(entries, blobs)
         if tracked != snapshot.entries or archive != files[snapshot.archive_file]:
@@ -508,7 +508,7 @@ def _materialize(snapshot: RepositorySnapshot, files: dict[str, bytes], destinat
             archive, tracked = _archive(entries, blobs)
             git.run("read-tree", snapshot.commit)
         _write_tree(destination, archive, snapshot.model_copy(update={"entries": tracked}))
-        git.run("update-ref", "refs/heads/baseline", snapshot.commit)
+        git.run("update-ref", "refs/heads/starting", snapshot.commit)
     except BaseException:
         shutil.rmtree(destination)
         raise
@@ -530,7 +530,7 @@ def _verify_pack_closure(git: Git, commit: str) -> None:
     )
     if present != reachable:
         raise IntegrityError(
-            "Repository pack contains objects outside the exact baseline ancestry."
+            "Repository pack contains objects outside the exact starting-commit ancestry."
         )
 
 

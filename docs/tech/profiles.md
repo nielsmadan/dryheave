@@ -1,7 +1,7 @@
 # Frozen profiles and native launch preparation
 
 Profiles capture explicitly selected Codex or Claude inputs and prepare a native
-TUI launch. They do not start a subject, bind authentication, run a controller or
+TUI launch. They do not start an agent, bind authentication, run a role or
 install skills. The dependency graph is `models → profile_models/profile_security
 → profile_capture → profiles → profile_launch → profile_cli`; CLI composition
 registers these commands in `cli.py`.
@@ -29,7 +29,7 @@ version remains unverified even if the separately declared binary matches.
 Use the repository materializer to create that workspace before preparing a real
 trial. `launch-plan.json` records the exact prepared invocation. Preflight lists
 missing executables and version mismatches with `launchable: false`; preparing
-files does not imply the subject can start successfully.
+files does not imply the agent can start successfully.
 
 ## Capture specification
 
@@ -51,7 +51,7 @@ historical payloads and object IDs. The old spec commands and recipe defaults
 retain their previous behavior.
 
 Codex disabled-plugin mode emits `--disable plugins` and
-`skills.bundled.enabled=false`, without `--ignore-user-config` on subjects. Both
+`skills.bundled.enabled=false`, without `--ignore-user-config` on agents. Both
 flags were checked against the 0.154.0 source only; a 0.162.1 recipe uses them
 unverified, and its launch plan's discovery mechanisms say so.
 Selected-plugin mode preserves selected bytes but cannot freeze local plugin
@@ -215,7 +215,7 @@ files, named environment references, deferred runtime file references, layered
 project overlay mappings, discovery roots and issues. Downstream execution must
 honor this plan, check `launchable`, preserve the frozen profile ID, acquire run
 then store native locks, own the process lifetime and record native observations.
-Plan preparation is not authorization to start a subject. Materialization writes
+Plan preparation is not authorization to start an agent. Materialization writes
 selected blobs and the plan; a failed write can leave an owned partial directory
 for inspection. Retry requires a fresh destination.
 
@@ -240,7 +240,7 @@ HOME also generates private XDG roots and reports the changed tool/auth behavior
 `launch_environment` selects values by name without enumerating or serializing
 the supplied mapping. Treat its returned values as sensitive process input.
 A live-config profile's plan instead uses the `inherited` environment policy:
-the subject gets the operator's environment minus Claude's nested-session
+the agent gets the operator's environment minus Claude's nested-session
 markers, with the generated roots and variables on top, and a Codex plan also
 drops `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`.
 
@@ -334,7 +334,7 @@ also declare an opaque deferred file recipe:
 ```json
 {
   "name": "subscription-auth",
-  "source_path_environment": {"name": "SUBJECT_AUTH_PATH", "source": "inherited"},
+  "source_path_environment": {"name": "AGENT_AUTH_PATH", "source": "inherited"},
   "target": "auth.json",
   "binding": "symlink",
   "acknowledge_source_writes": true
@@ -348,21 +348,21 @@ Put this entry in `recipe.runtime_files`. Neither capture, preflight nor
 materialization reads that variable or its file, copies credentials, creates the
 link, or validates login availability. A later driver must explicitly bind it
 immediately before launch. The binding does not expose the source-path variable
-to the subject, though a live profile's inherited environment carries it when
+to the agent, though a live profile's inherited environment carries it when
 the operator set it. A reference with `default_source: "codex-home"`
 (`profile_models.codex_auth_reference`, which `bench` uses) has a default
 whatever its variable is named: when the variable is unset, the binding uses
 `auth.json` under the Codex home that `live_config.live_source` resolves
 (`$CODEX_HOME`, else `~/.codex`), and a `~/` value expands against the inherited
 `HOME`. A relative or `~user/` value and a missing file are refused at binding
-time, before the subject starts. References without it, including every one
+time, before the agent starts. References without it, including every one
 from `--auth-file-env`, have no default and their files are not checked. Codex token refresh can write through the link to its
 source; this is not a read-only credential mount. The caller must preserve that
 acknowledgement and record binding/cleanup ownership.
 
 A changed CODEX_HOME changes both file auth lookup and keyring identity.
 `CODEX_API_KEY` is for exec/review, not ordinary TUI authentication.
-`CODEX_ACCESS_TOKEN` accepts supported personal-access/agent-identity tokens;
+`CODEX_ACCESS_TOKEN` accepts supported access tokens (PAT or agent identity);
 ordinary ChatGPT login tokens cannot simply be extracted into it. No profile
 operation changes subscription authentication into API billing. See
 [Codex authentication](https://developers.openai.com/codex/auth) and the pinned

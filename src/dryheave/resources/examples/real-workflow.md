@@ -1,4 +1,4 @@
-# Compare one real subject change
+# Compare one real agent change
 
 ## Start with the selected-log operator workflow
 
@@ -30,31 +30,33 @@ metadata is separate from the event stream. This command returns bounded
 `metadata_json`; follow `text_next_offset` with `--text-offset N --text-limit N`
 and join chunks before parsing. Missing metadata keys are reported explicitly.
 The default problem request seeks up to six varied supported tasks; `--micro-bug`
-seeks one and still needs explicit scope/baseline reasoning. Unsupported candidates
+seeks one and still needs explicit scope/starting-commit reasoning. Unsupported candidates
 remain rejected/unresolved and coverage gaps are retained. Never fill a quota or
 substitute synthetic tasks. Changing source membership needs a new selection/request.
 
 New selected-log voice creation requires exact nonempty actual user-role excerpts,
 safe policies and curator review of solution leakage and injected instruction
-blocks. `problem record` captures source/event boundaries, baseline/dirty-state
+blocks. `problem record` captures source/event boundaries, starting-commit/dirty-state
 reasoning and a drafted case path. `problem validate REQUEST CANDIDATE
 --expect-revision N` binds the current draft and hidden files; freeze with the
 returned revision using `problem freeze REQUEST CANDIDATE --expect-revision N`.
-Any draft/hidden-file edit requires revalidation. Before subject spend, run
-`dryheave case calibrate CASE_ID [--judge MODEL[@EFFORT]] --json`, save `data.id`,
-and inspect `dryheave case calibration CALIBRATION_ID --json`. Calibration grades
-every requirement and optional fact on the baseline (it should be unmet) and on
-the reference patch (it should be met): a fact with a `verifier` runs it, and the
-facts without one are judged together in one judge call per side, so `--judge` is
-required when such facts exist. `data.flagged` lists facts met on the baseline or
-unmet on the reference. Only `demonstrated` establishes baseline failure and
-reference success for every fact; a flagged fact makes the case `ineffective`;
-unclear verdicts and missing references are `unavailable`. Use `--evidence PATH`
-from its `files` map for retained verifier output. Correct a fact by freezing and
-calibrating a new case.
+Any draft/hidden-file edit requires revalidation. Before freezing, run
+`dryheave case red-green cases/NAME [--judge MODEL[@EFFORT]] --json`, save `data.id`,
+and inspect `dryheave case red-green --show RED_GREEN_ID --json`. The red/green check
+grades every phase criterion, and every after-the-run criterion with `pass_if` or a
+verifier, on the starting snapshot (red: it should be unmet) and with
+`solution.patch` applied (green: it should be met); rubric files are not checked. A
+criterion with a `verifier` runs it, and the criteria without one are judged
+together in one judge call per side, so `--judge` is required when such criteria
+exist. `data.flagged` lists criteria met on red or unmet on green. Only `passed`
+establishes red failure and green success for every checked criterion; a flagged
+criterion makes the check `failed`; unclear verdicts and a missing solution patch
+are `unavailable`. Use `--evidence PATH` from its `evidence_files` list for retained
+verifier output. Freezing refuses a case without a current red/green check; correct a
+criterion by editing the folder and checking it again.
 Verifier copies do not execute case setup; required tools/environment references
 must already be available.
-After calibration, pilot the case with `dryheave bench NAME --variant pilot=MODEL
+After freezing, pilot the case with `dryheave bench NAME --variant pilot=MODEL
 --judge MODEL --repetitions 1`, review it with `dryheave transcript RUN_ID`, iterate,
 then benchmark with `--budget-from RUN_ID`; the README walkthrough lists each step.
 Frozen cases/profiles are reusable across repetitions; changed inputs need a new
@@ -70,10 +72,10 @@ Use an installed `dryheave` executable. Section 1 assumes an initialized workspa
 whose store is implicit; later commands name `--store bench-store` explicitly and
 work the same without it inside the workspace. Keep any explicit store private and
 outside any source repository you are benchmarking. In a workspace authored files live at
-`voices/NAME.json`, `cases/NAME/` (draft, hidden files, reference patch and metric
+`voices/NAME.json`, `cases/NAME/` (draft, hidden files, solution patch and metric
 scripts), `reports/` and scratch `replays/`, and checkpoint commands report
 `commit_paths`. JSON responses place returned IDs under `data.id`. Save those IDs
-when indicated. Do not reuse the offline demo's synthetic model names, subject
+when indicated. Do not reuse the offline demo's synthetic model names, agent
 executable or prices.
 
 ## 1. Curate and freeze one historical task
@@ -82,34 +84,38 @@ executable or prices.
 dryheave collect scan --agent codex --root SELECTED_LOG_DIRECTORY --json
 dryheave collect import SELECTED_LOG.jsonl --agent codex --json
 dryheave collect show SESSION_ID --json
+dryheave collect select my-logs SELECTED_LOG.jsonl --agent codex --json
+dryheave voice draft --selection my-logs --name my-voice --json
+dryheave voice create DRAFT_PATH --expect-revision REVISION --json
 dryheave case draft SESSION_ID --repo SOURCE_REPO \
-  --commit VERIFIED_FULL_START_SHA --name my-case --json
-dryheave persona draft SESSION_ID --out persona.json --json
+  --commit VERIFIED_FULL_START_SHA --name my-case --voice my-voice --json
 ```
 
-Replace uppercase arguments with your selected paths and returned IDs. Run the case
-commands from the workspace root; the draft path is then `cases/my-case/case.json`
-and its hidden files sit beside it. Review the
-event range, exact source excerpts, intent, allowed facts and historical SHA.
-Never substitute today's HEAD for missing evidence. Complete persona policies,
-review any examples for solution text, mark `reviewed_subject_safe: true`, then
-`persona create persona.json --json`. Set the case's inline `persona` to null and
-its `persona_id` to that returned ID. Review intent/facts, resolve draft issues,
-declare the ordered `phases`, and give each requirement or optional fact its
-`phase` and either a precise `check` (the judge's pass condition) or a `verifier`
-naming a hidden verifier file; `context` facts carry neither. Every phase needs at
-least one requirement fact. Optional `workflow` prompt steps name the phase after
-which they are sent with `after_phase`, in phase order. A verifier must emit
-its success marker after all checks pass, and its separate failure marker only
-for known assertion failures. Leave import/setup failures outside that wrapper.
-Keep any reference patch and hidden tests curator-only.
+Replace uppercase arguments with your selected paths and returned IDs. Before
+`voice create`, complete the voice policies in the draft, add exact user excerpts
+from the selected sessions, review them for solution text, write `safety_review`
+and mark `reviewed_agent_safe: true`; `voice create` saves the voice as
+`voice/my-voice`, and `--voice` takes its name. Run
+the case commands from the workspace root; the case folder is then `cases/my-case/`
+with `case.toml` and `source.json`, and its grader files go in
+`cases/my-case/graders/`. Review the opening prompt, event range, exact source
+quotes and historical SHA. Never substitute today's HEAD for missing evidence.
+Declare the ordered `[[phase]]` tables and give each `[[phase.criterion]]` a
+`user_knows` (what the simulated user knows) and either a precise `pass_if` (the
+judge's pass condition) or a `verifier` naming a script under `graders/`; mark the
+ones that can fail the run `must = true`. Every phase needs at least one. Optional
+`[[phase.follow_up]]` prompts are sent after their phase. List criteria with no
+source quote in `source.json`'s `written_by_hand`. A verifier must emit its
+`pass_marker` after all checks pass, and its separate `fail_marker` only for known
+assertion failures. Leave import/setup failures outside that wrapper. Keep any
+`solution.patch` and grader files curator-only.
 
 ```sh
-dryheave case validate cases/my-case/case.json --json
-dryheave case freeze cases/my-case/case.json --json
+dryheave case validate cases/my-case --json
+dryheave case red-green cases/my-case --judge MODEL --json
+dryheave case red-green --show RED_GREEN_ID --json
+dryheave case freeze cases/my-case --json
 dryheave case inspect my-case --json
-dryheave case calibrate my-case --judge MODEL --json
-dryheave case calibration CALIBRATION_ID --json
 ```
 
 Snapshots retain exact reachable Git ancestry through the selected commit. Later
@@ -147,7 +153,7 @@ actual bytes and hashes. It does not discover the complete effective config or
 translate native configuration between harnesses. Project assets use the project
 layer and their real native target; choose `overlay: "replace"` explicitly to
 replace historical project bytes. Existing project instructions are preserved by
-default. The profile disables Dryheave's operator skills for subjects by default.
+default. The profile disables Dryheave's operator skills for agents by default.
 
 ```sh
 dryheave --store bench-store profile capture base --spec capture.json --json
@@ -176,7 +182,7 @@ For an existing Codex file-login binding, `recipe.runtime_files` can contain:
 
 ```json
 [
-  {"name": "subscription-auth", "source_path_environment": {"name": "SUBJECT_AUTH_PATH", "source": "inherited"}, "target": "auth.json", "binding": "symlink", "acknowledge_source_writes": true}
+  {"name": "subscription-auth", "source_path_environment": {"name": "AGENT_AUTH_PATH", "source": "inherited"}, "target": "auth.json", "binding": "symlink", "acknowledge_source_writes": true}
 ]
 ```
 
@@ -240,7 +246,7 @@ installed copy cannot compete with the selected replacement. Inspect that list
 and the profile diff; unrelated ambient skill sources remain a fidelity limit.
 
 Save `experiment.json` using the real case ID and actual profile IDs returned
-above. The stand-in is a separately authorized role with its own model calls:
+above. The simulated user is a separately authorized role with its own model calls:
 
 ```json
 {
@@ -249,20 +255,20 @@ above. The stand-in is a separately authorized role with its own model calls:
   "variants": [{"name": "base", "profile": "BASE_PROFILE_ID"}, {"name": "changed", "profile": "CHANGED_PROFILE_ID"}],
   "repetitions": 2,
   "seed": 17,
-  "stand_in": {
+  "simulated_user": {
     "kind": "codex", "isolation": "trusted-native",
     "command": {"argv": ["/absolute/path/to/codex"]},
-    "version": "0.153.4", "model": "YOUR_STAND_IN_MODEL", "effort": "medium",
+    "version": "0.153.4", "model": "YOUR_SIMULATED_USER_MODEL", "effort": "medium",
     "budget": {"max_calls": 3, "call_seconds": 30, "total_seconds": 90, "max_input_bytes": 131072, "max_output_bytes": 65536}
   }
 }
 ```
 
-The stand-in receives only approved facts, reviewed persona strings and current
-dialogue. It uses explicit native authentication independently of the subject.
-A scripted stand-in is suitable only when its literal matching and divergence
+The simulated user receives only approved facts, reviewed voice strings and current
+dialogue. It uses explicit native authentication independently of the agent.
+A scripted simulated user is suitable only when its literal matching and divergence
 behavior are intentional. Optional judge configuration belongs in `scoring.judge`;
-it has separate budgets and usage. Assessment always prices against a table: an
+it has separate budgets and usage. Grading always prices against a table: an
 explicitly dated/versioned `scoring.prices` pins the rates used, and omitting it
 falls back to dryheave's built-in table (recorded on each estimate as its
 price_version).
@@ -273,23 +279,23 @@ dryheave --store bench-store experiment create experiment.json --name comparison
 dryheave --store bench-store run comparison --mode native \
   --tui-test /absolute/path/to/tui-test --runtime-root rt --json
 dryheave --store bench-store run --status RUN_ID --json
-dryheave --store bench-store assess RUN_ID --json
+dryheave --store bench-store grade RUN_ID --json
 dryheave --store bench-store report RUN_ID --json
 dryheave --store bench-store compare RUN_ID RUN_ID --before-variant base --after-variant changed --json
 ```
 
 Run IDs appear on stderr when reserved and under `data.run_id` on successful
 execution. Resume an interrupted run with `run --resume RUN_ID`; a deliberate
-`--retry TRIAL_ID` retains prior attempts and spending. Assessment is separate
-and resumes without relaunching the subject.
+`--retry TRIAL_ID` retains prior attempts and spending. Grading is separate
+and resumes without relaunching the agent.
 
 ## 4. Interpret and share retained results
 
-Read `paired_count`, exclusions and all group counts. Compare eligible completion
+Read `paired_count`, exclusions and all group counts. Compare counted completion
 and duration/token distributions alongside unstarted/failed/retried/excluded
 attempts and all-attempt spending. `known_spend_by_currency` is an observed
 subtotal; `unknown_cost_records` and `partial_cost_attempts` prevent treating it as
-a complete total. Subject, stand-in and judge roles remain separate. Missing
+a complete total. Agent, simulated user and judge roles remain separate. Missing
 telemetry is unknown, and reasoning is an output subset. Two repetitions are an
 initial check, not statistical significance or an isolated causal experiment:
 browser/device/network/model-service state can differ even with frozen inputs.
@@ -305,12 +311,13 @@ curated inputs and structured results. Raw terminal/native logs, final files and
 grading artifacts require explicit sensitive-class selection. Curated inputs may
 still contain private text; review them before sharing.
 
-To share pre-run calibration independently of any subject run:
+A frozen case's bundle carries its red/green record without the raw verifier and
+judge output. To share that output too, for a case, a run or a record on its own:
 
 ```sh
-dryheave --store bench-store export CALIBRATION_ID --include-sensitive calibration-evidence --output calibration.tar --json
-dryheave --store imported-store import calibration.tar --json
-dryheave --store imported-store case calibration CALIBRATION_ID --json
+dryheave --store bench-store export RED_GREEN_ID --include-sensitive red-green-evidence --output red-green.tar --json
+dryheave --store imported-store import red-green.tar --json
+dryheave --store imported-store case red-green --show RED_GREEN_ID --json
 ```
 
-The exact case and retained verifier outputs are included and validated.
+The record and its retained verifier and judge outputs are included and validated.

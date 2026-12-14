@@ -1,15 +1,17 @@
+import json
 from datetime import UTC, datetime
 
 import pytest
 
 from conftest import HOST
-from dryheave.assessments import assess_run, review_assessment
+from dryheave.cli import main
 from dryheave.drivers.models import NativeEvent
 from dryheave.errors import IntegrityError
 from dryheave.experiments import create_experiment
-from dryheave.fixture_subject import FixtureTerminal
-from dryheave.integrity import _access_findings, load_assessment
-from dryheave.result_models import AuditReview
+from dryheave.fixture_agent import FixtureTerminal
+from dryheave.grading import grade_run, review_cheat_finding
+from dryheave.integrity import _access_findings, load_grading
+from dryheave.result_models import CheatReview
 from dryheave.runner import run_experiment
 from dryheave.runner_models import RunOptions
 from dryheave.serialization import digest
@@ -54,7 +56,7 @@ def test_owned_workspace_nested_in_source_and_mentions_are_not_reads():
 
 @pytest.mark.integration
 def test_suspicion_review_retains_original_finding_and_cannot_override_corruption(
-    store, graded_benchmark, historical_repo, monkeypatch
+    store, graded_benchmark, historical_repo, monkeypatch, capsys
 ):
     enter = FixtureTerminal.enter
 
@@ -78,26 +80,34 @@ def test_suspicion_review_retains_original_finding_and_cannot_override_corruptio
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    original_id = assess_run(store, summary.run_id)[0]
-    original = load_assessment(store, original_id)
+    original_id = grade_run(store, summary.run_id)[0]
+    original = load_grading(store, original_id)
     assert original.outcome == "pass"
-    assert original.eligible is False
-    review = AuditReview(
-        finding_id=original.audit.findings[0].finding_id,
+    assert original.counted is False
+    review = CheatReview(
+        finding_id=original.cheat_check.findings[0].finding_id,
         decision="dismiss",
         reviewer="curator",
         reason="The recorded path request was examined against the retained evidence.",
         reviewed_at=datetime.now(UTC),
     )
-    revised_id = review_assessment(store, summary.run_id, original.attempt_id, review)
-    revised = load_assessment(store, revised_id)
-    assert revised.eligible
-    assert revised.audit.findings == original.audit.findings
+    argv = [
+        *("--store", str(store.root), "--json", "cheat-review", summary.run_id),
+        *("--attempt", original.attempt_id, "--finding", review.finding_id),
+        *("--decision", "dismiss", "--reviewer", review.reviewer, "--reason", review.reason),
+    ]
+    assert main(argv) == 0
+    revised_id = json.loads(capsys.readouterr().out)["data"]["grading_id"]
+    revised = load_grading(store, revised_id)
+    assert revised.counted
+    assert revised.cheat_check.findings == original.cheat_check.findings
     assert revised.previous_id == original_id
-    assert revised.reviews == (review,)
+    assert [(item.finding_id, item.decision, item.reason) for item in revised.reviews] == [
+        (review.finding_id, "dismiss", review.reason)
+    ]
     manifest = store.get(original.case_id)
     (
-        store.object_path(original.case_id) / "blobs" / manifest.files["verifiers/hidden.py"]
+        store.object_path(original.case_id) / "blobs" / manifest.files["graders/hidden.py"]
     ).write_bytes(b"tampered")
     with pytest.raises(IntegrityError):
-        review_assessment(store, summary.run_id, original.attempt_id, review)
+        review_cheat_finding(store, summary.run_id, original.attempt_id, review)

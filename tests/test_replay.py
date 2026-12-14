@@ -8,18 +8,22 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import HOST, broken_then_fixed, workflow_benchmark
+from conftest import (
+    HOST,
+    broken_then_fixed,
+    put_changed,
+    replace_criteria,
+    with_section,
+    workflow_benchmark,
+)
 from dryheave import transcript_cli
 from dryheave.cases import load_frozen_case
 from dryheave.cli import main
-from dryheave.controller_models import RaisedFact, RoleCall
-from dryheave.controllers import stand_in_projection
 from dryheave.errors import CancelledError, InputError, IntegrityError, LockBusyError, NotFoundError
 from dryheave.experiments import create_experiment
 from dryheave.journals import RunStore
-from dryheave.judges import FactJudgeInput, FactJudgeResponse, FactJudgment, JudgeFact
+from dryheave.judges import FactJudgeInput, FactJudgeResponse, FactJudgment, JudgeCriterion
 from dryheave.models import ObjectKind
-from dryheave.personas import Persona, load_frozen_persona
 from dryheave.replay import (
     ReplayOverrides,
     ReplayRoles,
@@ -31,19 +35,23 @@ from dryheave.replay import (
     inspector_request,
     render_replay,
     replay_attempt,
-    stand_in_request,
+    simulated_user_request,
     stored_call,
 )
+from dryheave.role_calls import simulated_user_projection
+from dryheave.role_models import NudgedCriterion, RoleCall
 from dryheave.runner import run_experiment
 from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
+from dryheave.voices import Voice, load_frozen_voice
 
-VOICE = Persona(
-    name="Terse",
+VOICE = Voice(
+    name="terse",
     instructions="Answer in as few words as possible.",
     disclosure_policy="Share approved facts only when asked.",
     unknown_answer_policy="Say you do not know.",
-    reviewed_subject_safe=True,
+    reviewed_agent_safe=True,
+    safety_review="Hand-written test voice.",
 )
 
 
@@ -61,16 +69,18 @@ def attempt(store, run_id):
     return execution, state
 
 
-def test_replay_resends_every_stand_in_call_with_the_overridden_voice(store, assessed, tmp_path):
-    voice_id = store.put(ObjectKind.PERSONA, VOICE)
-    _, state = attempt(store, assessed.run_id)
+def test_replay_resends_every_simulated_user_call_with_the_overridden_voice(
+    store, graded_run, tmp_path
+):
+    voice_id = store.put(ObjectKind.VOICE, VOICE)
+    _, state = attempt(store, graded_run.run_id)
     before = tree(store.root)
     report = replay_attempt(
         store,
-        assessed.run_id,
+        graded_run.run_id,
         state.attempt_id,
         call_id=None,
-        overrides=ReplayOverrides(voice_id=voice_id, persona=load_frozen_persona(store, voice_id)),
+        overrides=ReplayOverrides(voice_id=voice_id, voice=load_frozen_voice(store, voice_id)),
         out=tmp_path / "replay",
         inherited={},
     )
@@ -84,24 +94,24 @@ def test_replay_resends_every_stand_in_call_with_the_overridden_voice(store, ass
     )
     assert (second.old.decision.action, second.new.decision.action) == ("stop", "stop")
     sent = json.loads(
-        (tmp_path / "replay" / first.call_id / "controller" / "000001-request.json").read_text()
+        (tmp_path / "replay" / first.call_id / "simulated-user" / "000001-request.json").read_text()
     )
-    assert sent["persona"]["instructions"] == VOICE.instructions
+    assert sent["voice"]["instructions"] == VOICE.instructions
     assert sent["dialogue"][-1] == {"role": "assistant", "text": "Which punctuation?"}
     saved = json.loads((tmp_path / "replay" / "replay.json").read_text())
     assert (saved["voice_id"], len(saved["calls"])) == (voice_id, 2)
 
 
 def test_replay_reads_the_capture_when_the_run_directory_lost_its_requests(
-    store, assessed, tmp_path
+    store, graded_run, tmp_path
 ):
-    _, state = attempt(store, assessed.run_id)
+    _, state = attempt(store, graded_run.run_id)
     shutil.rmtree(
-        store.root / "runs" / assessed.run_id / "attempts" / state.attempt_id / "controller"
+        store.root / "runs" / graded_run.run_id / "attempts" / state.attempt_id / "simulated-user"
     )
     report = replay_attempt(
         store,
-        assessed.run_id,
+        graded_run.run_id,
         state.attempt_id,
         call_id=state.calls[0].call_id,
         overrides=ReplayOverrides(),
@@ -112,27 +122,27 @@ def test_replay_reads_the_capture_when_the_run_directory_lost_its_requests(
     assert (call.source, call.new.status) == ("store", "completed")
 
 
-def test_a_call_with_no_stored_request_anywhere_is_refused(store, assessed):
-    execution, state = attempt(store, assessed.run_id)
+def test_a_call_with_no_stored_request_anywhere_is_refused(store, graded_run):
+    execution, state = attempt(store, graded_run.run_id)
     shutil.rmtree(
-        store.root / "runs" / assessed.run_id / "attempts" / state.attempt_id / "controller"
+        store.root / "runs" / graded_run.run_id / "attempts" / state.attempt_id / "simulated-user"
     )
     detached = state.model_copy(update={"capture_id": None})
     with pytest.raises(InputError, match="No stored request for call c-"):
         stored_call(store, execution, detached, state.calls[0])
 
 
-def test_the_run_directory_supplies_requests_for_an_uncaptured_attempt(store, assessed):
-    execution, state = attempt(store, assessed.run_id)
+def test_the_run_directory_supplies_requests_for_an_uncaptured_attempt(store, graded_run):
+    execution, state = attempt(store, graded_run.run_id)
     detached = state.model_copy(update={"capture_id": None})
     stored = stored_call(store, execution, detached, state.calls[1])
-    assert (stored.source, stored.index, stored.role) == ("run", 1, "stand_in")
+    assert (stored.source, stored.index, stored.role) == ("run", 1, "simulated_user")
 
 
 def test_replay_refuses_unknown_calls_and_outputs_inside_the_store_or_taken(
-    store, assessed, tmp_path
+    store, graded_run, tmp_path
 ):
-    _, state = attempt(store, assessed.run_id)
+    _, state = attempt(store, graded_run.run_id)
 
     def replay(**changes):
         arguments = {
@@ -141,9 +151,9 @@ def test_replay_refuses_unknown_calls_and_outputs_inside_the_store_or_taken(
             "out": tmp_path / "fresh",
             "inherited": {},
         } | changes
-        return replay_attempt(store, assessed.run_id, state.attempt_id, **arguments)
+        return replay_attempt(store, graded_run.run_id, state.attempt_id, **arguments)
 
-    with pytest.raises(NotFoundError, match="no stand-in or inspector call c-missing"):
+    with pytest.raises(NotFoundError, match="no simulated user or inspector call c-missing"):
         replay(call_id="c-missing")
     with pytest.raises(InputError, match="outside the store"):
         replay(out=store.root / "replay")
@@ -153,64 +163,92 @@ def test_replay_refuses_unknown_calls_and_outputs_inside_the_store_or_taken(
     assert not (tmp_path / "fresh").exists()
 
 
-def test_a_replacement_case_rewrites_the_stand_in_facts_and_raised_texts(store, graded_benchmark):
-    case = load_frozen_case(store, graded_benchmark.cases[0])
-    request = stand_in_projection(
+def test_a_replacement_case_rewrites_the_simulated_user_criteria_and_nudges(
+    store, graded_benchmark
+):
+    frozen = load_frozen_case(store, graded_benchmark.cases[0])
+    case = frozen.case
+    request = simulated_user_projection(
         case,
-        load_frozen_persona(store, case.persona_id),
+        load_frozen_voice(store, frozen.voice_id),
         (),
         3,
-        inspection=(RaisedFact(fact_id="punctuation", text="old text", observation="No comma."),),
+        nudges=(
+            NudgedCriterion(criterion_id="punctuation", user_knows="old text", outcome="not met"),
+        ),
     )
-    fact = case.allowed_facts[0].model_copy(update={"text": "Put a comma right after Hello."})
-    changed = case.model_copy(update={"allowed_facts": (fact,), "initial_prompt": "Greet well."})
-    rebuilt = stand_in_request(request, ReplayOverrides(case=changed), 128 * 1024)
-    assert rebuilt.initial_prompt == "Greet well."
-    assert [(item.fact_id, item.text) for item in rebuilt.allowed_facts] == [
+    punctuation = (
+        case.phase[0]
+        .criterion[0]
+        .model_copy(update={"user_knows": "Put a comma right after Hello."})
+    )
+    changed = with_section(
+        replace_criteria(case, "fix", punctuation), "start", opening_prompt="Greet well."
+    )
+    rebuilt = simulated_user_request(request, ReplayOverrides(case=changed), 128 * 1024)
+    assert rebuilt.opening_prompt == "Greet well."
+    assert [(item.criterion_id, item.user_knows) for item in rebuilt.criteria] == [
         ("punctuation", "Put a comma right after Hello.")
     ]
-    assert [(item.text, item.observation) for item in rebuilt.inspection] == [
-        ("Put a comma right after Hello.", "No comma.")
+    assert [(item.user_knows, item.outcome) for item in rebuilt.nudges] == [
+        ("Put a comma right after Hello.", "not met")
     ]
-    with pytest.raises(InputError, match="has no fact punctuation"):
-        stand_in_request(
-            request, ReplayOverrides(case=case.model_copy(update={"allowed_facts": ()})), 131072
-        )
+    with pytest.raises(InputError, match="has no criterion punctuation"):
+        simulated_user_request(request, ReplayOverrides(case=replace_criteria(case, "fix")), 131072)
 
 
-def test_a_replacement_case_gives_the_inspector_the_new_check_text(store, graded_benchmark):
-    case = load_frozen_case(store, graded_benchmark.cases[0])
+def test_a_replacement_case_gives_the_inspector_the_new_pass_if_and_context(
+    store, graded_benchmark
+):
+    case = load_frozen_case(store, graded_benchmark.cases[0]).case
     request = FactJudgeInput(
-        initial_prompt=case.initial_prompt,
-        facts=(JudgeFact(fact_id="punctuation", text="old", check="old check"),),
+        opening_prompt=case.start.opening_prompt,
+        criteria=(
+            JudgeCriterion.model_validate(
+                {"criterion_id": "punctuation", "user_knows": "old", "pass_if": "old check"}
+            ),
+        ),
         files={"greet.py": "def greet(name):\n"},
         omitted_binary_files=(),
     )
-    fact = case.allowed_facts[0].model_copy(
-        update={"check": "greet('A') returns 'Hello, A'.", "verifier": None}
+    punctuation = (
+        case.phase[0]
+        .criterion[0]
+        .model_copy(update={"pass_if": "greet('A') returns 'Hello, A'.", "verifier": None})
     )
-    rebuilt = inspector_request(
-        request, ReplayOverrides(case=case.model_copy(update={"allowed_facts": (fact,)})), 65536
+    changed = with_section(
+        replace_criteria(case, "fix", punctuation),
+        "graders",
+        context="The greeting appears in the banner.",
     )
-    assert [(item.fact_id, item.check) for item in rebuilt.facts] == [
+    rebuilt = inspector_request(request, ReplayOverrides(case=changed), 65536)
+    assert [(item.criterion_id, item.pass_if) for item in rebuilt.criteria] == [
         ("punctuation", "greet('A') returns 'Hello, A'.")
     ]
+    assert rebuilt.context == "The greeting appears in the banner."
     assert rebuilt.files == request.files
 
 
-def test_replay_cli_shows_old_output_next_to_new(store, assessed, tmp_path, capsys):
-    _, state = attempt(store, assessed.run_id)
-    prefix = ["--store", str(store.root), "replay", assessed.run_id, "--attempt", state.attempt_id]
+def test_replay_cli_shows_old_output_next_to_new(store, graded_run, tmp_path, capsys):
+    _, state = attempt(store, graded_run.run_id)
+    prefix = [
+        "--store",
+        str(store.root),
+        "replay",
+        graded_run.run_id,
+        "--attempt",
+        state.attempt_id,
+    ]
     assert main(prefix) != 0
-    assert "Choose --call ID or --all-stand-in." in capsys.readouterr().err
-    voice_id = store.put(ObjectKind.PERSONA, VOICE)
-    store.set_alias("terse", voice_id)
-    chosen = ["--all-stand-in", "--voice", "terse", "--out", str(tmp_path / "out")]
+    assert "Choose --call ID or --all-simulated-user." in capsys.readouterr().err
+    voice_id = store.put(ObjectKind.VOICE, VOICE)
+    store.set_alias("voice/terse", voice_id)
+    chosen = ["--all-simulated-user", "--voice", "terse", "--out", str(tmp_path / "out")]
     assert main([*prefix, *chosen]) == 0
     printed = capsys.readouterr().out
     assert f"Voice: {voice_id}\n" in printed
     first = state.calls[0].call_id
-    assert f"stand-in call {first} (request from store)\n    old:\n      reply\n" in printed
+    assert f"simulated user call {first} (request from store)\n    old:\n      reply\n" in printed
     assert printed.count("        Use a comma after Hello.") == 2
     assert f"Output: {(tmp_path / 'out').resolve()}" in printed
 
@@ -228,18 +266,19 @@ def test_replaying_an_inspection_sends_the_new_check_and_reports_a_failed_resend
     )
     _, state = attempt(store, result.run_id)
     judge = next(call for call in state.calls if call.role == "judge")
-    case = load_frozen_case(store, draft.cases[0])
-    facts = tuple(
-        fact.model_copy(update={"check": "greet keeps one parameter called name."})
-        if fact.fact_id == "interface"
-        else fact
-        for fact in case.allowed_facts
-    )
-    changed = store.put(
-        ObjectKind.CASE,
-        case.model_copy(update={"allowed_facts": facts}),
-        files=store.read_blobs(draft.cases[0]),
-        references=(case.persona_id, case.repository_id),
+    changed = put_changed(
+        store,
+        draft.cases[0],
+        lambda case: replace_criteria(
+            case,
+            "fix",
+            *(
+                item.model_copy(update={"pass_if": "greet keeps one parameter called name."})
+                if item.id == "interface"
+                else item
+                for item in case.phase[0].criterion
+            ),
+        ),
     )
     before = tree(store.root / "runs" / result.run_id)
     sent = len(list(inspector.glob("request-*.json")))
@@ -248,23 +287,25 @@ def test_replaying_an_inspection_sends_the_new_check_and_reports_a_failed_resend
         result.run_id,
         state.attempt_id,
         call_id=judge.call_id,
-        overrides=ReplayOverrides(case_id=changed, case=load_frozen_case(store, changed)),
+        overrides=ReplayOverrides(case_id=changed, case=load_frozen_case(store, changed).case),
         out=tmp_path / "inspect",
         inherited={},
     )
     assert tree(store.root / "runs" / result.run_id) == before
     (call,) = report.calls
     assert (call.role, call.new.status) == ("inspector", "completed")
-    assert [(item.fact_id, item.verdict) for item in call.old.judgments] == [("interface", "met")]
+    assert [(item.criterion_id, item.verdict) for item in call.old.judgments] == [
+        ("interface", "met")
+    ]
     printed = render_replay(report)
     assert f"inspector call {judge.call_id} (request from store)" in printed
     assert "        interface: met — Reads well." in printed
     resent = json.loads((inspector / f"request-{sent}.json").read_text())
-    assert resent["facts"] == [
+    assert resent["criteria"] == [
         {
-            "fact_id": "interface",
-            "text": "Keep greet's public interface.",
-            "check": "greet keeps one parameter called name.",
+            "criterion_id": "interface",
+            "user_knows": "Keep greet's public interface.",
+            "pass_if": "greet keeps one parameter called name.",
         }
     ]
 
@@ -283,9 +324,9 @@ def test_replaying_an_inspection_sends_the_new_check_and_reports_a_failed_resend
 
 
 def test_a_cancelled_replay_stops_with_the_cancelled_error_and_writes_no_report(
-    store, assessed, tmp_path, monkeypatch
+    store, graded_run, tmp_path, monkeypatch
 ):
-    _, state = attempt(store, assessed.run_id)
+    _, state = attempt(store, graded_run.run_id)
     sent = []
     before = signal.getsignal(signal.SIGTERM)
 
@@ -295,12 +336,12 @@ def test_a_cancelled_replay_stops_with_the_cancelled_error_and_writes_no_report(
         assert context.cancelled.is_set()
         return state.calls[0].model_copy(update={"call_id": context.call_id})
 
-    monkeypatch.setattr("dryheave.replay.invoke_controller", fake)
+    monkeypatch.setattr("dryheave.replay.invoke_role", fake)
     out = tmp_path / "replay"
     with pytest.raises(CancelledError):
         replay_attempt(
             store,
-            assessed.run_id,
+            graded_run.run_id,
             state.attempt_id,
             call_id=None,
             overrides=ReplayOverrides(),
@@ -315,7 +356,7 @@ def test_a_cancelled_replay_stops_with_the_cancelled_error_and_writes_no_report(
 def test_the_old_inspector_output_applies_the_same_settling_as_the_run():
     response = FactJudgeResponse(
         judgments=(
-            FactJudgment(fact_id="punctuation", verdict="met", observation="ok", evidence=""),
+            FactJudgment(criterion_id="punctuation", verdict="met", observation="ok", evidence=""),
         )
     )
     stored = StoredCall(
@@ -328,12 +369,12 @@ def test_the_old_inspector_output_applies_the_same_settling_as_the_run():
     assert [item.verdict for item in _old_output(stored).judgments] == ["unclear"]
 
 
-def test_a_busy_native_lock_leaves_no_output_directory_behind(store, assessed, tmp_path):
-    _, state = attempt(store, assessed.run_id)
+def test_a_busy_native_lock_leaves_no_output_directory_behind(store, graded_run, tmp_path):
+    _, state = attempt(store, graded_run.run_id)
     with store.native_lock(), pytest.raises(LockBusyError):
         replay_attempt(
             store,
-            assessed.run_id,
+            graded_run.run_id,
             state.attempt_id,
             call_id=state.calls[0].call_id,
             overrides=ReplayOverrides(),
@@ -343,8 +384,8 @@ def test_a_busy_native_lock_leaves_no_output_directory_behind(store, assessed, t
     assert not (tmp_path / "replay").exists()
 
 
-def test_a_corrupt_capture_blob_is_not_replaced_by_the_run_directory_copy(store, assessed):
-    execution, state = attempt(store, assessed.run_id)
+def test_a_corrupt_capture_blob_is_not_replaced_by_the_run_directory_copy(store, graded_run):
+    execution, state = attempt(store, graded_run.run_id)
     blobs = store.object_path(state.capture_id) / "blobs"
     for blob in blobs.iterdir():
         blob.write_bytes(b"{}")
@@ -352,16 +393,20 @@ def test_a_corrupt_capture_blob_is_not_replaced_by_the_run_directory_copy(store,
         stored_call(store, execution, state, state.calls[0])
 
 
-def test_inspector_calls_refuse_a_voice_and_a_missing_inspector(store, assessed):
-    execution, state = attempt(store, assessed.run_id)
+def test_inspector_calls_refuse_a_voice_and_a_missing_inspector(store, graded_run):
+    execution, state = attempt(store, graded_run.run_id)
     judge = RoleCall(call_id="j-x", role="judge", status="completed")
     held = state.model_copy(update={"calls": (*state.calls, judge)})
-    persona = load_frozen_persona(store, store.put(ObjectKind.PERSONA, VOICE))
-    with pytest.raises(InputError, match="--voice applies to stand-in calls"):
-        _selected(held, "j-x", ReplayOverrides(persona=persona))
+    voice = load_frozen_voice(store, store.put(ObjectKind.VOICE, VOICE))
+    with pytest.raises(InputError, match="--voice applies to simulated user calls"):
+        _selected(held, "j-x", ReplayOverrides(voice=voice))
     request = FactJudgeInput(
-        initial_prompt="Fix it.",
-        facts=(JudgeFact(fact_id="punctuation", text="t", check="c"),),
+        opening_prompt="Fix it.",
+        criteria=(
+            JudgeCriterion.model_validate(
+                {"criterion_id": "punctuation", "user_knows": "t", "pass_if": "c"}
+            ),
+        ),
         files={},
         omitted_binary_files=(),
     )
@@ -378,18 +423,25 @@ def test_inspector_calls_refuse_a_voice_and_a_missing_inspector(store, assessed)
         _prepare(stored, roles, ReplayOverrides())
 
 
-def test_an_attempt_without_stand_in_calls_has_nothing_to_replay_in_bulk(store, assessed):
-    _, state = attempt(store, assessed.run_id)
-    with pytest.raises(InputError, match="made no stand-in calls"):
+def test_an_attempt_without_simulated_user_calls_has_nothing_to_replay_in_bulk(store, graded_run):
+    _, state = attempt(store, graded_run.run_id)
+    with pytest.raises(InputError, match="made no simulated user calls"):
         _selected(state.model_copy(update={"calls": ()}), None, ReplayOverrides())
 
 
 def test_replay_cli_resolves_a_replacement_case_and_a_workspace_voice(
-    store, assessed, graded_benchmark, tmp_path, capsys, monkeypatch
+    store, graded_run, graded_benchmark, tmp_path, capsys, monkeypatch
 ):
-    _, state = attempt(store, assessed.run_id)
+    _, state = attempt(store, graded_run.run_id)
     case_id = graded_benchmark.cases[0]
-    prefix = ["--store", str(store.root), "replay", assessed.run_id, "--attempt", state.attempt_id]
+    prefix = [
+        "--store",
+        str(store.root),
+        "replay",
+        graded_run.run_id,
+        "--attempt",
+        state.attempt_id,
+    ]
     assert (
         main(
             [
@@ -405,8 +457,8 @@ def test_replay_cli_resolves_a_replacement_case_and_a_workspace_voice(
         == 0
     )
     assert f"Case: {case_id}\n" in capsys.readouterr().out
-    voice_id = store.put(ObjectKind.PERSONA, VOICE)
-    catalog = SimpleNamespace(voices={"v": SimpleNamespace(name="mine", persona_id=voice_id)})
+    voice_id = store.put(ObjectKind.VOICE, VOICE)
+    catalog = SimpleNamespace(voices={"mine": SimpleNamespace(name="mine", voice_id=voice_id)})
     monkeypatch.setattr("dryheave.transcript_cli.read_catalog", lambda _: catalog)
     workspace = SimpleNamespace(path=lambda _: tmp_path)
     assert transcript_cli._voice(store, workspace, "mine") == voice_id
@@ -414,15 +466,22 @@ def test_replay_cli_resolves_a_replacement_case_and_a_workspace_voice(
 
 @pytest.mark.integration
 def test_replay_cli_defaults_its_output_to_the_workspace_replays_folder(
-    store, assessed, tmp_path, short_runtime, monkeypatch, capsys
+    store, graded_run, tmp_path, short_runtime, monkeypatch, capsys
 ):
-    _, state = attempt(store, assessed.run_id)
+    _, state = attempt(store, graded_run.run_id)
     workspace = tmp_path / "ws"
     assert main(["init", str(workspace), "--runtime-root", str(short_runtime), "--json"]) == 0
     capsys.readouterr()
     monkeypatch.chdir(workspace)
-    prefix = ["--store", str(store.root), "replay", assessed.run_id, "--attempt", state.attempt_id]
-    assert main([*prefix, "--all-stand-in", "--json"]) == 0
+    prefix = [
+        "--store",
+        str(store.root),
+        "replay",
+        graded_run.run_id,
+        "--attempt",
+        state.attempt_id,
+    ]
+    assert main([*prefix, "--all-simulated-user", "--json"]) == 0
     output = Path(json.loads(capsys.readouterr().out)["data"]["out"])
     assert output.parent == (workspace / "replays").resolve()
     assert len(output.name) == 12
@@ -430,12 +489,19 @@ def test_replay_cli_defaults_its_output_to_the_workspace_replays_folder(
 
 
 def test_replay_cli_without_a_workspace_defaults_to_the_current_directory(
-    store, assessed, tmp_path, monkeypatch, capsys
+    store, graded_run, tmp_path, monkeypatch, capsys
 ):
-    _, state = attempt(store, assessed.run_id)
+    _, state = attempt(store, graded_run.run_id)
     monkeypatch.chdir(tmp_path)
-    prefix = ["--store", str(store.root), "replay", assessed.run_id, "--attempt", state.attempt_id]
-    assert main([*prefix, "--all-stand-in", "--json"]) == 0
+    prefix = [
+        "--store",
+        str(store.root),
+        "replay",
+        graded_run.run_id,
+        "--attempt",
+        state.attempt_id,
+    ]
+    assert main([*prefix, "--all-simulated-user", "--json"]) == 0
     output = Path(json.loads(capsys.readouterr().out)["data"]["out"])
     assert output.parent == tmp_path.resolve()
     assert output.name.startswith("replay-")

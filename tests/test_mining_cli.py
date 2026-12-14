@@ -6,8 +6,12 @@ from uuid import uuid4
 
 import pytest
 
+from conftest import fake_judge
+from dryheave.case_file import Phase, read_case_folder, write_case_toml
 from dryheave.cli import main
-from dryheave.workspaces import initialize_workspace
+from dryheave.red_green import run_red_green
+from dryheave.storage import ObjectStore
+from dryheave.workspaces import initialize_workspace, initialized_workspace
 
 
 @pytest.fixture
@@ -29,13 +33,27 @@ def invoke(capsys, *arguments):
     return json.loads(captured.out)["data"]
 
 
+PROBLEM_FREEZE = ("problem", "freeze", "mine", "greeting", "--expect-revision", "5")
+
+
+def red_green_before_problem_freeze(capsys, workspace: Path, case_path: Path, voice: str) -> str:
+    assert main([*PROBLEM_FREEZE, "--json"]) == 2
+    refused = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert refused == (
+        f"run case red-green {case_path.name} first: the case has no red/green check"
+    )
+    store = ObjectStore(initialized_workspace().path("store"))
+    recipe, _ = fake_judge(workspace.parent, {"command": "unmet"})
+    return run_red_green(store, case_path, {"my-voice": voice}, judge=recipe)
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("draft_directory", ["cases/greeting", "drafts"])
 def test_selected_log_public_cli_voice_decision_validate_freeze(
-    authoring_workspace, historical_repo, capsys, draft_directory
+    authoring_workspace, historical_repo, capsys, monkeypatch, draft_directory
 ):
     workspace, fixture = authoring_workspace
-    source, baseline, _, _ = historical_repo
+    source, starting, _, _ = historical_repo
     selected = invoke(capsys, "collect", "select", "chosen", str(fixture), "--agent", "codex")
     session_id = selected["selection"]["session_ids"][0]
     assert selected["revision"] == 1
@@ -76,29 +94,29 @@ def test_selected_log_public_cli_voice_decision_validate_freeze(
     payload["safety_review"] = (
         "Reviewed direct user wording, without hidden solutions or injected blocks."
     )
-    payload["persona"].update(
+    payload.update(
         instructions="Use concise factual replies.",
         disclosure_policy="Disclose approved case facts only.",
         unknown_answer_policy="Say when unknown.",
-        reviewed_subject_safe=True,
+        reviewed_agent_safe=True,
         examples=[
             {
                 "session_id": session_id,
                 "event_id": user["event_id"],
-                "visibility": "subject",
+                "visibility": "agent",
                 "excerpt": user["text"],
             }
         ],
     )
     voice_path.write_text(json.dumps(payload))
     voice = invoke(capsys, "voice", "create", "my-voice", str(voice_path), "--expect-revision", "2")
-    assert invoke(capsys, "voice", "list")["voices"][0]["persona_id"] == voice["id"]
+    assert invoke(capsys, "voice", "list")["voices"][0]["voice_id"] == voice["id"]
     assert (
-        invoke(capsys, "voice", "inspect", "my-voice")["persona"]["examples"][0]["excerpt"]
+        invoke(capsys, "voice", "inspect", "my-voice")["voice"]["examples"][0]["excerpt"]
         == user["text"]
     )
-    assert invoke(capsys, "voice", "inspect", "my-voice")["voice"]["persona_id"] == voice["id"]
-    case_path = workspace / draft_directory / "case.json"
+    assert invoke(capsys, "voice", "inspect", "my-voice")["id"] == voice["id"]
+    case_path = workspace / draft_directory
     invoke(
         capsys,
         "case",
@@ -107,7 +125,7 @@ def test_selected_log_public_cli_voice_decision_validate_freeze(
         "--repo",
         str(source),
         "--commit",
-        baseline,
+        starting,
         "--start",
         user["event_id"],
         "--end",
@@ -115,25 +133,32 @@ def test_selected_log_public_cli_voice_decision_validate_freeze(
         "--out",
         str(case_path),
     )
-    payload = json.loads(case_path.read_text())
-    payload.update(
-        persona=None,
-        persona_id=voice["id"],
-        intent_confirmed=True,
-        facts_reviewed=True,
-        unresolved_issues=[],
-        phases=["fix"],
-        allowed_facts=[
+    drafted = read_case_folder(case_path)
+    assert drafted.case.voice == "my-voice"
+    phase = Phase.model_validate_json(
+        json.dumps(
             {
-                "fact_id": "command",
-                "phase": "fix",
-                "text": "The greeting command takes a name.",
-                "check": "The requested greeting command behaves correctly for normal and empty names.",
-                "curator_authored": True,
+                "name": "fix",
+                "criterion": [
+                    {
+                        "id": "command",
+                        "must": True,
+                        "user_knows": "The greeting command takes a name.",
+                        "pass_if": (
+                            "The requested greeting command behaves correctly for normal "
+                            "and empty names."
+                        ),
+                    }
+                ],
             }
-        ],
+        )
     )
-    case_path.write_text(json.dumps(payload))
+    (case_path / "case.toml").write_text(
+        write_case_toml(drafted.case.model_copy(update={"phase": (phase,)}))
+    )
+    (case_path / "source.json").write_text(
+        drafted.source.model_copy(update={"written_by_hand": ("command",)}).model_dump_json()
+    )
     record = [
         "problem",
         "record",
@@ -156,8 +181,8 @@ def test_selected_log_public_cli_voice_decision_validate_freeze(
         "Explicit command request",
         "--boundary-rationale",
         "Single explicit request",
-        "--baseline-rationale",
-        f"Fixture historical SHA {baseline}",
+        "--starting-rationale",
+        f"Fixture historical SHA {starting}",
         "--dirty-state",
         "clean",
         "--dirty-state-rationale",
@@ -171,33 +196,40 @@ def test_selected_log_public_cli_voice_decision_validate_freeze(
     ]
     recorded = invoke(capsys, *record, "--expect-revision", "3")
     assert recorded["revision"] == 4
-    assert recorded["request"]["decisions"]["greeting"]["draft_path"] == (
-        f"{draft_directory}/case.json"
-    )
+    assert recorded["request"]["decisions"]["greeting"]["draft_path"] == draft_directory
     validated = invoke(capsys, "problem", "validate", "mine", "greeting", "--expect-revision", "4")
     assert validated["valid"] is True
-    frozen = invoke(capsys, "problem", "freeze", "mine", "greeting", "--expect-revision", "5")
-    assert frozen["decision"]["state"] == "frozen"
-    assert frozen["commit_paths"] == (
-        ["cases/greeting/case.json"]
-        if draft_directory == "cases/greeting"
-        else ["drafts/case.json"]
+    assert validated["next"] == (
+        f"Check red/green before freezing with case red-green {draft_directory} "
+        "--judge MODEL[@EFFORT]. Then freeze with problem freeze mine greeting "
+        "--expect-revision 5."
     )
+    checked = red_green_before_problem_freeze(capsys, workspace, case_path, voice["id"])
+    frozen = invoke(capsys, *PROBLEM_FREEZE)
+    assert frozen["decision"]["state"] == "frozen"
+    assert frozen["commit_paths"] == [
+        f"{draft_directory}/case.toml",
+        f"{draft_directory}/source.json",
+    ]
     assert "commit_paths" not in validated
     aliases = invoke(capsys, "store", "alias", "list")["aliases"]
+    assert invoke(capsys, "case", "inspect", frozen["id"])["case"]["red_green_id"] == checked
+    assert frozen["next"] == "Use the case in an experiment and pilot it before benchmark spend."
     if draft_directory == "cases/greeting":
         assert frozen["alias"] == "greeting"
-        assert aliases == {"greeting": frozen["id"]}
-        assert frozen["next"].startswith(
-            "Calibrate before subject spend with case calibrate greeting"
-        )
+        assert aliases == {
+            "greeting": frozen["id"],
+            "red-green/greeting": checked,
+            "voice/my-voice": voice["id"],
+        }
     else:
         assert "alias" not in frozen
-        assert aliases == {}
-        assert frozen["next"].startswith(
-            f"Calibrate before subject spend with case calibrate {frozen['id']}"
-        )
-    assert invoke(capsys, "case", "inspect", frozen["id"])["case"]["persona_id"] == voice["id"]
+        assert aliases == {"red-green/drafts": checked, "voice/my-voice": voice["id"]}
+    assert invoke(capsys, "case", "inspect", frozen["id"])["case"]["voice_id"] == voice["id"]
+    outside = ("--store", str(initialized_workspace().path("store")), "case", "freeze")
+    monkeypatch.chdir(workspace.parent)
+    assert invoke(capsys, *outside, str(case_path))["id"] == frozen["id"]
+    monkeypatch.chdir(workspace)
     gap = invoke(
         capsys,
         "problem",
@@ -238,7 +270,7 @@ def test_cli_errors_preserve_catalog_and_existing_files(authoring_workspace, cap
     capsys.readouterr()
     assert draft.read_bytes() == before
     assert main(["voice", "create", "empty", str(draft), "--expect-revision", "2", "--json"]) == 2
-    assert "safety review" in json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "Record a safety_review" in json.loads(capsys.readouterr().err)["error"]["message"]
 
 
 def test_voice_defaults_to_one_default_name_and_reports_computed_evidence(
@@ -272,18 +304,18 @@ def test_voice_defaults_to_one_default_name_and_reports_computed_evidence(
     assert "Untriaged sessions: 1 of 1" in drafted["warnings"][1]
     path = Path(drafted["path"])
     payload = json.loads(path.read_text())
-    assert payload["persona"]["name"] == "default"
+    assert (payload["name"], payload["set_id"]) == ("default", drafted["selection_id"])
     payload["safety_review"] = "Reviewed direct user wording without injected blocks."
-    payload["persona"].update(
+    payload.update(
         instructions="Use concise factual replies.",
         disclosure_policy="Disclose approved case facts only.",
         unknown_answer_policy="Say when unknown.",
-        reviewed_subject_safe=True,
+        reviewed_agent_safe=True,
         examples=[
             {
                 "session_id": session_id,
                 "event_id": user["event_id"],
-                "visibility": "subject",
+                "visibility": "agent",
                 "excerpt": user["text"],
             }
         ],
@@ -291,22 +323,22 @@ def test_voice_defaults_to_one_default_name_and_reports_computed_evidence(
     path.write_text(json.dumps(payload))
     created = invoke(capsys, "voice", "create", str(path), "--expect-revision", "1")
     assert created["name"] == "default"
-    assert created["voice"]["name"] == "default"
+    assert created["alias"] == "voice/default"
     assert created["evidence"] == evidence
     assert created["warnings"] == drafted["warnings"]
     inspected = invoke(capsys, "voice", "inspect", "default")
     assert inspected["evidence"] == evidence
-    assert inspected["voice"]["evidence"] == evidence
+    assert inspected["voice"]["name"] == "default"
     assert invoke(capsys, "voice", "list")["voices"][0]["name"] == "default"
     assert main(["voice", "draft", "--selection", "chosen", "--json"]) == 2
     assert "name this voice explicitly" in json.loads(capsys.readouterr().err)["error"]["message"]
-    assert main(["voice", "create", str(path), "--expect-revision", "2", "--json"]) == 2
-    assert "name this voice explicitly" in json.loads(capsys.readouterr().err)["error"]["message"]
+    assert main(["voice", "create", str(path), "--expect-revision", "2", "--json"]) == 1
+    assert "Voice name already exists" in json.loads(capsys.readouterr().err)["error"]["message"]
     named = invoke(capsys, "voice", "draft", "--selection", "chosen", "--name", "second")
     assert named["name"] == "second"
     assert named["evidence"] == evidence
     path = Path(named["path"])
-    payload["persona"]["name"] = "second"
+    payload["name"] = "second"
     path.write_text(json.dumps(payload))
     again = invoke(capsys, "voice", "create", "second", str(path), "--expect-revision", "2")
     assert again["name"] == "second"
@@ -329,27 +361,27 @@ def test_selection_commands_require_initialized_workspace(tmp_path, monkeypatch,
     assert "init first" in json.loads(capsys.readouterr().err)["error"]["message"]
 
 
-def test_cli_recovers_baseline_only_in_selected_session_metadata(authoring_workspace, capsys):
+def test_cli_recovers_starting_only_in_selected_session_metadata(authoring_workspace, capsys):
     _, fixture = authoring_workspace
     selected = invoke(
         capsys,
         "collect",
         "select",
-        "baseline",
-        str(fixture.with_name("codex-baseline-metadata.jsonl")),
+        "starting",
+        str(fixture.with_name("codex-starting-metadata.jsonl")),
         "--agent",
         "codex",
     )
     session_id = selected["selection"]["session_ids"][0]
-    summary = invoke(capsys, "collect", "selection", "baseline")
+    summary = invoke(capsys, "collect", "selection", "starting")
     assert summary["sessions"][0]["metadata_command"] == (
         f"dryheave collect metadata {selected['id']} --session {session_id} --json"
     )
-    events = invoke(capsys, "collect", "evidence", "baseline", "--session", session_id)
+    events = invoke(capsys, "collect", "evidence", "starting", "--session", session_id)
     assert [(item["kind"], item["text"]) for item in events["events"]] == [
         ("user", "Fix the greeting command for empty names.")
     ]
-    arguments = ["collect", "metadata", "baseline", "--session", session_id]
+    arguments = ["collect", "metadata", "starting", "--session", session_id]
     metadata = invoke(capsys, *arguments)
     decoded = json.loads(metadata["metadata_json"])
     assert decoded["cwd"] == "/fixture/historical-repository"
@@ -369,7 +401,7 @@ def test_cli_recovers_baseline_only_in_selected_session_metadata(authoring_works
     assert "No metadata key" in json.loads(capsys.readouterr().err)["error"]["message"]
     other = invoke(capsys, "collect", "select", "other", str(fixture), "--agent", "codex")
     outside = other["selection"]["session_ids"][0]
-    assert main(["collect", "metadata", "baseline", "--session", outside, "--json"]) == 2
+    assert main(["collect", "metadata", "starting", "--session", outside, "--json"]) == 2
     assert "outside" in json.loads(capsys.readouterr().err)["error"]["message"]
 
 
@@ -421,8 +453,8 @@ def test_cli_refuses_symlink_draft_paths_without_changing_request(
         "Explicit request",
         "--boundary-rationale",
         "One request",
-        "--baseline-rationale",
-        "Fixture baseline",
+        "--starting-rationale",
+        "Fixture starting",
         "--dirty-state",
         "clean",
         "--dirty-state-rationale",
@@ -543,16 +575,16 @@ def curate_voice(capsys, selection: str, name: str, revision: int) -> dict:
     path = Path(drafted["path"])
     payload = json.loads(path.read_text())
     payload["safety_review"] = "Reviewed direct user wording without injected blocks."
-    payload["persona"].update(
+    payload.update(
         instructions="Use concise factual replies.",
         disclosure_policy="Disclose approved case facts only.",
         unknown_answer_policy="Say when unknown.",
-        reviewed_subject_safe=True,
+        reviewed_agent_safe=True,
         examples=[
             {
                 "session_id": candidate["session_id"],
                 "event_id": candidate["event_id"],
-                "visibility": "subject",
+                "visibility": "agent",
                 "excerpt": page["events"][0]["text"],
             }
         ],
@@ -712,7 +744,7 @@ def test_voice_create_warns_about_untriaged_sessions_and_a_narrow_chosen_set(
     assert invoke(capsys, "voice", "inspect", "one-kind")["warnings"] == narrow["warnings"]
 
 
-def test_voice_delete_frees_the_name_and_keeps_the_frozen_persona(
+def test_voice_delete_frees_the_name_and_alias_and_keeps_the_frozen_voice(
     authoring_workspace, tmp_path, capsys
 ):
     source = tmp_path / "source.jsonl"
@@ -730,14 +762,17 @@ def test_voice_delete_frees_the_name_and_keeps_the_frozen_persona(
         "name": "mistake",
         "id": created["id"],
         "deleted": True,
+        "alias_removed": True,
         "next": removed["next"],
     }
+    assert "voice/mistake alias was removed" in removed["next"]
     assert created["id"] in removed["next"]
-    assert "frozen persona object" in removed["next"]
+    assert "frozen voice object" in removed["next"]
+    assert invoke(capsys, "store", "alias", "list")["aliases"] == {}
     assert invoke(capsys, "voice", "list")["voices"] == []
     assert main(["voice", "inspect", "mistake", "--json"]) == 2
     assert "Unknown voice" in json.loads(capsys.readouterr().err)["error"]["message"]
-    assert invoke(capsys, "persona", "inspect", created["id"])["persona"]["name"] == "mistake"
+    assert invoke(capsys, "store", "inspect", created["id"])["manifest"]["kind"] == "voice"
     again = curate_voice(capsys, "chosen", "mistake", 3)
     assert again["id"] == created["id"]
     assert invoke(capsys, "voice", "list")["voices"][0]["name"] == "mistake"
@@ -791,3 +826,50 @@ def test_voice_create_reports_its_draft_and_commits_it_only_in_auto_mode(
     else:
         assert "commit" not in created
         assert log.stdout.splitlines() == ["workspace: initialize"]
+
+
+VERIFIED = {
+    "id": "punctuation",
+    "must": True,
+    "user_knows": "Use a comma after Hello.",
+    "verifier": {"script": "graders/check.py", "run": ["python3", "{script}"], "pass_marker": "OK"},
+}
+JUDGED = {
+    "id": "punctuation",
+    "must": True,
+    "user_knows": "Use a comma after Hello.",
+    "pass_if": "greet('Ada') returns 'Hello, Ada'.",
+}
+RUBRIC = {"id": "review", "rubric_file": "graders/review.md"}
+AFTER_PASS_IF = {"id": "style", "pass_if": "The greeting keeps the comma before the name."}
+
+
+@pytest.mark.parametrize(
+    ("criterion", "after", "suffix"),
+    [
+        (VERIFIED, [], ""),
+        (VERIFIED, [RUBRIC], ""),
+        (JUDGED, [], " --judge MODEL[@EFFORT]"),
+        (VERIFIED, [AFTER_PASS_IF, RUBRIC], " --judge MODEL[@EFFORT]"),
+    ],
+)
+def test_red_green_next_asks_for_a_judge_only_when_red_green_judges_a_criterion(
+    criterion, after, suffix
+):
+    from dryheave.case_file import CaseFile
+    from dryheave.mining_cli import red_green_next
+
+    case = CaseFile.model_validate_json(
+        json.dumps(
+            {
+                "title": "Greeting",
+                "voice": "user",
+                "start": {"starting_commit": "a" * 40, "opening_prompt": "Fix the greeting."},
+                "phase": [{"name": "fix", "criterion": [criterion]}],
+                "after_the_run": {"criterion": after},
+            }
+        )
+    )
+    assert red_green_next(case, "cases/greeting") == (
+        f"Check red/green before freezing with case red-green cases/greeting{suffix}."
+    )

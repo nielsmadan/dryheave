@@ -6,14 +6,16 @@ import time
 
 import pytest
 
-from dryheave.cases import TaskFact, load_frozen_case
-from dryheave.controller_models import ControllerRecipe
-from dryheave.controllers import CallContext
+from conftest import add_criteria, replace_criteria
+from dryheave.case_file import Criterion
+from dryheave.cases import load_case, phase_criteria
 from dryheave.errors import InputError
 from dryheave.inspection import InspectionRequest, inspect_workspace
 from dryheave.judges import TranscriptEntry
 from dryheave.models import CommandSpec
 from dryheave.repositories import materialize_repository
+from dryheave.role_calls import CallContext
+from dryheave.role_models import RoleRecipe
 
 FIXED = 'def greet(name):\n    return "Hello, " + name\n'
 JUDGE = """
@@ -26,26 +28,28 @@ responses = json.loads((root / "responses.json").read_text())
 response = responses[min(count, len(responses) - 1)]
 print(response if isinstance(response, str) else json.dumps(response))
 """
-OBSERVABLE = TaskFact(
-    fact_id="observable",
-    phase="fix",
-    text="Show a comma between Hello and the name.",
-    check="Running the greeting shows a comma between Hello and the name.",
-    curator_authored=True,
+OBSERVABLE = Criterion.model_validate(
+    {
+        "id": "observable",
+        "must": True,
+        "user_knows": "Show a comma between Hello and the name.",
+        "pass_if": "Running the greeting shows a comma between Hello and the name.",
+    }
 )
-TONE = TaskFact(
-    fact_id="tone",
-    phase="fix",
-    text="Keep the greeting friendly.",
-    check="The greeting keeps its friendly tone without extra punctuation.",
-    curator_authored=True,
+TONE = Criterion.model_validate(
+    {
+        "id": "tone",
+        "must": True,
+        "user_knows": "Keep the greeting friendly.",
+        "pass_if": "The greeting keeps its friendly tone without extra punctuation.",
+    }
 )
 VERDICTS = {"pass": "met", "fail": "unmet"}
 
 
-def judgment(fact_id, outcome="pass", observation="Looks right when used.", evidence="greet.py:2"):
+def judgment(key, outcome="pass", observation="Looks right when used.", evidence="greet.py:2"):
     return {
-        "fact_id": fact_id,
+        "criterion_id": key,
         "verdict": VERDICTS.get(outcome, outcome),
         "observation": observation,
         "evidence": evidence,
@@ -53,31 +57,36 @@ def judgment(fact_id, outcome="pass", observation="Looks right when used.", evid
 
 
 def with_verifier(case, **changes):
-    punctuation = case.allowed_facts[0]
-    command = punctuation.verifier.command.model_copy(update=changes)
-    fact = punctuation.model_copy(
-        update={"verifier": punctuation.verifier.model_copy(update={"command": command})}
+    content = case.frozen.case
+    punctuation, *others = content.phase[0].criterion
+    changed = punctuation.model_copy(
+        update={"verifier": punctuation.verifier.model_copy(update=changes)}
     )
-    return case.model_copy(update={"allowed_facts": (fact, *case.allowed_facts[1:])})
+    frozen = case.frozen.model_copy(
+        update={"case": replace_criteria(content, "fix", changed, *others)}
+    )
+    return case._replace(frozen=frozen)
 
 
 class Fixture:
     def __init__(self, store, graded_benchmark, tmp_path):
         self.store = store
         self.case_id = store.resolve(graded_benchmark.cases[0])
-        frozen = load_frozen_case(store, self.case_id)
-        self.case = frozen.model_copy(
-            update={"allowed_facts": (*frozen.allowed_facts, OBSERVABLE, TONE)}
+        loaded = load_case(store, self.case_id)
+        self.case = loaded._replace(
+            frozen=loaded.frozen.model_copy(
+                update={"case": add_criteria(loaded.frozen.case, "fix", OBSERVABLE, TONE)}
+            )
         )
         self.workspace = tmp_path / "runs" / "attempt" / "workspace"
-        materialize_repository(store, self.case.repository_id, self.workspace)
+        materialize_repository(store, self.case.frozen.source.repository, self.workspace)
         self.scratch = tmp_path / "private" / "scratch"
         self.retained = tmp_path / "private" / "retained"
         self.judge_root = tmp_path / "judge"
         self.judge_root.mkdir()
         script = tmp_path / "judge.py"
         script.write_text(JUDGE)
-        self.recipe = ControllerRecipe(
+        self.recipe = RoleRecipe(
             kind="json-command",
             isolation="trusted-native",
             command=CommandSpec(argv=(sys.executable, str(script), str(self.judge_root))),
@@ -111,12 +120,12 @@ class Fixture:
 
     def request(self, *names, **changes):
         case = changes.get("case", self.case)
-        facts = {fact.fact_id: fact for fact in case.allowed_facts}
+        criteria = {item.criterion.id: item for item in phase_criteria(case.frozen.case)}
         values = {
             "store": self.store,
             "case_id": self.case_id,
             "case": self.case,
-            "facts": tuple(facts[name] for name in names),
+            "criteria": tuple(criteria[name] for name in names),
             "inspection_id": "i-check",
             "turn": 2,
             "workspace": self.workspace,
@@ -138,7 +147,7 @@ def fixture(store, graded_benchmark, tmp_path):
 
 
 def verdicts(result):
-    return [(item.fact_id, item.verdict) for item in result.inspection.judgments]
+    return [(item.criterion_id, item.verdict) for item in result.inspection.judgments]
 
 
 def state(result):
@@ -146,7 +155,7 @@ def state(result):
 
 
 @pytest.mark.integration
-def test_judge_pass_sends_only_the_requested_facts_and_cleans_its_private_directory(fixture):
+def test_judge_pass_sends_only_the_requested_criteria_and_cleans_its_private_directory(fixture):
     fixture.write(FIXED)
     fixture.respond({"judgments": [judgment("observable")]})
     result = inspect_workspace(fixture.request("observable"))
@@ -155,8 +164,12 @@ def test_judge_pass_sends_only_the_requested_facts_and_cleans_its_private_direct
     assert (result.inspection.inspection_id, result.inspection.turn) == ("i-check", 2)
     assert [(call.role, call.status) for call in result.calls] == [("judge", "completed")]
     (sent,) = fixture.requests()
-    assert sent["facts"] == [
-        {"fact_id": "observable", "text": OBSERVABLE.text, "check": OBSERVABLE.check}
+    assert sent["criteria"] == [
+        {
+            "criterion_id": "observable",
+            "user_knows": OBSERVABLE.user_knows,
+            "pass_if": OBSERVABLE.pass_if,
+        }
     ]
     assert sent["files"]["greet.py"] == FIXED
     assert sent["transcript"] == [{"role": "user", "text": "Fix the greeting."}]
@@ -207,7 +220,7 @@ def test_unclear_or_unevidenced_judgment_is_judged_once_more_alone(fixture, judg
     result = inspect_workspace(fixture.request("observable", "tone"))
     assert state(result) == ("completed", None)
     assert verdicts(result) == [("observable", "unclear"), ("tone", "met")]
-    assert [[item["fact_id"] for item in sent["facts"]] for sent in fixture.requests()] == [
+    assert [[item["criterion_id"] for item in sent["criteria"]] for sent in fixture.requests()] == [
         ["observable", "tone"],
         ["observable"],
     ]
@@ -256,10 +269,12 @@ def test_deterministic_pass_runs_the_hidden_verifier_without_judge_calls(fixture
     result = inspect_workspace(fixture.request("punctuation"))
     assert (*state(result), result.calls) == ("completed", None, ())
     assert verdicts(result) == [("punctuation", "met")]
-    assert result.inspection.judgments[0].evidence == "verifier hidden.py: exited, exit code 0"
+    assert (
+        result.inspection.judgments[0].evidence == "verifier graders/hidden.py: exited, exit code 0"
+    )
     assert fixture.requests() == []
     (kept,) = fixture.retained.iterdir()
-    execution = json.loads((kept / "facts/punctuation/result.json").read_text())
+    execution = json.loads((kept / "criteria/punctuation/result.json").read_text())
     assert execution["outcome"] == "pass"
     assert list(fixture.scratch.iterdir()) == []
 
@@ -281,32 +296,32 @@ def test_deterministic_pass_runs_the_hidden_verifier_without_judge_calls(fixture
         ),
     ],
 )
-def test_subject_failures_and_crashes_are_unmet(fixture, source, category, evidence):
+def test_agent_failures_and_crashes_are_unmet(fixture, source, category, evidence):
     fixture.write(source)
     result = inspect_workspace(fixture.request("punctuation"))
     assert state(result) == ("completed", None)
     (judged,) = result.inspection.judgments
-    assert (judged.fact_id, judged.verdict) == ("punctuation", "unmet")
+    assert (judged.criterion_id, judged.verdict) == ("punctuation", "unmet")
     assert judged.observation == f"Use a comma after Hello. ({category})"
-    assert judged.evidence == f"verifier hidden.py: {evidence}"
+    assert judged.evidence == f"verifier graders/hidden.py: {evidence}"
 
 
 @pytest.mark.integration
-def test_subject_owned_verifier_executable_is_unclear_and_never_runs(fixture, tmp_path):
+def test_agent_owned_verifier_executable_is_unclear_and_never_runs(fixture, tmp_path):
     canary = tmp_path / "executed"
     wrapper = fixture.workspace / "wrapper"
     wrapper.write_text(
         f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(canary)!r}).write_text('ran')\n"
     )
     wrapper.chmod(0o700)
-    case = with_verifier(fixture.case, argv=(str(wrapper), "{verifier}/hidden.py"))
+    case = with_verifier(fixture.case, run=(str(wrapper), "{script}"))
     result = inspect_workspace(fixture.request("punctuation", case=case))
     assert state(result) == ("completed", None)
     (judged,) = result.inspection.judgments
     assert (judged.verdict, judged.observation, judged.evidence) == (
         "unclear",
         "Use a comma after Hello. (verifier gave no result)",
-        "verifier hidden.py: not launched, InputError",
+        "verifier graders/hidden.py: not launched, InputError",
     )
     assert not canary.exists()
     assert list(fixture.scratch.iterdir()) == []
@@ -358,17 +373,20 @@ def test_incomplete_snapshot_is_retried_once_then_unavailable(fixture, monkeypat
     from dryheave import inspection
 
     captures = []
-    real = inspection.capture_workspace
+    real = inspection.save_files
 
     def counted(*args):
         captures.append(args)
         return real(*args)
 
-    monkeypatch.setattr(inspection, "capture_workspace", counted)
-    tiny = fixture.case.model_copy(
-        update={"capture_policy": fixture.case.capture_policy.model_copy(update={"max_files": 1})}
+    monkeypatch.setattr(inspection, "save_files", counted)
+    real_policy = inspection.saved_files_limits
+    monkeypatch.setattr(
+        inspection,
+        "saved_files_limits",
+        lambda case: real_policy(case).model_copy(update={"max_files": 1}),
     )
-    result = inspect_workspace(fixture.request("observable", case=tiny))
+    result = inspect_workspace(fixture.request("observable"))
     assert (*state(result), result.calls) == ("unavailable", "snapshot_unavailable", ())
     assert len(captures) == 2
     assert fixture.requests() == []
@@ -385,7 +403,7 @@ def test_scratch_inside_the_attempt_tree_is_refused(fixture):
 
 
 @pytest.mark.integration
-def test_judge_deadline_is_capped_by_the_subject_deadline(fixture):
+def test_judge_deadline_is_capped_by_the_agent_deadline(fixture):
     fixture.respond({"judgments": [judgment("observable")]})
     deadline = time.monotonic() + 5
     assert state(inspect_workspace(fixture.request("observable", deadline=deadline))) == (
@@ -411,7 +429,7 @@ def test_exhausted_deadline_is_unavailable_without_snapshot_or_calls(fixture):
 
 
 @pytest.mark.integration
-def test_verifier_running_past_the_subject_deadline_is_unavailable(fixture):
+def test_verifier_running_past_the_agent_deadline_is_unavailable(fixture):
     fixture.write("import time\ntime.sleep(30)\n" + FIXED)
     started = time.monotonic()
     result = inspect_workspace(fixture.request("punctuation", deadline=started + 3))
@@ -436,16 +454,16 @@ def test_verifier_timeout_before_the_inspection_deadline_is_unmet(fixture):
 def test_a_verifier_timeout_drained_past_the_deadline_is_still_its_own_timeout(
     fixture, monkeypatch
 ):
-    from dryheave import grading
+    from dryheave import verifiers
 
-    real = grading.run_command
+    real = verifiers.run_command
 
     def slow_drain(*args, **options):
         result = real(*args, **options)
         time.sleep(max(0, deadline + 0.2 - time.monotonic()))
         return result
 
-    monkeypatch.setattr(grading, "run_command", slow_drain)
+    monkeypatch.setattr(verifiers, "run_command", slow_drain)
     fixture.write("import time\ntime.sleep(5)\n" + FIXED)
     case = with_verifier(fixture.case, timeout_seconds=1)
     deadline = time.monotonic() + 2
@@ -455,10 +473,17 @@ def test_a_verifier_timeout_drained_past_the_deadline_is_still_its_own_timeout(
 
 
 @pytest.mark.integration
-def test_verifier_killed_at_its_output_bound_is_unmet(fixture):
+def test_verifier_killed_at_its_output_bound_is_unmet(fixture, monkeypatch):
+    from dryheave import verifiers
+
+    real_command = verifiers.verifier_command
+    monkeypatch.setattr(
+        verifiers,
+        "verifier_command",
+        lambda verifier: real_command(verifier).model_copy(update={"max_output_bytes": 1024}),
+    )
     fixture.write("print('x' * 100000)\n" + FIXED)
-    case = with_verifier(fixture.case, max_output_bytes=1024)
-    result = inspect_workspace(fixture.request("punctuation", case=case))
+    result = inspect_workspace(fixture.request("punctuation"))
     assert state(result) == ("completed", None)
     (judged,) = result.inspection.judgments
     assert (judged.verdict, judged.observation) == (
@@ -509,7 +534,7 @@ def test_unconfirmed_judge_cleanup_leaves_the_private_directory_in_place(fixture
 
 @pytest.mark.integration
 def test_cancellation_with_unconfirmed_writers_keeps_the_private_directory(fixture, monkeypatch):
-    from dryheave import grading
+    from dryheave import verifiers
 
     def forced_execute_check(criterion, workspace, hidden, artifacts, context, deadline=None):
         artifacts.record(
@@ -522,7 +547,7 @@ def test_cancellation_with_unconfirmed_writers_keeps_the_private_directory(fixtu
         )
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(grading, "execute_check", forced_execute_check)
+    monkeypatch.setattr(verifiers, "execute_check", forced_execute_check)
     fixture.write(FIXED)
     with pytest.raises(KeyboardInterrupt):
         inspect_workspace(fixture.request("punctuation"))
@@ -564,7 +589,7 @@ def test_retained_evidence_copies_regular_files_and_skips_links_and_fifos(tmp_pa
 
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "secret.txt").write_text("subject data")
+    (outside / "secret.txt").write_text("agent data")
     source = tmp_path / "evidence"
     (source / "nested").mkdir(parents=True)
     (source / "result.json").write_text("{}")
@@ -572,7 +597,7 @@ def test_retained_evidence_copies_regular_files_and_skips_links_and_fifos(tmp_pa
     (source / "file-link").symlink_to(outside / "secret.txt")
     (source / "dir-link").symlink_to(outside)
     os.mkfifo(source / "pipe")
-    target = tmp_path / "retained" / "facts" / "punctuation"
+    target = tmp_path / "retained" / "criteria" / "punctuation"
     _retain(source, target)
     assert sorted(
         (str(path.relative_to(target)), path.is_symlink(), path.is_file())

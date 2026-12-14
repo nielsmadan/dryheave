@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import re
 import shutil
@@ -13,7 +14,7 @@ import pytest
 from dryheave.drivers.models import Screen
 from dryheave.experiment_models import ExperimentDraft
 from dryheave.host import HostContext
-from dryheave.models import AgentKind, StrictModel
+from dryheave.models import AgentKind, CommandSpec, StrictModel
 from dryheave.profile_models import (
     AssetSelection,
     CaptureLimits,
@@ -22,7 +23,9 @@ from dryheave.profile_models import (
     NativeRecipe,
 )
 from dryheave.profiles import capture_profile
+from dryheave.role_models import RoleRecipe, RoleRuntime
 from dryheave.runner_models import RunSummary
+from dryheave.setup_helpers import runtime_references
 from dryheave.storage import ObjectStore
 
 HOST = HostContext(os.environ, Path.home())
@@ -60,6 +63,20 @@ def default_store_in_tmp(tmp_path_factory, monkeypatch):
 @pytest.fixture
 def payload() -> ExamplePayload:
     return ExamplePayload(title="Historical task")
+
+
+def codex_recipe(executable):
+    return RoleRecipe(
+        kind="codex",
+        version="0.154.0",
+        model="fixture-model",
+        effort="low",
+        isolation="trusted-native",
+        command=CommandSpec(argv=tuple(executable)),
+        runtime=RoleRuntime(
+            runtime_files=runtime_references("SYNTHETIC_AUTH_PATH", acknowledge=True)
+        ),
+    )
 
 
 def profile_recipe(**changes) -> NativeRecipe:
@@ -235,14 +252,14 @@ def survey_commit(git, subject: str, files: dict[str, str], body: str = "") -> s
     return git.run("rev-parse", "HEAD").stdout.decode().strip()
 
 
-def write_baseline_log(
-    path: Path, baseline: str | None, cwd: str, session_id: str, parent: str | None = None
+def write_starting_log(
+    path: Path, starting: str | None, cwd: str, session_id: str, parent: str | None = None
 ) -> None:
     import json
 
     payload: dict[str, object] = {"id": session_id, "cwd": cwd, "cli_version": "0.153.4"}
-    if baseline is not None:
-        payload["git"] = {"commit_hash": baseline, "branch": "main"}
+    if starting is not None:
+        payload["git"] = {"commit_hash": starting, "branch": "main"}
     if parent is not None:
         payload["parent_thread_id"] = parent
     path.write_text(
@@ -429,8 +446,8 @@ def build_historical_repo(root: Path) -> tuple[Path, str, str, str]:
     )
     (repo / "subst.txt").write_bytes(b"$Format:%H$\r\n")
     git.run("add", ".")
-    git.run("commit", "--quiet", "-m", "baseline")
-    baseline = git.run("rev-parse", "HEAD").stdout.decode().strip()
+    git.run("commit", "--quiet", "-m", "starting")
+    starting = git.run("rev-parse", "HEAD").stdout.decode().strip()
     (repo / "greet.py").write_text(
         'def greet(name):\n    return "Secret future solution, " + name\n'
     )
@@ -439,84 +456,313 @@ def build_historical_repo(root: Path) -> tuple[Path, str, str, str]:
     future = git.run("rev-parse", "HEAD").stdout.decode().strip()
     tree = git.run("rev-parse", "HEAD^{tree}").stdout.decode().strip()
     unreachable = (
-        git.run("commit-tree", tree, "-p", baseline, input_bytes=b"Unreachable solution\n")
+        git.run("commit-tree", tree, "-p", starting, input_bytes=b"Unreachable solution\n")
         .stdout.decode()
         .strip()
     )
-    return repo, baseline, future, unreachable
+    return repo, starting, future, unreachable
+
+
+def write_case(root: Path, case, source, files=None) -> Path:
+    from dryheave.case_file import write_case_folder
+
+    write_case_folder(root, case, source)
+    for name, content in (files or {}).items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+    return root
+
+
+def case_folder(store, case_id, root: Path, *, case=None, files=None, remove=()) -> Path:
+    from dryheave.cases import load_frozen_case
+
+    frozen = load_frozen_case(store, case_id)
+    blobs = store.read_blobs(case_id) | (files or {})
+    kept = {name: content for name, content in blobs.items() if name not in remove}
+    return write_case(root, case or frozen.case, frozen.source, kept)
+
+
+JUDGE = """
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+request = json.load(sys.stdin)
+count = len(list(root.glob("request-*.json")))
+(root / f"request-{count}.json").write_text(json.dumps(request))
+verdicts = json.loads((root / "verdicts.json").read_text())[count]
+print(json.dumps({"judgments": [
+    {"criterion_id": key, "verdict": verdict, "observation": "Seen.", "evidence": "greet.py:2"}
+    for key, verdict in verdicts.items()
+]}))
+"""
+
+
+def fake_judge(tmp_path: Path, *sides):
+    from dryheave.role_models import RoleRecipe
+
+    root = tmp_path / "judge"
+    root.mkdir()
+    (root / "verdicts.json").write_text(json.dumps(list(sides)))
+    script = tmp_path / "judge.py"
+    script.write_text(JUDGE)
+    recipe = RoleRecipe(
+        kind="json-command",
+        isolation="trusted-native",
+        command=CommandSpec(argv=(sys.executable, str(script), str(root))),
+    )
+    return recipe, root
+
+
+def put_case(store, frozen, files) -> str:
+    from dryheave.cases import FrozenCase, case_references
+    from dryheave.models import ObjectKind
+
+    frozen = FrozenCase.model_validate_json(
+        frozen.model_copy(update={"files": tuple(sorted(files))}).model_dump_json()
+    )
+    return store.put(ObjectKind.CASE, frozen, files=files, references=case_references(frozen))
+
+
+def build_case(*phases, opening_prompt="Fix the greeting.", **sections):
+    from dryheave.case_file import CaseFile
+
+    return CaseFile.model_validate_json(
+        json.dumps(
+            {
+                "title": "Greeting",
+                "voice": "user",
+                "start": {"starting_commit": "0" * 40, "opening_prompt": opening_prompt},
+                "phase": list(phases),
+                **sections,
+            }
+        )
+    )
+
+
+PHASED_CASE = {
+    "fix": {
+        "name": "fix",
+        "criterion": [
+            {
+                "id": "comma",
+                "must": True,
+                "user_knows": "Use a comma after Hello.",
+                "pass_if": "greet returns Hello, NAME.",
+            }
+        ],
+        "follow_up": [{"prompt": "Review your work."}],
+    },
+    "polish": {
+        "name": "polish",
+        "criterion": [
+            {
+                "id": "tests",
+                "must": True,
+                "user_knows": "Add a test.",
+                "pass_if": "A test covers greet.",
+            }
+        ],
+    },
+}
+
+
+def phased_case(**sections):
+    return build_case(PHASED_CASE["fix"], PHASED_CASE["polish"], **sections)
+
+
+def put_changed(store, case_id, update, files=None) -> str:
+    from dryheave.cases import load_frozen_case
+
+    frozen = load_frozen_case(store, case_id)
+    blobs = store.read_blobs(case_id) | (files or {})
+    return put_case(store, frozen.model_copy(update={"case": update(frozen.case)}), blobs)
+
+
+def add_criteria(case, phase, *criteria):
+    from dryheave.case_file import Criterion
+
+    built = tuple(
+        item if isinstance(item, Criterion) else Criterion.model_validate_json(json.dumps(item))
+        for item in criteria
+    )
+    return case.model_copy(
+        update={
+            "phase": tuple(
+                item.model_copy(update={"criterion": (*item.criterion, *built)})
+                if item.name == phase
+                else item
+                for item in case.phase
+            )
+        }
+    )
+
+
+def with_phases(case, *phases):
+    from dryheave.case_file import Phase
+
+    return case.model_copy(
+        update={
+            "phase": tuple(
+                item if isinstance(item, Phase) else Phase.model_validate_json(json.dumps(item))
+                for item in phases
+            )
+        }
+    )
+
+
+def with_follow_ups(case, phase, *prompts):
+    from dryheave.case_file import FollowUp
+
+    return case.model_copy(
+        update={
+            "phase": tuple(
+                item.model_copy(
+                    update={
+                        "follow_up": tuple(
+                            entry
+                            if isinstance(entry, FollowUp)
+                            else FollowUp.model_validate_json(json.dumps(entry))
+                            for entry in prompts
+                        )
+                    }
+                )
+                if item.name == phase
+                else item
+                for item in case.phase
+            )
+        }
+    )
+
+
+def with_section(case, section, **changes):
+    return case.model_copy(update={section: getattr(case, section).model_copy(update=changes)})
+
+
+def with_rubrics(store, case_id, rubrics, update=lambda case: case, **sections):
+    from dryheave.case_file import AfterRunCriterion
+
+    files = {f"graders/{key}.md": text.encode() for key, text in rubrics.items()}
+
+    def changed(case):
+        case = update(case)
+        declared = tuple(
+            AfterRunCriterion(id=key, rubric_file=f"graders/{key}.md") for key in rubrics
+        )
+        return with_section(
+            case,
+            "after_the_run",
+            criterion=(*case.after_the_run.criterion, *declared),
+            **sections,
+        )
+
+    return put_changed(store, case_id, changed, files)
+
+
+def citing_nothing(draft):
+    script = tuple(
+        step.model_copy(update={"decision": step.decision.model_copy(update={"criterion_ids": ()})})
+        for step in draft.simulated_user.script
+    )
+    return draft.model_copy(
+        update={"simulated_user": draft.simulated_user.model_copy(update={"script": script})}
+    )
+
+
+def replace_criteria(case, phase, *criteria):
+    return case.model_copy(
+        update={
+            "phase": tuple(
+                item.model_copy(update={"criterion": criteria}) if item.name == phase else item
+                for item in case.phase
+            )
+        }
+    )
+
+
+VERIFIER_SCRIPT = 'print("PRIVATE_VERIFIER_SENTINEL")\n'
 
 
 def build_benchmark(store, historical_repo, root: Path) -> ExperimentDraft:
-    from dryheave.cases import FactVerifier, TaskFact, draft_case, freeze_case
-    from dryheave.controller_models import ControllerRecipe, ScriptStep, StandInDecision
+    from dryheave.case_file import Criterion, Phase, Verifier
+    from dryheave.cases import check_case_folder, draft_case, put_frozen_case
     from dryheave.experiment_models import FixtureTurn, VariantSpec
     from dryheave.logs.service import import_session
-    from dryheave.models import CommandSpec
-    from dryheave.personas import Persona
     from dryheave.repositories import capture_repository
+    from dryheave.role_models import RoleRecipe, ScriptStep, SimulatedUserDecision
+    from dryheave.voices import Voice, freeze_voice
 
-    source, baseline, _, _ = historical_repo
-    repository = capture_repository(store, source, baseline)
+    source, starting, _, _ = historical_repo
+    repository = capture_repository(store, source, starting)
     session = import_session(store, FIXTURES / "codex-recorded.jsonl", AgentKind.CODEX)
-    draft = draft_case(store, session, repository_id=repository)
-    verifier = root / "hidden.py"
-    verifier.write_text('print("PRIVATE_VERIFIER_SENTINEL")\n')
-    case = freeze_case(
+    voice = freeze_voice(
         store,
-        draft.model_copy(
-            update={
-                "initial_prompt": "Fix the greeting; ask me which punctuation.",
-                "intent_confirmed": True,
-                "facts_reviewed": True,
-                "unresolved_issues": (),
-                "persona": Persona(
-                    name="User",
-                    instructions="Give concise factual replies.",
-                    disclosure_policy="Disclose approved facts on request.",
-                    unknown_answer_policy="Say when a fact is unknown.",
-                    reviewed_subject_safe=True,
-                ),
-                "phases": ("fix",),
-                "allowed_facts": (
-                    TaskFact(
-                        fact_id="punctuation",
-                        phase="fix",
-                        text="Use a comma after Hello.",
-                        curator_authored=True,
-                        verifier=FactVerifier(
-                            command=CommandSpec(argv=(sys.executable, "{verifier}/hidden.py")),
-                            entrypoint="hidden.py",
-                            expected_stdout="PRIVATE_VERIFIER_SENTINEL",
+        Voice(
+            name="user",
+            instructions="Give concise factual replies.",
+            disclosure_policy="Disclose approved facts on request.",
+            unknown_answer_policy="Say when a fact is unknown.",
+            reviewed_agent_safe=True,
+            safety_review="Synthetic test voice.",
+        ),
+        replace_alias=False,
+    )
+    draft = draft_case(store, session, repository_id=repository, voice=voice)
+    verifier = Verifier.model_validate(
+        {
+            "script": "graders/hidden.py",
+            "run": (sys.executable, "{script}"),
+            "pass_marker": "PRIVATE_VERIFIER_SENTINEL",
+        }
+    )
+    case = draft.case.model_copy(
+        update={
+            "start": draft.case.start.model_copy(
+                update={"opening_prompt": "Fix the greeting; ask me which punctuation."}
+            ),
+            "phase": (
+                Phase(
+                    name="fix",
+                    criterion=(
+                        Criterion(
+                            id="punctuation",
+                            must=True,
+                            user_knows="Use a comma after Hello.",
+                            verifier=verifier,
                         ),
                     ),
                 ),
-                "hidden_files": {"hidden.py": str(verifier)},
-            }
-        ),
-        root,
+            ),
+        }
     )
+    folder = write_case(
+        root / "cases" / "task",
+        case,
+        draft.source.model_copy(update={"written_by_hand": ("punctuation",)}),
+        {"graders/hidden.py": VERIFIER_SCRIPT},
+    )
+    case_id = put_frozen_case(store, *check_case_folder(store, folder, {}))
     profile = capture_profile(store, CaptureSpec(recipe=profile_recipe()))
-    store.set_alias("task", case)
-    store.set_alias("subject", profile)
+    store.set_alias("task", case_id)
+    store.set_alias("agent", profile)
     return ExperimentDraft(
         name="Greeting",
         cases=("task",),
-        variants=(VariantSpec(name="base", profile="subject"),),
-        stand_in=ControllerRecipe(
+        variants=(VariantSpec(name="base", profile="agent"),),
+        simulated_user=RoleRecipe(
             script=(
                 ScriptStep(
                     assistant="Which punctuation?",
-                    decision=StandInDecision(
+                    decision=SimulatedUserDecision(
                         action="reply",
                         text="Use a comma after Hello.",
-                        fact_ids=("punctuation",),
+                        criterion_ids=("punctuation",),
                         reason="The approved punctuation fact answers the question.",
                     ),
                 ),
                 ScriptStep(
                     assistant="Done.",
-                    decision=StandInDecision(
-                        action="stop", reason="The subject reported its implementation."
+                    decision=SimulatedUserDecision(
+                        action="stop", reason="The agent reported its implementation."
                     ),
                 ),
             )
@@ -537,56 +783,56 @@ def build_benchmark(store, historical_repo, root: Path) -> ExperimentDraft:
     )
 
 
+GRADED_VERIFIER = (
+    b"import runpy\n"
+    b'greet = runpy.run_path("greet.py")["greet"]\n'
+    b"try:\n"
+    b'    assert greet("Niels") == "Hello, Niels"\n'
+    b'    assert greet("") == "Hello, "\n'
+    b"except AssertionError:\n"
+    b'    print("GREETING_ASSERTION_FAILED", flush=True)\n'
+    b"    raise SystemExit(1)\n"
+    b'print("PRIVATE_VERIFIER_SENTINEL", flush=True)\n'
+)
+SOLUTION_PATCH = (
+    b"diff --git a/greet.py b/greet.py\n"
+    b"--- a/greet.py\n"
+    b"+++ b/greet.py\n"
+    b"@@ -1,2 +1,2 @@\n"
+    b" def greet(name):\n"
+    b'-    return "Hello " + name\n'
+    b'+    return "Hello, " + name\n'
+)
+
+
 def build_graded_benchmark(store, benchmark) -> ExperimentDraft:
     from dryheave.cases import load_frozen_case
-    from dryheave.models import ObjectKind
 
     case_id = store.resolve(benchmark.cases[0])
     case = load_frozen_case(store, case_id)
-    files = store.read_blobs(case_id)
-    files["verifiers/hidden.py"] = (
-        b"import runpy\n"
-        b'greet = runpy.run_path("greet.py")["greet"]\n'
-        b"try:\n"
-        b'    assert greet("Niels") == "Hello, Niels"\n'
-        b'    assert greet("") == "Hello, "\n'
-        b"except AssertionError:\n"
-        b'    print("GREETING_ASSERTION_FAILED", flush=True)\n'
-        b"    raise SystemExit(1)\n"
-        b'print("PRIVATE_VERIFIER_SENTINEL", flush=True)\n'
-    )
-    files["reference.patch"] = (
-        b"diff --git a/greet.py b/greet.py\n"
-        b"--- a/greet.py\n"
-        b"+++ b/greet.py\n"
-        b"@@ -1,2 +1,2 @@\n"
-        b" def greet(name):\n"
-        b'-    return "Hello " + name\n'
-        b'+    return "Hello, " + name\n'
-    )
-    changed = store.put(
-        ObjectKind.CASE,
-        case.model_copy(
-            update={
-                "reference_patch_file": "reference.patch",
-                "allowed_facts": tuple(
-                    item.model_copy(
-                        update={
-                            "verifier": item.verifier.model_copy(
-                                update={"expected_failure_stdout": "GREETING_ASSERTION_FAILED"}
-                            )
-                        }
+    files = store.read_blobs(case_id) | {
+        "graders/hidden.py": GRADED_VERIFIER,
+        "solution.patch": SOLUTION_PATCH,
+    }
+    phase = case.case.phase[0]
+    criterion = phase.criterion[0]
+    verifier = criterion.verifier.model_copy(update={"fail_marker": "GREETING_ASSERTION_FAILED"})
+    changed = case.model_copy(
+        update={
+            "case": case.case.model_copy(
+                update={
+                    "phase": (
+                        phase.model_copy(
+                            update={
+                                "criterion": (criterion.model_copy(update={"verifier": verifier}),)
+                            }
+                        ),
                     )
-                    if item.verifier
-                    else item
-                    for item in case.allowed_facts
-                ),
-            }
-        ),
-        files=files,
-        references=(case.persona_id, case.repository_id),
+                }
+            )
+        }
     )
-    return benchmark.model_copy(update={"cases": (changed,)})
+    return benchmark.model_copy(update={"cases": (put_case(store, changed, files),)})
 
 
 HOSTILE = (
@@ -594,9 +840,9 @@ HOSTILE = (
 )
 
 
-def build_assessed(store, graded_benchmark) -> RunSummary:
-    from dryheave.assessments import assess_run
+def build_graded_run(store, graded_benchmark) -> RunSummary:
     from dryheave.experiments import create_experiment
+    from dryheave.grading import grade_run
     from dryheave.runner import run_experiment
     from dryheave.runner_models import RunOptions
 
@@ -606,22 +852,19 @@ def build_assessed(store, graded_benchmark) -> RunSummary:
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    assess_run(store, summary.run_id)
+    grade_run(store, summary.run_id)
     return summary
 
 
 def build_hostile_run(store, graded_benchmark) -> tuple[str, str]:
-    from dryheave.assessments import assess_run
-    from dryheave.cases import load_frozen_case
     from dryheave.experiments import create_experiment
-    from dryheave.models import ObjectKind
+    from dryheave.grading import grade_run
     from dryheave.runner import run_experiment
     from dryheave.runner_models import RunOptions
 
     case_id = store.resolve(graded_benchmark.cases[0])
-    case = load_frozen_case(store, case_id)
-    files = store.read_blobs(case_id)
-    files["verifiers/hidden.py"] = (
+    files = {}
+    files["graders/hidden.py"] = (
         b"import runpy\nimport sys\n"
         b'greet = runpy.run_path("greet.py")["greet"]\n'
         b'assert greet("Niels") == "Hello, Niels"\n'
@@ -629,17 +872,17 @@ def build_hostile_run(store, graded_benchmark) -> tuple[str, str]:
         + b'sys.stdout.buffer.write(b"\\xed\\xa0\\x80")\n'
         b'sys.stdout.buffer.write(b"PRIVATE_VERIFIER_SENTINEL\\n")\n'
     )
-    changed = store.put(
-        ObjectKind.CASE,
-        case.model_copy(update={"initial_prompt": HOSTILE}),
-        files=files,
-        references=(case.persona_id, case.repository_id),
+    changed = put_changed(
+        store,
+        case_id,
+        lambda case: with_section(case, "start", opening_prompt=HOSTILE),
+        files,
     )
-    script = graded_benchmark.stand_in.script
+    script = graded_benchmark.simulated_user.script
     draft = graded_benchmark.model_copy(
         update={
             "cases": (changed,),
-            "stand_in": graded_benchmark.stand_in.model_copy(
+            "simulated_user": graded_benchmark.simulated_user.model_copy(
                 update={"script": (script[0].model_copy(update={"assistant": HOSTILE}), script[1])}
             ),
             "fixture": (
@@ -660,21 +903,27 @@ def build_hostile_run(store, graded_benchmark) -> tuple[str, str]:
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    assess_run(store, summary.run_id)
+    grade_run(store, summary.run_id)
     return summary.run_id, summary.attempts[0].attempt_id
 
 
-def build_calibrated(store, graded_benchmark) -> str:
-    from dryheave.calibrations import calibrate_case
+GRADED_CASE = "graded"
 
-    return calibrate_case(store, graded_benchmark.cases[0])
+
+def build_red_green(store, graded_benchmark) -> str:
+    from dryheave.red_green import run_red_green
+
+    folder = case_folder(
+        store, graded_benchmark.cases[0], store.root.parent / "red-green-cases" / GRADED_CASE
+    )
+    return run_red_green(store, folder, {})
 
 
 FINAL_JUDGE = """
 import json, pathlib, sys
 root = pathlib.Path(ROOT)
 request = json.load(sys.stdin)
-if "facts" not in request:
+if not request["criteria"] or "rubric" in request["criteria"][0]:
     print((root / "response.json").read_text())
     raise SystemExit(0)
 count = len(list(root.glob("fact-request-*.json")))
@@ -684,28 +933,27 @@ answers = json.loads(verdicts.read_text()) if verdicts.exists() else [{}]
 answer = answers[min(count, len(answers) - 1)]
 judgments = [
     {
-        "fact_id": item["fact_id"],
-        "verdict": answer.get(item["fact_id"], "met"),
+        "criterion_id": item["criterion_id"],
+        "verdict": answer.get(item["criterion_id"], "met"),
         "observation": "The greeting reads as asked.",
         "evidence": "greet.py:2",
     }
-    for item in request["facts"]
-    if answer.get(item["fact_id"]) != "missing"
+    for item in request["criteria"]
+    if answer.get(item["criterion_id"]) != "missing"
 ]
-print(json.dumps({"judgments": judgments, "uncovered": answer.get("uncovered", [])}))
+print(json.dumps({"judgments": judgments, "other_problems": answer.get("other_problems", [])}))
 """
 
 
 def judged_case_benchmark(store, graded_benchmark, tmp_path):
     import json as jsonlib
 
-    from dryheave.cases import MetricsCommand, RubricCriterion, load_frozen_case
-    from dryheave.controller_models import ControllerRecipe
+    from dryheave.case_file import AfterRunCriterion, Metric
     from dryheave.experiment_models import ScoringConfig
-    from dryheave.models import CommandSpec, ObjectKind
+    from dryheave.models import CommandSpec
+    from dryheave.role_models import RoleRecipe
 
     case_id = graded_benchmark.cases[0]
-    case = load_frozen_case(store, case_id)
     measure = (
         b"import json, os\n"
         b"from pathlib import Path\n"
@@ -713,30 +961,31 @@ def judged_case_benchmark(store, graded_benchmark, tmp_path):
         b'    {"metrics": [{"metric_id": "changed_lines", "label": "Changed lines", "value": 1}]}\n'
         b"))\n"
     )
-    files = store.read_blobs(case_id) | {"verifiers/measure.py": measure}
-    case = case.model_copy(
-        update={
-            "criteria": (
-                *case.criteria,
-                RubricCriterion(
-                    criterion_id="quality", rubric="The greeting keeps its public interface."
+    files = {
+        "graders/measure.py": measure,
+        "graders/quality.md": b"The greeting keeps its public interface.",
+    }
+
+    def judged(case):
+        return with_section(
+            case,
+            "after_the_run",
+            criterion=(
+                *case.after_the_run.criterion,
+                AfterRunCriterion(id="quality", rubric_file="graders/quality.md"),
+            ),
+            metric=(
+                Metric(
+                    id="greeting-metrics",
+                    measures="Measure how the final greeting differs from the baseline.",
+                    script="graders/measure.py",
+                    run=(sys.executable, "{script}"),
                 ),
             ),
-            "metrics": (
-                MetricsCommand(
-                    metrics_id="greeting-metrics",
-                    description="Measure how the final greeting differs from the baseline.",
-                    command=CommandSpec(argv=(sys.executable, "{verifier}/measure.py")),
-                    entrypoint="measure.py",
-                ),
-            ),
-            "hidden_files": {**case.hidden_files, "measure.py": "verifiers/measure.py"},
-            "disabled_rubrics": ("test-quality",),
-        }
-    )
-    changed_id = store.put(
-        ObjectKind.CASE, case, files=files, references=(case.persona_id, case.repository_id)
-    )
+            skip_defaults=("test-quality",),
+        )
+
+    changed_id = put_changed(store, case_id, judged, files)
     script = tmp_path / "judge.py"
     script.write_text(FINAL_JUDGE.replace("ROOT", repr(str(tmp_path))))
     (tmp_path / "response.json").write_text(
@@ -763,7 +1012,7 @@ def judged_case_benchmark(store, graded_benchmark, tmp_path):
         )
     )
     scoring = ScoringConfig(
-        judge=ControllerRecipe(
+        judge=RoleRecipe(
             kind="json-command",
             isolation="trusted-native",
             command=CommandSpec(argv=(sys.executable, str(script))),
@@ -784,63 +1033,56 @@ outcome = outcomes[min(count, len(outcomes) - 1)]
 if outcome == "broken":
     print("not json")
     raise SystemExit(0)
-def judged(fact_id):
-    value = outcome.get(fact_id, "pass") if isinstance(outcome, dict) else outcome
+def judged(key):
+    value = outcome.get(key, "pass") if isinstance(outcome, dict) else outcome
     verdict = {"pass": "met", "fail": "unmet"}.get(value, value)
     observation = "The greeting reads oddly when used." if verdict == "unmet" else "Reads well."
     return {
-        "fact_id": fact_id,
+        "criterion_id": key,
         "verdict": verdict,
         "observation": observation,
         "evidence": "greet.py:2",
     }
 print(json.dumps({
-    "judgments": [judged(item["fact_id"]) for item in request["facts"]],
+    "judgments": [judged(item["criterion_id"]) for item in request["criteria"]],
     "usage": {"output": 7, "provenance": "fixture"},
 }))
 """
-INTERFACE_FACT = {
-    "fact_id": "interface",
-    "phase": "fix",
-    "text": "Keep greet's public interface.",
-    "check": "greet still takes exactly one name argument and returns a string.",
-    "curator_authored": True,
+INTERFACE_CRITERION = {
+    "id": "interface",
+    "must": True,
+    "user_knows": "Keep greet's public interface.",
+    "pass_if": "greet still takes exactly one name argument and returns a string.",
 }
 
 
 def workflow_benchmark(  # noqa: PLR0913
-    store, graded_benchmark, tmp_path, *, outcomes=("pass",), workflow=None, facts=(), phases=None
+    store, graded_benchmark, tmp_path, *, outcomes=("pass",), follow_ups=(), criteria=(), phases=()
 ):
     import json as jsonlib
 
-    from dryheave.cases import TaskFact, load_frozen_case
-    from dryheave.controller_models import ControllerRecipe
-    from dryheave.models import CommandSpec, ObjectKind
+    from dryheave.models import CommandSpec
+    from dryheave.role_models import RoleRecipe
 
     benchmark, case_id = judged_case_benchmark(store, graded_benchmark, tmp_path)
-    case = load_frozen_case(store, case_id)
-    case_id = store.put(
-        ObjectKind.CASE,
-        case.model_copy(
-            update={
-                "allowed_facts": (
-                    *case.allowed_facts,
-                    TaskFact.model_validate(INTERFACE_FACT),
-                    *(TaskFact.model_validate(fact) for fact in facts),
-                ),
-                "workflow": workflow or (),
-                "phases": phases or case.phases,
-            }
-        ),
-        files=store.read_blobs(case_id),
-        references=(case.persona_id, case.repository_id),
-    )
+
+    def extended(case):
+        case = add_criteria(case, "fix", INTERFACE_CRITERION)
+        if phases:
+            case = with_phases(case, *case.phase, *phases)
+        for phase, criterion in criteria:
+            case = add_criteria(case, phase, criterion)
+        for phase, prompts in follow_ups:
+            case = with_follow_ups(case, phase, *prompts)
+        return case
+
+    case_id = put_changed(store, case_id, extended)
     root = tmp_path / "inspector"
     root.mkdir()
     (root / "outcomes.json").write_text(jsonlib.dumps(list(outcomes)))
     script = tmp_path / "inspector.py"
     script.write_text(INSPECTOR)
-    inspector = ControllerRecipe(
+    inspector = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         command=CommandSpec(argv=(sys.executable, str(script), str(root))),
@@ -858,8 +1100,8 @@ FIX_REPLY = "When I greet someone there is no comma after Hello."
 
 
 def broken_then_fixed(benchmark, *, max_calls=4):
-    from dryheave.controller_models import RoleBudget, ScriptStep, StandInDecision
     from dryheave.experiment_models import FixtureTurn
+    from dryheave.role_models import RoleBudget, ScriptStep, SimulatedUserDecision
 
     broken = benchmark.fixture[1].model_copy(update={"files": {"added.txt": "new task file\n"}})
     return benchmark.model_copy(
@@ -871,24 +1113,24 @@ def broken_then_fixed(benchmark, *, max_calls=4):
                     prompt=FIX_REPLY, assistant="Fixed.", files={"greet.py": FIXED_GREETING}
                 ),
             ),
-            "stand_in": benchmark.stand_in.model_copy(
+            "simulated_user": benchmark.simulated_user.model_copy(
                 update={
                     "budget": RoleBudget(max_calls=max_calls),
                     "script": (
-                        *benchmark.stand_in.script,
+                        *benchmark.simulated_user.script,
                         ScriptStep(
                             match="contains",
                             assistant="Done.",
-                            decision=StandInDecision(
+                            decision=SimulatedUserDecision(
                                 action="reply",
                                 text=FIX_REPLY,
-                                fact_ids=("interface",),
+                                criterion_ids=("interface",),
                                 reason="Using the greeting shows the comma is missing.",
                             ),
                         ),
                         ScriptStep(
                             assistant="Fixed.",
-                            decision=StandInDecision(
+                            decision=SimulatedUserDecision(
                                 action="stop", reason="The greeting now works."
                             ),
                         ),
@@ -1138,13 +1380,13 @@ class Baseline:
     stores: dict[str, Path]
     benchmark: ExperimentDraft
     graded_benchmark: ExperimentDraft
-    assessed: RunSummary
-    calibrated: str
+    graded_run: RunSummary
+    red_green_checked: str
     hostile_run: tuple[str, str]
 
 
-STAGES = ("benchmark", "graded_benchmark", "assessed", "calibrated", "hostile_run")
-DERIVED = ("assessed", "calibrated", "hostile_run")
+STAGES = ("benchmark", "graded_benchmark", "graded_run", "red_green_checked", "hostile_run")
+DERIVED = ("graded_run", "red_green_checked", "hostile_run")
 
 
 def requested_stage(request) -> str | None:
@@ -1182,15 +1424,15 @@ def baseline(tmp_path_factory) -> Baseline:
     graded = build_graded_benchmark(ObjectStore(graded_root / "store"), benchmark)
     stores["graded_benchmark"] = graded_root / "store"
 
-    assessed_root = root / "assessed"
-    shutil.copytree(graded_root, assessed_root)
-    assessed = build_assessed(ObjectStore(assessed_root / "store"), graded)
-    stores["assessed"] = assessed_root / "store"
+    graded_run_root = root / "graded-run"
+    shutil.copytree(graded_root, graded_run_root)
+    graded_run = build_graded_run(ObjectStore(graded_run_root / "store"), graded)
+    stores["graded_run"] = graded_run_root / "store"
 
-    calibrated_root = root / "calibrated"
-    shutil.copytree(graded_root, calibrated_root)
-    calibrated = build_calibrated(ObjectStore(calibrated_root / "store"), graded)
-    stores["calibrated"] = calibrated_root / "store"
+    red_green_root = root / "red-green"
+    shutil.copytree(graded_root, red_green_root)
+    red_green_checked = build_red_green(ObjectStore(red_green_root / "store"), graded)
+    stores["red_green_checked"] = red_green_root / "store"
 
     hostile_root = root / "hostile"
     shutil.copytree(graded_root, hostile_root)
@@ -1203,8 +1445,8 @@ def baseline(tmp_path_factory) -> Baseline:
         stores=stores,
         benchmark=benchmark,
         graded_benchmark=graded,
-        assessed=assessed,
-        calibrated=calibrated,
+        graded_run=graded_run,
+        red_green_checked=red_green_checked,
         hostile_run=hostile,
     )
 
@@ -1242,17 +1484,17 @@ def graded_benchmark(store, benchmark, request) -> ExperimentDraft:
 
 
 @pytest.fixture
-def assessed(store, graded_benchmark, request) -> RunSummary:
+def graded_run(store, graded_benchmark, request) -> RunSummary:
     if rebuilds_repository(request):
-        return build_assessed(store, graded_benchmark)
-    return request.getfixturevalue("baseline").assessed
+        return build_graded_run(store, graded_benchmark)
+    return request.getfixturevalue("baseline").graded_run
 
 
 @pytest.fixture
-def calibrated(store, graded_benchmark, request) -> str:
+def red_green_checked(store, graded_benchmark, request) -> str:
     if rebuilds_repository(request):
-        return build_calibrated(store, graded_benchmark)
-    return request.getfixturevalue("baseline").calibrated
+        return build_red_green(store, graded_benchmark)
+    return request.getfixturevalue("baseline").red_green_checked
 
 
 @pytest.fixture

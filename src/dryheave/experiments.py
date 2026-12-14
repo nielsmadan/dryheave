@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from dryheave.cases import FrozenCase, judged_facts, load_frozen_case
-from dryheave.controller_models import ControllerRecipe
+from dryheave.case_file import CaseFile
+from dryheave.cases import judged_criteria, load_frozen_case, user_criteria
 from dryheave.errors import DryheaveError, InputError
 from dryheave.experiment_models import (
     MAX_TRIALS,
@@ -17,6 +17,7 @@ from dryheave.models import Manifest, ObjectKind, StrictModel
 from dryheave.profile_models import DeriveSpec, NativeRecipe
 from dryheave.profile_security import reject_secret_fields, validate_arguments
 from dryheave.profiles import derive_profile, load_profile
+from dryheave.role_models import RoleRecipe
 from dryheave.serialization import canonical_json, digest, parse_model
 from dryheave.storage import ObjectStore
 
@@ -39,7 +40,7 @@ def variant_changes(variant: VariantSpec) -> dict[str, object]:
 
 def validate_experiment(store: ObjectStore, draft: ExperimentDraft) -> ExperimentDraft:
     draft = parse_model(canonical_json(draft), ExperimentDraft)
-    validate_role_recipe(draft.stand_in)
+    validate_role_recipe(draft.simulated_user)
     if draft.scoring.judge is not None:
         validate_role_recipe(draft.scoring.judge)
     if draft.scoring.inspector is not None:
@@ -49,11 +50,13 @@ def validate_experiment(store: ObjectStore, draft: ExperimentDraft) -> Experimen
     if len(set(case_ids)) != len(case_ids):
         raise InputError("Different aliases resolve to the same case.")
     for case_id in case_ids:
-        case = load_frozen_case(store, case_id)
+        case = load_frozen_case(store, case_id).case
         validate_judge(draft.scoring, case)
-        allowed = {fact.fact_id for fact in case.allowed_facts}
-        if any(not set(step.decision.fact_ids) <= allowed for step in draft.stand_in.script):
-            raise InputError("Scripted stand-in cites facts outside an experiment case.")
+        allowed = {item.id for item in user_criteria(case)}
+        if any(
+            not set(step.decision.criterion_ids) <= allowed for step in draft.simulated_user.script
+        ):
+            raise InputError("Scripted simulated user cites criteria outside an experiment case.")
     variants = []
     for variant in draft.variants:
         profile_id = store.resolve(variant.profile)
@@ -102,7 +105,7 @@ def create_experiment(store: ObjectStore, draft: ExperimentDraft) -> str:
         )
         for variant in pinned.variants
     )
-    stand_in_id = store.put(ObjectKind.STAND_IN, pinned.stand_in)
+    simulated_user_id = store.put(ObjectKind.SIMULATED_USER, pinned.simulated_user)
     scoring_id = store.put(ObjectKind.SCORING, pinned.scoring)
     frozen = FrozenExperiment(
         name=pinned.name,
@@ -110,7 +113,7 @@ def create_experiment(store: ObjectStore, draft: ExperimentDraft) -> str:
         variants=variants,
         repetitions=pinned.repetitions,
         seed=pinned.seed,
-        stand_in_id=stand_in_id,
+        simulated_user_id=simulated_user_id,
         scoring_id=scoring_id,
         trials=expand_trials(pinned.cases, variants, pinned.repetitions, pinned.seed),
         fixture=pinned.fixture,
@@ -125,28 +128,32 @@ def references(experiment: FrozenExperiment) -> tuple[str, ...]:
             {
                 *experiment.case_ids,
                 *(variant.profile_id for variant in experiment.variants),
-                experiment.stand_in_id,
+                experiment.simulated_user_id,
                 experiment.scoring_id,
             }
         )
     )
 
 
-def validate_role_recipe(recipe: ControllerRecipe) -> None:
+def validate_role_recipe(recipe: RoleRecipe) -> None:
     if recipe.command is not None:
         validate_arguments(recipe.command.argv)
-        reject_secret_fields(recipe.command.model_dump(mode="json"), location="controller command")
+        reject_secret_fields(recipe.command.model_dump(mode="json"), location="role command")
 
 
-def validate_judge(scoring: ScoringConfig, case: FrozenCase | None = None) -> None:
+def validate_judge(scoring: ScoringConfig, case: CaseFile | None = None) -> None:
     judge = scoring.judge
     if judge is not None and judge.kind == "scripted":
-        raise InputError("Scripted controllers are unsupported as judges.")
+        raise InputError("Scripted roles are unsupported as judges.")
     if scoring.inspector is not None and scoring.inspector.kind == "scripted":
-        raise InputError("Scripted controllers are unsupported as inspectors.")
-    if case is not None and judged_facts(case) and (judge is None or judge.budget.max_calls == 0):
+        raise InputError("Scripted roles are unsupported as inspectors.")
+    if (
+        case is not None
+        and judged_criteria(case)
+        and (judge is None or judge.budget.max_calls == 0)
+    ):
         raise InputError(
-            "Facts without a verifier need a non-scripted judge with a positive call budget."
+            "Criteria without a verifier need a non-scripted judge with a positive call budget."
         )
 
 
@@ -157,7 +164,7 @@ def load_role[T: StrictModel](
     manifest = store.get(identifier, kind=kind)
     if manifest.files or manifest.references:
         raise InputError("Role configuration must be self-contained.")
-    if isinstance(role, ControllerRecipe):
+    if isinstance(role, RoleRecipe):
         validate_role_recipe(role)
     elif isinstance(role, ScoringConfig):
         if role.judge is not None:
@@ -172,17 +179,17 @@ def load_experiment(store: ObjectStore, reference: str) -> FrozenExperiment:
     frozen = store.load(identifier, FrozenExperiment, kind=ObjectKind.EXPERIMENT)
     manifest = store.get(identifier, kind=ObjectKind.EXPERIMENT)
     _validate_matrix(frozen, manifest)
-    stand_in = load_role(store, frozen.stand_in_id, ControllerRecipe, ObjectKind.STAND_IN)
+    simulated_user = load_role(
+        store, frozen.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
+    )
     scoring = load_role(store, frozen.scoring_id, ScoringConfig, ObjectKind.SCORING)
     validate_judge(scoring)
     for case_id in frozen.case_ids:
-        case = load_frozen_case(store, case_id)
+        case = load_frozen_case(store, case_id).case
         validate_judge(scoring, case)
-        if any(
-            not set(step.decision.fact_ids) <= {fact.fact_id for fact in case.allowed_facts}
-            for step in stand_in.script
-        ):
-            raise InputError("Frozen stand-in cites unavailable facts.")
+        allowed = {item.id for item in user_criteria(case)}
+        if any(not set(step.decision.criterion_ids) <= allowed for step in simulated_user.script):
+            raise InputError("Frozen simulated user cites unavailable criteria.")
     for variant in frozen.variants:
         load_profile(store, variant.profile_id)
     return frozen

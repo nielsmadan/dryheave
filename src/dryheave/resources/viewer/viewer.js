@@ -2,10 +2,9 @@ import { ApiError, attemptPath, buildQuery, fetchJson, isReportId, sourcePath } 
 import { clear, el, replace } from "./dom.mjs";
 import {
   filterAttempts,
-  filterCalibrations,
+  filterRedGreen,
   filterRuns,
   attemptFacets,
-  mergeCalibrations,
   moveSelection,
   pageBounds,
   resolveSelection,
@@ -13,7 +12,7 @@ import {
 import {
   attemptDetail,
   attemptsTable,
-  calibrationView,
+  redGreenView,
   caseDetail,
   compareView,
   overview,
@@ -40,7 +39,7 @@ const state = {
   source: null,
   report: area(),
   attemptId: null,
-  attemptFilters: { query: "", variant: "", stage: "", eligibility: "" },
+  attemptFilters: { query: "", variant: "", stage: "", counting: "" },
   dialogue: area(),
   patch: area(),
   evidence: area(),
@@ -49,8 +48,8 @@ const state = {
   reasoning: area(),
   review: area(),
   progress: area(),
-  calibration: area(),
-  calibrationQuery: "",
+  redGreen: area(),
+  redGreenQuery: "",
   caseId: "",
   caseLookup: "",
   caseView: area(),
@@ -84,7 +83,7 @@ function bind() {
     "panel-detail",
     "panel-case",
     "panel-progress",
-    "panel-calibration",
+    "panel-red-green",
     "panel-compare",
     "case-form",
     "case-tab-id",
@@ -94,15 +93,15 @@ function bind() {
     "attempt-search",
     "attempt-variant",
     "attempt-stage",
-    "attempt-eligibility",
+    "attempt-counting",
     "attempt-status",
     "attempt-list",
     "attempt-filters",
-    "calibration-search",
-    "calibration-filters",
+    "red-green-search",
+    "red-green-filters",
     "case-id",
     "case-clear",
-    "calibration-body",
+    "red-green-body",
     "compare-form",
     "compare-before",
     "compare-after",
@@ -144,7 +143,7 @@ function accept(slot, next) {
   slot.revision += 1;
 }
 
-async function load(name, path, merge = null) {
+async function load(name, path) {
   const slot = state[name];
   abort(slot);
   const controller = new AbortController();
@@ -155,7 +154,7 @@ async function load(name, path, merge = null) {
   try {
     const payload = await fetchJson(path, { signal: controller.signal });
     if (slot.controller === controller) {
-      accept(slot, merge && slot.data ? merge(slot.data, payload) : payload);
+      accept(slot, payload);
     }
   } catch (error) {
     if (slot.controller === controller) {
@@ -328,7 +327,7 @@ function paintAttempts() {
   const facets = attemptFacets(report.attempts);
   optionList(nodes["attempt-variant"], facets.variants, state.attemptFilters.variant, "All variants");
   optionList(nodes["attempt-stage"], facets.stages, state.attemptFilters.stage, "All stages");
-  nodes["attempt-eligibility"].value = state.attemptFilters.eligibility;
+  nodes["attempt-counting"].value = state.attemptFilters.counting;
   const attempts = visibleAttempts();
   nodes["attempt-status"].textContent =
     `${attempts.length} of ${report.attempts.length} retained attempt(s) shown.`;
@@ -420,29 +419,29 @@ function paintProgress() {
   );
 }
 
-function renderCalibration() {
-  const key = `${slotKey(state.calibration)}|${state.calibrationQuery}|${state.labels.revision}`;
-  paint("calibration", key, paintCalibration);
+function renderRedGreen() {
+  const key = `${slotKey(state.redGreen)}|${state.redGreenQuery}|${state.labels.revision}`;
+  paint("redGreen", key, paintRedGreen);
 }
 
-function paintCalibration() {
-  nodes["calibration-search"].value = state.calibrationQuery;
+function paintRedGreen() {
+  nodes["red-green-search"].value = state.redGreenQuery;
   replace(
-    nodes["calibration-body"],
+    nodes["red-green-body"],
     panelBody(
-      state.calibration,
+      state.redGreen,
       (data) =>
-        calibrationView(
+        redGreenView(
           { input_error: null, ...data },
-          filterCalibrations(
-            data.calibrations instanceof Array
-              ? data.calibrations
-              : Object.values(data.calibrations).flat(),
-            state.calibrationQuery,
+          filterRedGreen(
+            data.red_green instanceof Array
+              ? data.red_green
+              : Object.values(data.red_green).flat(),
+            state.redGreenQuery,
           ),
           labelIndex(),
         ),
-      "Select a run, or look up a case ID, to scan for calibration records.",
+      "Select a run, or look up a case ID, to scan for red/green records.",
     ),
   );
 }
@@ -518,7 +517,7 @@ function render() {
   renderDetail();
   renderCaseTab();
   renderProgress();
-  renderCalibration();
+  renderRedGreen();
   renderCompare();
   renderPoll();
 }
@@ -580,24 +579,13 @@ async function loadProgress() {
   }
 }
 
-async function loadCalibrations(after = null) {
-  const query = buildQuery({ after });
-  const merge = after ? mergeCalibrations : null;
+async function loadRedGreen() {
   if (state.caseId) {
-    const path = `/api/cases/${encodeURIComponent(state.caseId)}/calibrations${query}`;
-    await load("calibration", path, merge);
+    await load("redGreen", `/api/cases/${encodeURIComponent(state.caseId)}/red-green`);
     return;
   }
   if (state.source && state.source.kind === "run") {
-    await load("calibration", `/api/runs/${state.source.id}/calibrations${query}`, merge);
-  }
-}
-
-async function continueCalibrations() {
-  const data = state.calibration.data;
-  const cursor = data && data.scan ? data.scan.next_cursor : null;
-  if (cursor) {
-    await loadCalibrations(cursor);
+    await load("redGreen", `/api/runs/${state.source.id}/red-green`);
   }
 }
 
@@ -614,18 +602,18 @@ async function openCase(caseId) {
 
 async function selectRun(runId) {
   state.source = { kind: "run", id: runId };
-  reset("calibration");
+  reset("redGreen");
   reset("progress");
   await loadReport();
-  await Promise.all([loadProgress(), loadCalibrations()]);
+  await Promise.all([loadProgress(), loadRedGreen()]);
 }
 
 async function selectReport(reportId) {
   state.source = { kind: "report", id: reportId };
-  reset("calibration");
+  reset("redGreen");
   reset("progress");
   await loadReport();
-  await loadCalibrations();
+  await loadRedGreen();
 }
 
 async function loadListing() {
@@ -722,7 +710,7 @@ function wireAttempts() {
   for (const [id, key] of [
     ["attempt-variant", "variant"],
     ["attempt-stage", "stage"],
-    ["attempt-eligibility", "eligibility"],
+    ["attempt-counting", "counting"],
   ]) {
     nodes[id].addEventListener("change", () => {
       state.attemptFilters[key] = nodes[id].value;
@@ -746,26 +734,21 @@ function wireAttempts() {
   });
 }
 
-function wireCalibration() {
-  nodes["calibration-filters"].addEventListener("submit", (event) => {
+function wireRedGreen() {
+  nodes["red-green-filters"].addEventListener("submit", (event) => {
     event.preventDefault();
     state.caseId = nodes["case-id"].value.trim();
-    void loadCalibrations();
+    void loadRedGreen();
   });
-  nodes["calibration-search"].addEventListener("input", () => {
-    state.calibrationQuery = nodes["calibration-search"].value;
-    renderCalibration();
-  });
-  nodes["calibration-body"].addEventListener("click", (event) => {
-    if (event.target.closest("button[data-scan]")) {
-      void continueCalibrations();
-    }
+  nodes["red-green-search"].addEventListener("input", () => {
+    state.redGreenQuery = nodes["red-green-search"].value;
+    renderRedGreen();
   });
   nodes["case-clear"].addEventListener("click", () => {
     state.caseId = "";
     nodes["case-id"].value = "";
-    reset("calibration");
-    void loadCalibrations();
+    reset("redGreen");
+    void loadRedGreen();
   });
 }
 
@@ -817,7 +800,7 @@ async function start() {
   wireRuns();
   wireAttempts();
   wireCaseTab();
-  wireCalibration();
+  wireRedGreen();
   wireCompare();
   wireLive();
   render();
@@ -829,7 +812,7 @@ async function start() {
     state.source = target;
     state.caseId = "";
     await loadReport();
-    await Promise.all([loadProgress(), loadCalibrations()]);
+    await Promise.all([loadProgress(), loadRedGreen()]);
     return;
   }
   const rows = state.listing.data ? state.listing.data.runs : [];

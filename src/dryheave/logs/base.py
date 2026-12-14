@@ -64,7 +64,7 @@ class Session(StrictModel):
 class EvidenceExcerpt(StrictModel):
     session_id: ObjectId
     event_id: Name
-    visibility: Literal["subject", "curator", "judge"]
+    visibility: Literal["agent", "curator", "judge"]
     excerpt: str = Field(min_length=1, max_length=16000)
 
 
@@ -189,7 +189,7 @@ def recorded_cwd(session: Session) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def recorded_baseline(session: Session) -> str | None:
+def recorded_starting_commit(session: Session) -> str | None:
     value = mapping(session.metadata.get("git")).get("commit_hash")
     return value.strip() if isinstance(value, str) and value.strip() else None
 

@@ -46,17 +46,17 @@ def test_process_skills_describe_pilot_budget_judge_and_checkpoint_keys():
     for phrase in (
         "--variant pilot=",
         "--budget-from PILOT_RUN",
-        "case calibrate NAME --judge MODEL[@EFFORT]",
+        "case red-green cases/NAME --judge MODEL[@EFFORT]",
         "`commit_paths`",
         "`git_commit`",
-        "case: calibrate NAME",
+        "case: red-green NAME",
         "`commit.state`",
         "dryheave transcript PILOT_RUN",
-        "--all-stand-in --voice NEW_NAME",
+        "--all-simulated-user --voice NEW_NAME",
     ):
         assert phrase in case
     results = bundled_skill("dryheave-results").decode()
-    for phrase in ("independence", "`elicited`", "`corrected`", "`indeterminate`", "pilot (n=1)"):
+    for phrase in ("unaided_score", "`mentioned`", "`nudged`", "`indeterminate`", "pilot (n=1)"):
         assert phrase in results
     voice = bundled_skill("dryheave-voice-profile").decode()
     assert "Pacing is the harness's job" in voice
@@ -381,12 +381,12 @@ def test_documents_name_the_commands_the_process_relies_on():
         "case draft",
         "case validate",
         "case freeze",
-        "case calibrate",
+        "case red-green",
         "store alias",
         "bench",
         "transcript",
         "replay",
-        "assess",
+        "grade",
         "report",
         "view",
     } <= named

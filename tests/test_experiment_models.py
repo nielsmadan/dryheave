@@ -3,7 +3,6 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from dryheave.controller_models import ControllerRecipe, RoleBudget
 from dryheave.experiment_models import (
     LongPromptRates,
     PriceRate,
@@ -12,6 +11,7 @@ from dryheave.experiment_models import (
     inspection_recipe,
 )
 from dryheave.models import ObjectKind
+from dryheave.role_models import RoleBudget, RoleRecipe
 from dryheave.serialization import canonical_json, parse_model
 from dryheave.storage import ObjectStore
 
@@ -104,27 +104,27 @@ def test_scoring_config_without_inspector_drops_the_field() -> None:
 
 
 def test_scoring_config_round_trips_a_declared_inspector() -> None:
-    scoring = ScoringConfig(inspector=ControllerRecipe(kind="scripted"))
+    scoring = ScoringConfig(inspector=RoleRecipe(kind="scripted"))
     dumped = json.loads(scoring.model_dump_json())
     assert dumped["inspector"]["kind"] == "scripted"
     assert parse_model(canonical_json(scoring), ScoringConfig) == scoring
 
 
 def test_inspection_recipe_prefers_the_inspector_over_the_judge() -> None:
-    judge = ControllerRecipe(kind="scripted", budget=RoleBudget(max_calls=2))
-    inspector = ControllerRecipe(kind="scripted", budget=RoleBudget(max_calls=5))
+    judge = RoleRecipe(kind="scripted", budget=RoleBudget(max_calls=2))
+    inspector = RoleRecipe(kind="scripted", budget=RoleBudget(max_calls=5))
     scoring = ScoringConfig(judge=judge, inspector=inspector)
     assert inspection_recipe(scoring) == inspector
 
 
 def test_inspection_recipe_falls_back_to_the_judge() -> None:
-    judge = ControllerRecipe(kind="scripted", budget=RoleBudget(max_calls=2))
+    judge = RoleRecipe(kind="scripted", budget=RoleBudget(max_calls=2))
     scoring = ScoringConfig(judge=judge)
     assert inspection_recipe(scoring) == judge
 
 
 def test_inspection_recipe_is_none_without_a_usable_recipe() -> None:
     assert inspection_recipe(ScoringConfig()) is None
-    exhausted = ControllerRecipe(kind="scripted", budget=RoleBudget(max_calls=0))
+    exhausted = RoleRecipe(kind="scripted", budget=RoleBudget(max_calls=0))
     assert inspection_recipe(ScoringConfig(judge=exhausted)) is None
     assert inspection_recipe(ScoringConfig(inspector=exhausted)) is None

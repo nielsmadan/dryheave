@@ -129,10 +129,10 @@ export function formatDistribution(distribution, format = formatNumber) {
 export function groupDefinitions(group) {
   const whole = (value) => formatNumber(value, 0);
   return [
-    ["Subject duration (eligible)", formatDistribution(group?.durations, formatSeconds)],
-    ["Subject uncached input tokens (eligible)", formatDistribution(group?.input_tokens, whole)],
-    ["Subject total output tokens (eligible)", formatDistribution(group?.output_tokens, whole)],
-    ["Accepted turns (eligible)", formatDistribution(group?.accepted_turns, whole)],
+    ["Agent duration (counted)", formatDistribution(group?.durations, formatSeconds)],
+    ["Agent uncached input tokens (counted)", formatDistribution(group?.input_tokens, whole)],
+    ["Agent total output tokens (counted)", formatDistribution(group?.output_tokens, whole)],
+    ["Accepted turns (counted)", formatDistribution(group?.accepted_turns, whole)],
     [
       "Per-attempt cost (API-equivalent estimate) across every role "
         + "(single currency, complete telemetry only)",
@@ -224,7 +224,7 @@ export function describePriceBasis(basis) {
   ].join(" · ");
 }
 
-export const ROLE_ORDER = ["subject", "stand_in", "judge"];
+export const ROLE_ORDER = ["agent", "simulated_user", "judge"];
 
 function emptyTotal(role) {
   return {
@@ -344,11 +344,11 @@ export function describeGroup(group) {
     `${formatCount(group.attempts)} attempt(s)`,
     `${formatCount(group.completed)} finished`,
     `${formatCount(group.scored)} scored`,
-    `${formatCount(group.eligible)} eligible`,
-    `${formatCount(group.eligible_passes)} eligible pass(es)`,
-    `completion rate ${formatRate(group.eligible_completion_rate)} of eligible`,
-    `${formatCount(group.audit_excluded)} audit-excluded`,
-    `${formatCount(group.subjects_reporting_completion)} subject(s) claiming completion`,
+    `${formatCount(group.counted)} counted`,
+    `${formatCount(group.counted_passes)} counted pass(es)`,
+    `completion rate ${formatRate(group.counted_completion_rate)} of counted`,
+    `${formatCount(group.cheat_check_excluded)} cheat-check excluded`,
+    `${formatCount(group.agents_reporting_completion)} agent(s) claiming completion`,
   ].join(" · ");
 }
 
@@ -362,42 +362,34 @@ export function groupLabel(group) {
 
 export function describeCompletion(result) {
   if (!result) {
-    return "No assessment retained for this attempt.";
+    return "No grading retained for this attempt.";
   }
-  const exclusions = result.exclusion_reasons ?? [];
+  const exclusions = result.not_counted_reasons ?? [];
   return [
     `outcome ${result.outcome ?? UNKNOWN}${
       result.outcome_reason && result.outcome !== "pass" ? ` (${result.outcome_reason})` : ""
     }`,
-    result.eligible ? "eligible" : "not eligible",
+    result.counted ? "counted" : "not counted",
     `phase ${result.phase ?? UNKNOWN}`,
-    exclusions.length === 0 ? "no exclusions" : `excluded: ${exclusions.join(", ")}`,
+    exclusions.length === 0 ? "all counted" : `not counted: ${exclusions.join(", ")}`,
   ].join(" · ");
 }
 
-export function describeAudit(audit) {
-  if (!audit) {
-    return "No audit retained.";
+export function describeCheatCheck(cheatCheck) {
+  if (!cheatCheck) {
+    return "No cheat check retained.";
   }
   return [
-    `input integrity ${audit.input_integrity ?? UNKNOWN}`,
-    `capture integrity ${audit.capture_integrity ?? UNKNOWN}`,
-    `cleanup ${audit.cleanup ?? UNKNOWN}`,
-    audit.capture_complete ? "capture complete" : "capture incomplete",
-    `${(audit.findings ?? []).length} finding(s)`,
+    `input integrity ${cheatCheck.input_integrity ?? UNKNOWN}`,
+    `capture integrity ${cheatCheck.capture_integrity ?? UNKNOWN}`,
+    `cleanup ${cheatCheck.cleanup ?? UNKNOWN}`,
+    cheatCheck.capture_complete ? "capture complete" : "capture incomplete",
+    `${(cheatCheck.findings ?? []).length} finding(s)`,
   ].join(" · ");
 }
 
-export function describeCalibration(calibration) {
-  if (!calibration) {
-    return "Not calibrated; judge criteria are assessed separately.";
-  }
-  const outcome = (execution) => (execution ? (execution.outcome ?? UNKNOWN) : "not run");
-  return [
-    `status ${calibration.status ?? UNKNOWN}`,
-    `baseline ${outcome(calibration.baseline)}`,
-    `reference ${outcome(calibration.reference)}`,
-  ].join(" · ");
+export function describeRedGreen(status) {
+  return status ?? "not checked; judge criteria are graded separately";
 }
 
 export function describeDetail(view) {
@@ -416,19 +408,6 @@ export function describeDetail(view) {
     parts.push(`Limit: ${formatBytes(view.limit_bytes)}.`);
   }
   return parts.join(" ");
-}
-
-export function describeScan(scan) {
-  if (!scan) {
-    return UNKNOWN;
-  }
-  return [
-    scan.complete ? "scan complete" : "scan incomplete; more objects remain",
-    `${formatCount(scan.scanned)} object(s) scanned`,
-    `${formatCount(scan.unreadable)} scanned object(s) unreadable, of any kind`,
-    `${formatCount(scan.attempted)} verification(s) attempted within budget`,
-    `${formatCount(scan.verified)} of those verified`,
-  ].join(" · ");
 }
 
 export function errorMessage(status, payload) {
@@ -505,16 +484,17 @@ export const INSPECTION_MARKS = { passed: "✓", failed: "✗", unavailable: "?"
 export const INSPECTION_CLASSES = { passed: "pass", failed: "fail", unavailable: "unavailable" };
 
 export const TOPLINE_LEGEND =
-  "Outcome comes from final grading: ✓ every requirement met, ✗ a requirement unmet at the end, " +
+  "Outcome comes from final grading: ✓ every must criterion met, ✗ a must criterion unmet at the end, " +
   "? indeterminate (disputed, unclear, a phase never reached, or a grading error); variant rows " +
-  "count passes, independence and corrections over eligible attempts. Independence is the mean " +
-  "credit over the requirements the " +
-  "user did not volunteer: 1 solved on its own, 0.75 asked for, 0 pointed out by the user or " +
-  "unmet. Turns, time, tokens and cost are the agent's alone, without the user stand-in and the " +
+  "count passes, unaided score and corrections over counted attempts. Unaided score is the mean " +
+  "credit over the must criteria the " +
+  "user did not volunteer: 1 unprompted, 0.75 mentioned by the user in a reply, 0.25 nudged " +
+  "(met after the user pointed it out, even when the agent's terminal never accepted that " +
+  "nudge), 0 missed. Turns, time, tokens and cost are the agent's alone, without the simulated user and the " +
   "judge, and time excludes inspection; tokens include cache reads and writes, and cost is an " +
-  "API list-price estimate. First check is the workflow's first inspection (✓ passed, ✗ failed, " +
+  "API list-price estimate. Right first time is the workflow's first inspection result (✓ passed, ✗ failed, " +
   "? unavailable, – no inspection); corrections count rounds in which the user pointed out unmet " +
-  "requirements; workflow shows delivered over declared prompt steps, or – without a workflow. " +
+  "criteria; workflow shows delivered over declared follow-ups, or – without a workflow. " +
   "Variant rows average the attempts below them; retried attempts are left out.";
 
 export function formatDuration(value) {

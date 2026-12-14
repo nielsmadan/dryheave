@@ -10,7 +10,7 @@ from pydantic import JsonValue
 from dryheave.bench import (
     CLAUDE_AUTH_VARIABLE,
     JUDGE_BUDGET,
-    STAND_IN_BUDGET,
+    SIMULATED_USER_BUDGET,
     VariantChoice,
     attempt_progress_lines,
     bench_draft,
@@ -19,7 +19,7 @@ from dryheave.bench import (
     check_case,
     check_pilot_matches,
     check_snapshots,
-    claude_role,
+    claude_role_recipe,
     discard_check,
     launch_check,
     parse_role,
@@ -43,7 +43,7 @@ from dryheave.report_models import RunReport
 from dryheave.reports import report_run
 from dryheave.result_cli import write_workspace_report
 from dryheave.runner import WorkflowPlan, cancellation_signals, run_experiment, run_status
-from dryheave.runner_cli import assess_captured_run
+from dryheave.runner_cli import grade_captured_run
 from dryheave.runner_models import RunBudget, RunOptions
 from dryheave.storage import ObjectStore
 from dryheave.workspace_git import checkpoint
@@ -88,7 +88,7 @@ def _launch_checks(  # noqa: PLR0913
     manifests = check_snapshots(root, variants, plan, environment=host.environment, home=host.home)
     commands = slash_commands(plan)
     for name, profile in profiles.items():
-        _progress(f"launch check {name}: starting the subject without a prompt")
+        _progress(f"launch check {name}: starting the agent without a prompt")
         try:
             observation = launch_check(
                 store,
@@ -138,13 +138,13 @@ def _execute(
                 raise
             raise type(error)(f"{error} {RESUME_ADVICE[type(error)].format(run=resume)}") from error
         _progress(f"run {summary.run_id} captured; grading")
-        assess_captured_run(store, summary, cancelled)
+        grade_captured_run(store, summary, cancelled)
     return summary.run_id
 
 
 BUDGET_FLAGS = (
     ("max_turns", "--max-turns"),
-    ("stand_in_replies", "--stand-in-replies"),
+    ("max_user_replies", "--max-user-replies"),
     ("max_inspections", "--max-inspections"),
 )
 
@@ -196,13 +196,15 @@ def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
     host = HostContext(os.environ, Path.home())
     if CLAUDE_AUTH_VARIABLE not in host.environment:
         raise InputError(
-            f"{CLAUDE_AUTH_VARIABLE} is not set; subjects, stand-in and judge cannot authenticate. "
+            f"{CLAUDE_AUTH_VARIABLE} is not set; agents, simulated user and judge cannot authenticate. "
             "Launch bench from a shell where your Claude credential is injected."
         )
     if any(variant.agent == AgentKind.CODEX for variant in variants):
         check_codex_auth(host.environment)
-    judge_recipe = claude_role(judge, args.claude, JUDGE_BUDGET) if judge else None
-    inspector_recipe = claude_role(inspector, args.claude, JUDGE_BUDGET) if inspector else None
+    judge_recipe = claude_role_recipe(judge, args.claude, JUDGE_BUDGET) if judge else None
+    inspector_recipe = (
+        claude_role_recipe(inspector, args.claude, JUDGE_BUDGET) if inspector else None
+    )
     paths = _native_paths(args)
     profiles = capture_variants(
         store, variants, {AgentKind.CLAUDE: args.claude, AgentKind.CODEX: args.codex}
@@ -210,10 +212,10 @@ def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
     draft = bench_draft(
         case_id,
         profiles,
-        stand_in=claude_role(
-            parse_role(args.stand_in),
+        simulated_user=claude_role_recipe(
+            parse_role(args.simulated_user),
             args.claude,
-            STAND_IN_BUDGET,
+            SIMULATED_USER_BUDGET,
             conversation_policy="design-approval",
         ),
         judge=judge_recipe,
@@ -309,19 +311,21 @@ def register_bench(registry: CommandRegistry) -> None:
         default=True,
         help="Run the case's initial prompt only, without its declared or default workflow.",
     )
-    parser.add_argument("--stand-in", default="claude-sonnet-4-6@low", metavar="MODEL[@EFFORT]")
+    parser.add_argument(
+        "--simulated-user", default="claude-sonnet-4-6@low", metavar="MODEL[@EFFORT]"
+    )
     defaults = RunBudget()
     parser.add_argument(
         "--max-turns",
         type=int,
-        help=f"Most subject turns the agent may take before the attempt ends "
+        help=f"Most turns the agent may take before the attempt ends "
         f"(default {defaults.max_turns}).",
     )
     parser.add_argument(
-        "--stand-in-replies",
+        "--max-user-replies",
         type=int,
-        help="Most calls to the user stand-in; each gets 180 seconds, "
-        f"and all replies together are capped at one hour (default {defaults.stand_in_replies}).",
+        help="Most calls to the simulated user; each gets 180 seconds, "
+        f"and all replies together are capped at one hour (default {defaults.max_user_replies}).",
     )
     parser.add_argument(
         "--max-inspections",
@@ -331,7 +335,7 @@ def register_bench(registry: CommandRegistry) -> None:
     parser.add_argument(
         "--budget-from",
         metavar="PILOT_RUN",
-        help="Derive turns, stand-in replies and inspections from a passed pilot run: "
+        help="Derive turns, simulated user replies and inspections from a passed pilot run: "
         "ceil(used x 1.5) + 5 each. The pilot then joins the summary as a floor variant.",
     )
     parser.add_argument("--repetitions", type=int, default=1)

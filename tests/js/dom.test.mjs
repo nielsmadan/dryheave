@@ -192,12 +192,12 @@ test("caseLink reports an absent case id as unknown and stays inert", () => {
 test("badge, heading, note and section carry their content as text", () => {
   assert.equal(badge("truncated prefix", "warn").className, "badge warn");
   assert.equal(badge("plain").className, "badge");
-  assert.equal(heading(4, "Audit").nodeName, "H4");
-  assert.equal(heading(3, "Audit").textContent, "Audit");
+  assert.equal(heading(4, "Cheat check").nodeName, "H4");
+  assert.equal(heading(3, "Cheat check").textContent, "Cheat check");
   assert.equal(note("careful", "note warn").className, "note warn");
   assert.equal(note("plain").className, "note");
-  const card = section("Audit", [note("body")]);
+  const card = section("Cheat check", [note("body")]);
   assert.equal(card.nodeName, "SECTION");
   assert.equal(card.className, "card");
-  assert.equal(renderedText(card), "Auditbody");
+  assert.equal(renderedText(card), "Cheat checkbody");
 });

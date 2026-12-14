@@ -1,11 +1,11 @@
 # Dryheave
 
 Dryheave turns coding-agent sessions into reusable interactive benchmarks. Import
-Codex, Claude, Droid, Pi or OpenCode logs, curate a task and user stand-in, freeze its
+Codex, Claude, Droid, Pi or OpenCode logs, curate a task and simulated user, freeze its
 historical Git repository and selected native configuration, then compare repeated
-runs with retained evidence. Subjects use their real terminal UI. Hidden checks
-and optional model judgments run after the subject stops; reports keep audit
-eligibility, quality, missing observations and spending separate.
+runs with retained evidence. Agents use their real terminal UI. Hidden checks
+and optional model judgments run after the agent stops; reports keep cheat-check results,
+counting, quality, missing observations and spending separate.
 
 Python 3.13+, Git, macOS or Linux are required. Native trials additionally require
 a supported agent CLI, explicit authentication and **tui-test 0.1.x** (0.1.0 or
@@ -13,9 +13,9 @@ later; `init` offers to install it).
 The offline example needs no agent installation or model calls. This is an alpha:
 Codex 0.153.4 and Claude 2.1.263 log shapes have fixture coverage; Claude's live
 TUI integration is unverified. Codex 0.154.0 has completed a live clarification
-exchange at Terra low and high effort. Both subjects then requested design
+exchange at Terra low and high effort. Both agents then requested design
 approval and stopped without editing; successful live task completion remains
-unverified. Codex 0.162.1 bench subjects have fixture coverage only: no launch
+unverified. Codex 0.162.1 bench agents have fixture coverage only: no launch
 check or trial has run against a real Codex 0.162.1 yet. See
 [native setup and limits](docs/user/native-setup.md) and the
 [dated QA records](docs/tests/qa-cli/).
@@ -35,16 +35,16 @@ python3 .cache/example/offline_demo.py \
 
 Both directories must be new. The script uses only the explicit installed CLI
 for Dryheave operations. It creates a disposable synthetic repository with a
-historical baseline and future solution, imports synthetic logs, curates a persona
-and hidden checks, captures configuration and a skill, derives a model variant,
-runs two repetitions per variant, assesses, compares and exports/imports results.
+historical starting commit and future solution, imports synthetic logs, saves a
+hand-written voice with `voice create --no-workspace` and curates hidden checks, captures configuration and a skill, derives a model variant,
+runs two repetitions per variant, grades, compares and exports/imports results.
 All Git mutations are confined to that new disposable repository. Its source
 state is then checked unchanged. Generated files are ignored.
 
 Open `.cache/demo/summary.json`, `report.json` and `comparison.json`. The summary
 contains immutable IDs, input paths, exact installed executable/version and a
 directory of argv/response records. The fixture returns two passing pairs with
-zero model calls; synthetic subjects and saved example price rates establish no
+zero model calls; synthetic agents and saved example price rates establish no
 real model performance or current market pricing. Repeating the example requires
 a fresh output directory. Build a distributable wheel/sdist with `uv build`.
 
@@ -83,12 +83,12 @@ needed for this operator-guided workflow.
 ## Walkthrough: from logs to a benchmark
 
 This runs the whole process in a fresh workspace. A case is a task plus the
-requirements the user knew they wanted, written as facts grouped into ordered
+requirements the user knew they wanted, written as criteria grouped into ordered
 phases. A run measures how much of the problem the agent solves on its own against
-how much the user stand-in has to point out. Placeholders in capitals are yours to
-fill in. Steps 1 to 3 make no model calls. Calibrating judged facts, the pilot and
-the benchmark call models: they need `CLAUDE_CODE_OAUTH_TOKEN` (the stand-in and
-judge are Claude), tui-test for the native subject, and Codex authentication for
+how much the simulated user has to point out. Placeholders in capitals are yours to
+fill in. Steps 1 to 3 make no model calls. Checking judged criteria, the pilot and
+the benchmark call models: they need `CLAUDE_CODE_OAUTH_TOKEN` (the simulated user and
+judge are Claude), tui-test for the native agent, and Codex authentication for
 `codex:` variants; `bench` names what is missing before it spends anything.
 
 1. Create the workspace; it installs the operator skills. `--git-commit` decides
@@ -111,66 +111,70 @@ judge are Claude), tui-test for the native subject, and Codex authentication for
    dryheave voice create me voices/me.json --expect-revision REVISION
    ```
 
-3. Draft a case from one session at a verified starting commit. It lands in
-   `cases/my-case/case.json`. Set `persona` to null and `persona_id` to the voice's
-   `data.voice.persona_id` from `voice inspect`, review the intent, then declare `phases` and facts. Each requirement
-   fact names its phase and carries a `check` (the exact pass condition, seen only
-   by the inspector and judge) or a hidden `verifier`; its `text` is what the
-   stand-in knows. `workflow` prompt steps name the `after_phase` they follow. The
-   `dryheave-case` skill walks through every field.
+3. Draft a case from one session at a verified starting commit. It lands in the
+   case folder `cases/my-case/` as `case.toml` (what you edit) and `source.json`
+   (where each item came from). `voice` names the voice (`--voice`, or the
+   workspace's only voice). Add a `[[phase]]` with `[[phase.criterion]]` entries:
+   `user_knows` is what the simulated user knows, `pass_if` (the exact pass
+   condition, seen only by graders) or a `verifier` script under `graders/` decides
+   it, and `must = true` lets it fail the run. `[[phase.follow_up]]` prompts follow
+   the phase. Criteria with no quote in `source.json` are listed in its
+   `written_by_hand`. The `dryheave-case` skill walks through every field.
 
    ```sh
    dryheave collect selection work --json
    dryheave collect evidence work --session SESSION_ID --kind user --json
    dryheave voice inspect me --json
-   dryheave case draft SESSION_ID --repo /path/to/source-repo --commit FULL_SHA --start EVENT_ID --end EVENT_ID --name my-case
+   dryheave case draft SESSION_ID --repo /path/to/source-repo --commit FULL_SHA --start EVENT_ID --end EVENT_ID --name my-case --voice me
    ```
 
-   ```json
-   {
-     "phases": ["fix"],
-     "allowed_facts": [
-       {"fact_id": "empty-name", "kind": "requirement", "phase": "fix",
-        "text": "An empty name should still greet with a trailing space.",
-        "check": "Calling greet with an empty name returns 'Hello, ' and does not raise.",
-        "curator_authored": true}
-     ],
-     "workflow": [
-       {"step_id": "review", "prompt": "/code-review", "after_phase": "fix"}
-     ]
-   }
+   ```toml
+   [[phase]]
+   name = "fix"
+
+     [[phase.criterion]]
+     id = "empty-name"
+     must = true
+     user_knows = "An empty name should still greet with a trailing space."
+     pass_if = "Calling greet with an empty name returns 'Hello, ' and does not raise."
+
+     [[phase.follow_up]]
+     prompt = "/code-review"
    ```
 
-   Then validate and freeze. Freezing `cases/my-case/case.json` also points the alias
-   `my-case` at the new case ID (replacing an earlier target), so the other commands
-   take `my-case`. (`dryheave store alias set my-case CASE_ID --replace` re-points
-   it by hand.)
+   Then validate it and run its red/green check before freezing. The check grades
+   every phase criterion, and every after-the-run criterion with `pass_if` or a
+   verifier, on the starting snapshot (red: it must be unmet) and with
+   `solution.patch` applied (green: it must be met). Rubric files and the default
+   rubrics are not checked. Criteria without a verifier are judged, so name a judge;
+   a case whose checked criteria all have verifiers needs none. Inspect `data.flagged`
+   and `data.red_green.status` (`passed`, `failed` or `unavailable`) and fix flagged
+   criteria before going on. `unavailable` with nothing flagged means some criterion
+   got no verdict on a side: `data.next` names it, and
+   `criteria[].{red,green}_execution.error` says why for a verifier. A failing
+   verifier must print its failure marker and exit nonzero; the marker with exit
+   code 0 is an error. The check sets the store alias `red-green/my-case`.
+
+   `case freeze` refuses a case without a red/green check, and one that changed
+   since its check ("run case red-green my-case again"); the frozen case records the
+   check as `red_green_id`. Freezing `cases/my-case` also points the alias `my-case`
+   at the new case ID (replacing an earlier target), so the other commands take
+   `my-case`. If the alias cannot be set, the case is still frozen and the error
+   names the `dryheave store alias set my-case CASE_ID --replace` command to retry.
+   Inside a workspace these commands also take the folder name.
 
    ```sh
-   dryheave case validate cases/my-case/case.json
-   dryheave case freeze cases/my-case/case.json --json
-   ```
-
-4. Calibrate before any benchmark spend. Every requirement and optional fact is
-   graded on the baseline (it must be unmet) and on the reference patch (it must be
-   met). Facts without a verifier are judged, so name a judge; a case whose facts
-   all have verifiers needs none. Inspect `data.flagged` and
-   `data.calibration.status`, and fix flagged facts before going on. `unavailable`
-   with nothing flagged means some fact got no verdict on a side: `data.next` names
-   it, and `facts[].calibration.{baseline,reference}.error` says why for a verifier.
-   A failing verifier must print its failure marker and exit nonzero; the marker
-   with exit code 0 is an error.
-
-   ```sh
-   dryheave case calibrate my-case --judge claude-sonnet-4-6@low --json
-   dryheave case calibration CALIBRATION_ID --json
+   dryheave case validate cases/my-case
+   dryheave case red-green cases/my-case --judge claude-sonnet-4-6@low --json
+   dryheave case red-green --show RED_GREEN_ID --json
+   dryheave case freeze cases/my-case --json
    ```
 
 5. Pilot on a weak model. A pilot is a normal `bench` run with one variant named
-   `pilot`, one repetition and the generous default budget (60 turns, 40 stand-in
+   `pilot`, one repetition and the generous default budget (60 turns, 40 simulated user
    replies, 20 inspections). Haiku 4.5 is the default suggestion; for a hard case
    pilot on `pilot=claude-sonnet-4-6@low`, so a failure points at the case rather
-   than at a model that cannot do the task. Use the stand-in (`--stand-in`) and
+   than at a model that cannot do the task. Use the simulated user (`--simulated-user`) and
    judge you will benchmark with (and the same `--inspector` and `--no-workflow`
    settings, if you use them).
 
@@ -179,7 +183,7 @@ judge are Claude), tui-test for the native subject, and Codex authentication for
    ```
 
 6. Review what happened. `transcript` prints the three lanes (the conversation the
-   agent saw, the stand-in's decisions, inspections and corrections behind the
+   agent saw, the simulated user's decisions, inspections and corrections behind the
    scenes, and the gaps left at the end) with the call IDs that `replay` takes. The
    viewer shows the same lanes as the Review card in Attempt detail.
 
@@ -189,25 +193,25 @@ judge are Claude), tui-test for the native subject, and Codex authentication for
    ```
 
 7. Iterate. A pilot that did not pass can be iterated on or re-piloted on a stronger
-   model. Voice wording is tested without a new run; a misjudged fact is fixed in its
-   `check`, then the inspection is replayed or the run re-graded; a wrong or missing
-   fact is edited, re-frozen and re-calibrated before piloting again. Any change to the
-   case, including a fixed `check`, makes a new case ID, so the benchmark then needs a
+   model. Voice wording is tested without a new run; a misjudged criterion is fixed in
+   its `pass_if`, then the inspection is replayed or the run re-graded; a wrong or
+   missing criterion is edited, re-checked and re-frozen before piloting again. Any
+   change to the case, including a fixed `pass_if`, makes a new case ID, so the benchmark then needs a
    fresh pilot on it; replay and re-grade only show whether that is worth doing.
-   Adopting a replayed voice means setting the draft's `persona_id` to
-   `data.voice.persona_id` from `dryheave voice inspect me-2 --json`, then freezing,
-   calibrating and piloting again.
+   Adopting a replayed voice means setting the draft's `voice` to `me-2`
+   (`dryheave voice inspect me-2 --json` shows its `id`), then checking,
+   freezing and piloting again.
 
    ```sh
-   dryheave replay RUN_ID --attempt ATTEMPT_ID --all-stand-in --voice me-2
+   dryheave replay RUN_ID --attempt ATTEMPT_ID --all-simulated-user --voice me-2
    dryheave replay RUN_ID --attempt ATTEMPT_ID --call CALL_ID --case NEW_CASE_ID
-   dryheave assess RUN_ID --regrade --case NEW_CASE_ID
+   dryheave grade RUN_ID --regrade --case NEW_CASE_ID
    ```
 
 8. Freeze and benchmark. The case that passed the pilot is the one to benchmark.
-   `--budget-from` derives ceil(used x 1.5) + 5 turns, stand-in replies and
+   `--budget-from` derives ceil(used x 1.5) + 5 turns, simulated user replies and
    inspections from the passed pilot, prints them first, and adds the pilot to the
-   summary as a floor variant (`pilot (n=1)`). Use the same case, stand-in, judge,
+   summary as a floor variant (`pilot (n=1)`). Use the same case, simulated user, judge,
    inspector and workflow as the pilot. `bench` writes `reports/RUN_ID.json` and `.html`.
 
    ```sh
@@ -216,23 +220,25 @@ judge are Claude), tui-test for the native subject, and Codex authentication for
    dryheave view RUN_ID --open
    ```
 
-Outcomes read `pass` (every requirement met), `fail` (a requirement unmet, or the
-turn or stand-in budget ran out) or `indeterminate` (disputed or unclear verdicts,
-or a phase the harness never reached). The independence score is the mean credit
-over the requirement facts in reached phases: `own` 1.0, `elicited` 0.75 (the
-stand-in voiced it in an ordinary reply before any fix request), `corrected` 0 and `unmet` 0. The
-`dryheave-results` skill explains the fact split.
+Outcomes read `pass` (every must criterion met), `fail` (a must criterion unmet, or
+the turn or simulated user budget ran out) or `indeterminate` (disputed or unclear
+verdicts, or a phase the harness never reached); an unmet nice-to-have never fails a
+run. The unaided score is the mean credit over the must criteria the user does
+not volunteer, in reached phases: `unprompted` 1.0, `mentioned` 0.75 (the simulated user
+voiced it in an ordinary reply before any nudge), `nudged` 0.25 (met only after the
+simulated user pointed it out, however many nudges it took, even one the agent's terminal
+never accepted) and `missed` 0. The `dryheave-results` skill explains the split.
 
 Follow the packaged [real workflow](src/dryheave/resources/examples/real-workflow.md)
 (also written by `example write`) for complete JSON shapes and commands:
 
 1. `collect scan/import/show` finds candidate log evidence; `case draft` requires
-   an explicitly verified historical SHA. Curate phases and facts (each requirement
-   with a `check` or a hidden `verifier`), persona and optional `metrics`, then
-   `case validate/freeze` and `case calibrate CASE --judge MODEL[@EFFORT]` before
-   subject spend. Inspect the standalone record with `case calibration
-   CALIBRATION_ID`; `demonstrated` requires every fact unmet on the baseline and met
-   on the reference. The three default rubrics (`code-quality`,
+   an explicitly verified historical SHA. Curate phases and criteria (each with a
+   `pass_if` or a hidden `verifier`), the voice and optional `metrics`, then
+   `case validate`, `case red-green CASE --judge MODEL[@EFFORT]` and `case freeze`
+   before agent spend. Inspect the red/green record with `case red-green --show
+   RED_GREEN_ID`; `passed` requires every checked criterion unmet on red and met
+   on green. The three default rubrics (`code-quality`,
    `codebase-consistency`, `test-quality`) score quality without gating and can be
    overridden by id or dropped via `disabled_rubrics`. See
    [case authoring](docs/tech/authoring.md).
@@ -241,49 +247,51 @@ Follow the packaged [real workflow](src/dryheave/resources/examples/real-workflo
    Both freeze explicitly selected native config, instruction,
    skill and plugin bytes. `profile derive/diff` records one model, skill or
    workflow change while historical inputs remain immutable.
-3. `experiment setup NAME --case CASE --profile base=PROFILE --stand-in
-   claude --stand-in-model MODEL` pins a bounded adaptive controller without
+3. `experiment setup NAME --case CASE --profile base=PROFILE --simulated-user
+   claude --simulated-user-model MODEL` pins a bounded adaptive role without
    a JSON draft. Legacy `experiment validate/create` retains scoring/spec control.
-   `run NAME --assess` captures and assesses fresh workspaces after owned cleanup
+   `run NAME --grade` captures and grades fresh workspaces after owned cleanup
    (add `--workflow` for the inspection loop; `run` takes no pilot or budget flags);
    `run --resume` reconciles durable
    progress, and explicit retries preserve all earlier attempts.
-4. `assess` audits stopped outputs and runs hidden verifiers and optional judges.
-   `report` and `compare` show eligible performance, cost by role and total
+4. `grade` cheat-checks stopped outputs and runs hidden verifiers and optional judges.
+   `report` and `compare` show counted performance, cost by role and total
    (an API-equivalent estimate with its price table version), tokens including
-   cache, turns, time, outcome, independence and per-case criterion/metric summaries
+   cache, turns, time, outcome, unaided score and per-case criterion/metric summaries
    (including cross-repetition agreement) alongside attrition and
-   spending for subject, stand-in and judge roles. `assess RUN_ID --regrade
-   [--case CASE]` re-grades existing captures without relaunching subjects,
+   spending for agent, simulated user and judge roles. `grade RUN_ID --regrade
+   [--case CASE]` re-grades existing captures without relaunching agents,
    optionally against a replacement case.
 5. `transcript RUN_ID [--attempt ID]` prints an attempt as three lanes: the
-   conversation the agent saw, what happened behind the scenes (stand-in
+   conversation the agent saw, what happened behind the scenes (simulated user
    decisions, inspections, corrections) and the gaps left at the end.
-   `replay RUN_ID --attempt ID (--call ID | --all-stand-in) [--voice NAME]
-   [--case CASE] [--out DIR]` (default `replays/<id>` in a workspace) re-sends stored stand-in or inspector requests with
+   `replay RUN_ID --attempt ID (--call ID | --all-simulated-user) [--voice NAME]
+   [--case CASE] [--out DIR]` (default `replays/<id>` in a workspace) re-sends stored simulated user or inspector requests with
    another voice or case and shows old output next to new, writing only to its
    own output directory. See [results](docs/tech/results.md).
 6. `view [RUN_OR_REPORT]` serves those results as a read-only local website. It
    binds loopback on an OS-selected port, prints the URL before opening anything,
    and runs in the foreground until Ctrl-C; `--open` also launches a browser.
    The packaged page covers runs, variant groups, attempts and retries, attempt
-   detail with dialogue, patches, outcome, independence, the per-fact split,
-   criteria, metrics, the Review card, calibration, audits and judge reasoning in a Results tab (per-variant
+   detail with dialogue, patches, outcome, unaided score, the per-fact split,
+   criteria, metrics, the Review card, red/green check, cheat checks and judge reasoning in a Results tab (per-variant
    comparison) and a Case tab (the frozen case), plus role usage and cost.
    `report RUN_ID --html PATH` writes the same results as one self-contained
    file; several run IDs give one summary table across the runs. Inside a workspace,
    plain `report RUN_ID` writes `reports/RUN_ID.json` and `.html`. Viewing never
-   runs, assesses, grades or calls a model.
-7. `export/import` transports curated inputs and structured results. Raw captures,
-   source sessions and grading artifacts require explicit sensitive-class flags.
+   runs, grades or calls a model.
+7. `export/import` transports curated inputs and structured results, including each
+   case's red/green summary. Raw captures, source sessions, grading artifacts and
+   raw red/green verifier and judge output require explicit sensitive-class flags.
 
-A case captures one person's real workflow, not an idealized task: its `workflow`
-field records the reviews, manual testing, QA and documentation habits they
-actually followed, replayed as `prompt` steps, with facts inspected automatically at each
-done point, until every requirement is met or a budget runs out. `bench CASE --variant NAME=MODEL[@EFFORT] [--judge
+A case captures one person's real workflow, not an idealized task: each phase's
+`[[phase.follow_up]]` entries record the reviews, manual testing, QA and
+documentation habits they actually followed, sent in order, with every criterion
+checked automatically at each done point, until every must criterion is met or a
+budget runs out. `bench CASE --variant NAME=MODEL[@EFFORT] [--judge
 MODEL[@EFFORT]]` runs that workflow by default; `--no-workflow` sends only the
-case's initial prompt, for a first-shot comparison against the full workflow.
-`--inspector MODEL[@EFFORT]` runs the fact inspections with a separate model instead
+case's opening prompt, for a first-shot comparison against the full workflow.
+`--inspector MODEL[@EFFORT]` runs the done-checks with a separate model instead
 of the judge's. `bench` resumes an unfinished earlier run of the same experiment,
 and the experiment includes the built-in price table, so after an update that
 changes that table the same command starts and pays for a new run, while the
@@ -347,7 +355,7 @@ Codex variants run with `--sandbox danger-full-access` (recorded as launch issue
 not used because it silently blocks writes outside the repository, such as
 Xcode's DerivedData. Bench variants also trust the case workspace, so the case
 repository's own Codex config, hooks and exec policies load without a sandbox;
-trust a case repository as you would your own code. A live Codex subject
+trust a case repository as you would your own code. A live Codex agent
 inherits the operator's environment without `CLAUDE_CODE_OAUTH_TOKEN`,
 `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. Codex variants bind `auth.json`
 by symlink from `CODEX_AUTH_FILE`, or from `auth.json` under `$CODEX_HOME` or
@@ -358,7 +366,7 @@ variant's auth reference (`default_source: "codex-home"`), not from the
 variable's name. Bench checks it before the run and each binding resolves it
 again, without writing the default into any environment and without reading the
 file.
-`-mcp:SERVER` removal is Claude-only. The stand-in, judge and
+`-mcp:SERVER` removal is Claude-only. The simulated user, judge and
 inspector stay Claude, so `CLAUDE_CODE_OAUTH_TOKEN` is always required. A
 workflow command `/name args` reaches a Codex variant as the skill mention
 `$name args`, and only when the Codex config has a skill of that name: a
@@ -372,16 +380,16 @@ trial's review step.
 
 Haiku profiles omit effort. Derive Sonnet with `--model MODEL --effort low`;
 derive back to Haiku with `--clear-effort`. This is a configuration comparison,
-not effort-only. Claude 2.1.278 controllers use tool-disabled print mode and the
-named `CLAUDE_CODE_OAUTH_TOKEN` runtime reference; subjects remain native TUI.
-Codex 0.154.0 controllers remain trusted-native, not tool-free. Setup never
+not effort-only. Claude 2.1.278 roles use tool-disabled print mode and the
+named `CLAUDE_CODE_OAUTH_TOKEN` runtime reference; agents remain native TUI.
+Codex 0.154.0 roles remain trusted-native, not tool-free. Setup never
 inspects credentials or launches models; native prompts are never auto-approved.
 
 ```sh
 dryheave doctor --agent codex --tui-test /path/to/tui-test --runtime-root rt --json
 dryheave --store bench-store run EXPERIMENT_ID --mode native \
   --tui-test /path/to/tui-test --runtime-root rt --json
-dryheave --store bench-store assess RUN_ID --json
+dryheave --store bench-store grade RUN_ID --json
 dryheave --store bench-store compare RUN_ID RUN_ID \
   --before-variant base --after-variant changed --json
 dryheave --store bench-store view RUN_ID --open
@@ -396,8 +404,9 @@ interpreted. Listings read a bounded journal prefix and mark a row `truncated`
 instead of reading whole journals; retained detail is bounded per response and
 reports `omitted`, `refused`, `unavailable` or `invalid` rather than guessing.
 Bytes that are not valid UTF-8 come back base64-encoded, not lossily decoded.
-Calibrations are reachable per run and per case, so an imported portable report
-with omitted captures stays a valid degraded view. Local processes that can
+Red/green checks are found through each frozen case's `red_green_id`, per run and
+per case, so an imported portable report with omitted captures stays a valid
+degraded view. Local processes that can
 already read the store are outside this boundary. See [viewer](docs/tech/viewer.md).
 
 `doctor` checks availability and the supported transport range without downloading,
@@ -439,7 +448,7 @@ target; no force mode discards it. See [skill ownership](docs/tech/skills.md).
 Source logs and repositories are read-only. Historical snapshots preserve exactly
 the selected reachable Git ancestry while omitting later/unreachable objects,
 other refs and remotes. Native execution isolates repository objects; it does not
-restrict host, network, source-log, browser or device access. Audit detection is
+restrict host, network, source-log, browser or device access. Cheat-check detection is
 partial and cannot establish the absence of unobserved access.
 
 HOME stays native by default so normal tools can work. Fresh agent config roots
@@ -450,7 +459,7 @@ A selected auth-file binding may refresh/write its original source only with the
 recorded acknowledgement. No operation silently changes subscription login into
 API billing or bypasses permission dialogs.
 
-Task intent and historical baselines cannot always be recovered from a log.
+Task intent and historical starting commits cannot always be recovered from a log.
 Warnings and unresolved drafts remain visible. Native completion requires fresh
 acceptance and turn lifecycle evidence; terminal silence or exit zero is not
 task success. Missing usage remains null. Saved dated price tables produce labeled
@@ -474,11 +483,11 @@ exported inputs can contain sensitive task text and should be reviewed before sh
 
 Runs keep each attempt's working copies (the agent's workspace, its native profile and
 the grading workspaces) next to the journal, about 700 MB per attempt for an Xcode
-project. `store compact RUN_ID [--report DIR]` deletes the workspace, assessment and
+project. `store compact RUN_ID [--report DIR]` deletes the workspace, grading and
 regrade copies, plus the `plugins`, `skills` and `cache` directories inside the native
 profile and every `auth.json` and `.credentials.json` file or link in it (never
-a link's target), once every attempt is finished and assessed and its capture and
-assessment verify; the profile's session logs, file history and backups stay, and
+a link's target), once every attempt is finished and graded and its capture and
+grading verify; the profile's session logs, file history and backups stay, and
 results, captures and evidence stay in the store, so reports, the viewer and
 regrades keep working.
 `store prune-checks` deletes failed launch-check evidence older than an hour.

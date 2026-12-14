@@ -3,14 +3,14 @@ import sys
 
 import pytest
 
-from conftest import HOST
-from dryheave.assessments import assess_run
-from dryheave.cases import RubricCriterion, load_frozen_case
-from dryheave.controller_models import ControllerRecipe
+from conftest import HOST, citing_nothing, replace_criteria, with_rubrics
+from dryheave.cases import Rubric
 from dryheave.experiment_models import PriceRate, PriceTable, ScoringConfig
 from dryheave.experiments import create_experiment
-from dryheave.integrity import load_assessment
-from dryheave.models import CommandSpec, ObjectKind
+from dryheave.grading import grade_run
+from dryheave.integrity import load_grading
+from dryheave.models import CommandSpec
+from dryheave.role_models import RoleRecipe
 from dryheave.runner import run_experiment
 from dryheave.runner_models import RunOptions
 
@@ -20,27 +20,13 @@ def test_deterministic_criterion_named_judge_has_separate_artifacts(
     store, graded_benchmark, tmp_path
 ):
     case_id = graded_benchmark.cases[0]
-    case = load_frozen_case(store, case_id)
-    punctuation = case.allowed_facts[0]
-    case = case.model_copy(
-        update={
-            "allowed_facts": (
-                punctuation.model_copy(update={"kind": "context", "phase": None, "verifier": None}),
-                punctuation.model_copy(update={"fact_id": "judge"}),
-            ),
-            "criteria": (
-                RubricCriterion(
-                    criterion_id="quality",
-                    rubric="The implementation preserves the existing public interface.",
-                ),
-            ),
-        }
-    )
-    changed = store.put(
-        ObjectKind.CASE,
-        case,
-        files=store.read_blobs(case_id),
-        references=(case.persona_id, case.repository_id),
+    changed = with_rubrics(
+        store,
+        case_id,
+        {"quality": "The implementation preserves the existing public interface."},
+        lambda case: replace_criteria(
+            case, "fix", case.phase[0].criterion[0].model_copy(update={"id": "judge"})
+        ),
     )
     response = {
         "judgments": [
@@ -50,7 +36,7 @@ def test_deterministic_criterion_named_judge_has_separate_artifacts(
     script = tmp_path / "judge.py"
     script.write_text("print(" + repr(json.dumps(response)) + ")\n")
     scoring = ScoringConfig(
-        judge=ControllerRecipe(
+        judge=RoleRecipe(
             kind="json-command",
             isolation="trusted-native",
             command=CommandSpec(argv=(sys.executable, str(script))),
@@ -59,12 +45,15 @@ def test_deterministic_criterion_named_judge_has_separate_artifacts(
     summary = run_experiment(
         store,
         create_experiment(
-            store, graded_benchmark.model_copy(update={"cases": (changed,), "scoring": scoring})
+            store,
+            citing_nothing(
+                graded_benchmark.model_copy(update={"cases": (changed,), "scoring": scoring})
+            ),
         ),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    result = load_assessment(store, assess_run(store, summary.run_id)[0])
+    result = load_grading(store, grade_run(store, summary.run_id)[0])
     assert [(item.criterion_id, item.outcome) for item in result.criteria] == [
         ("judge", "pass"),
         ("quality", "pass"),
@@ -72,39 +61,25 @@ def test_deterministic_criterion_named_judge_has_separate_artifacts(
         ("codebase-consistency", "error"),
         ("test-quality", "error"),
     ]
-    assert [item.required for item in result.criteria[2:]] == [False, False, False]
+    assert [item.must for item in result.criteria[2:]] == [False, False, False]
     assert result.rubric_set == "default-v1"
     assert result.outcome == "pass"
-    assert result.eligible
+    assert result.counted
     evidence = store.read_blobs(result.evidence_id)
-    assert any("/facts/judge/final/" in name for name in evidence)
+    assert any("/criteria/judge/final/" in name for name in evidence)
     assert any("/judge/j-" in name for name in evidence)
 
 
 @pytest.mark.integration
 def test_partial_judge_response_retains_valid_judgment_and_spend(store, graded_benchmark, tmp_path):
     case_id = graded_benchmark.cases[0]
-    case = load_frozen_case(store, case_id)
-    case = case.model_copy(
-        update={
-            "criteria": (
-                *case.criteria,
-                RubricCriterion(
-                    criterion_id="quality",
-                    rubric="The implementation should remain readable and concise.",
-                ),
-                RubricCriterion(
-                    criterion_id="design",
-                    rubric="The implementation should preserve the existing public interface.",
-                ),
-            )
-        }
-    )
-    changed = store.put(
-        ObjectKind.CASE,
-        case,
-        files=store.read_blobs(case_id),
-        references=(case.persona_id, case.repository_id),
+    changed = with_rubrics(
+        store,
+        case_id,
+        {
+            "quality": "The implementation should remain readable and concise.",
+            "design": "The implementation should preserve the existing public interface.",
+        },
     )
     response = {
         "judgments": [
@@ -132,7 +107,7 @@ def test_partial_judge_response_retains_valid_judgment_and_spend(store, graded_b
         + ")\n"
     )
     scoring = ScoringConfig(
-        judge=ControllerRecipe(
+        judge=RoleRecipe(
             kind="json-command",
             isolation="trusted-native",
             command=CommandSpec(argv=(sys.executable, str(script))),
@@ -159,10 +134,10 @@ def test_partial_judge_response_retains_valid_judgment_and_spend(store, graded_b
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    result = load_assessment(store, assess_run(store, summary.run_id)[0])
+    result = load_grading(store, grade_run(store, summary.run_id)[0])
     assert result.outcome_reason == "all_met"
     assert result.outcome == "pass"
-    assert [(item.criterion_id, item.required) for item in result.criteria][1:] == [
+    assert [(item.criterion_id, item.must) for item in result.criteria][1:] == [
         ("quality", False),
         ("design", False),
         ("code-quality", False),
@@ -184,10 +159,10 @@ def test_partial_judge_response_retains_valid_judgment_and_spend(store, graded_b
 
 
 def test_codex_schema_requires_nullable_nested_fields_without_model_launch():
-    from dryheave.controller_schema import controller_schema
     from dryheave.judges import JudgeResponse
+    from dryheave.role_schema import role_schema
 
-    schema = controller_schema(JudgeResponse)
+    schema = role_schema(JudgeResponse)
     judgment = schema["$defs"]["Judgment"]
     assert set(judgment["required"]) == set(judgment["properties"])
     assert "score" in judgment["required"]
@@ -204,10 +179,10 @@ def test_claude_judge_uses_structured_protocol_and_provider_usage(
     import threading
     import time
 
-    from dryheave.controllers import CallContext
     from dryheave.drivers.artifacts import ArtifactWriter
     from dryheave.judges import JudgeInput, invoke_judge
-    from test_claude_controller import FIXTURE, fake_executable, recipe_for
+    from dryheave.role_calls import CallContext
+    from test_claude_role import FIXTURE, fake_executable, recipe_for
 
     payload = json.loads(FIXTURE.read_bytes())
     payload["structured_output"] = {
@@ -222,10 +197,8 @@ def test_claude_judge_uses_structured_protocol_and_provider_usage(
     }
     recipe = recipe_for(fake_executable(tmp_path, payload))
     request = JudgeInput(
-        initial_prompt="Review the greeting.",
-        criteria=(
-            RubricCriterion(criterion_id="quality", rubric="Preserve the public interface."),
-        ),
+        opening_prompt="Review the greeting.",
+        criteria=(Rubric(criterion_id="quality", rubric="Preserve the public interface."),),
         files={"greet.py": "synthetic"},
         omitted_binary_files=(),
     )
@@ -254,12 +227,12 @@ def test_claude_judge_uses_structured_protocol_and_provider_usage(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("completed,pending", [(False, True), (True, False), (True, True)])
-def test_unfinished_assessment_and_export_reconstruct_durable_judge_spend(
+def test_unfinished_grading_and_export_reconstruct_durable_judge_spend(
     store, graded_benchmark, tmp_path, monkeypatch, completed, pending
 ):
     from dryheave.bundles import export_bundle, import_bundle
-    from dryheave.controller_models import RoleCall
     from dryheave.reports import report_run
+    from dryheave.role_models import RoleCall
     from dryheave.storage import ObjectStore
 
     summary = run_experiment(
@@ -293,9 +266,9 @@ def test_unfinished_assessment_and_export_reconstruct_durable_judge_spend(
         active.append(report_run(store, summary.run_id))
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("dryheave.assessments._grade", interrupt)
+    monkeypatch.setattr("dryheave.grading._grade", interrupt)
     with pytest.raises(KeyboardInterrupt):
-        assess_run(store, summary.run_id)
+        grade_run(store, summary.run_id)
     report = report_run(store, summary.run_id)
     path = tmp_path / "pending.tar"
     export_bundle(store, summary.run_id, path)
@@ -303,7 +276,7 @@ def test_unfinished_assessment_and_export_reconstruct_durable_judge_spend(
     portable = report_run(target, import_bundle(target, path).roots[0])
     for inspected in (*active, report, portable):
         attempt = inspected.attempts[0]
-        assert attempt.result.phase == "audited"
+        assert attempt.result.phase == "checked"
         judge = attempt.roles[2]
         assert len(judge.records) == int(completed) + int(pending)
         assert sum(record.cost is None for record in judge.records) == int(pending)
@@ -315,28 +288,14 @@ def test_unfinished_assessment_and_export_reconstruct_durable_judge_spend(
 
 
 @pytest.mark.integration
-def test_judge_is_not_called_when_the_subject_accepted_no_prompt(store, graded_benchmark, tmp_path):
+def test_judge_is_not_called_when_the_agent_accepted_no_prompt(store, graded_benchmark, tmp_path):
     case_id = graded_benchmark.cases[0]
-    case = load_frozen_case(store, case_id)
-    case = case.model_copy(
-        update={
-            "criteria": (
-                *case.criteria,
-                RubricCriterion(criterion_id="quality", rubric="The code stays readable."),
-            )
-        }
-    )
-    changed = store.put(
-        ObjectKind.CASE,
-        case,
-        files=store.read_blobs(case_id),
-        references=(case.persona_id, case.repository_id),
-    )
+    changed = with_rubrics(store, case_id, {"quality": "The code stays readable."})
     marker = tmp_path / "judge-called"
     script = tmp_path / "judge.py"
     script.write_text(f"import pathlib\npathlib.Path({str(marker)!r}).touch()\nprint('{{}}')\n")
     scoring = ScoringConfig(
-        judge=ControllerRecipe(
+        judge=RoleRecipe(
             kind="json-command",
             isolation="trusted-native",
             command=CommandSpec(argv=(sys.executable, str(script))),
@@ -352,11 +311,11 @@ def test_judge_is_not_called_when_the_subject_accepted_no_prompt(store, graded_b
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    result = load_assessment(store, assess_run(store, summary.run_id)[0])
+    result = load_grading(store, grade_run(store, summary.run_id)[0])
     assert result.accepted_turns == 0
     assert (result.criteria[-1].outcome, result.criteria[-1].error) == (
         "not_run",
-        "subject_accepted_no_prompt",
+        "agent_accepted_no_prompt",
     )
     assert not marker.exists()
 
@@ -368,7 +327,7 @@ def native_blobs(*events: dict) -> dict[str, bytes]:
     from dryheave.serialization import canonical_json
 
     return {
-        f"evidence/driver/{len(events) - index:06d}-native-event.json": canonical_json(event)
+        f"evidence/terminal/{len(events) - index:06d}-native-event.json": canonical_json(event)
         for index, event in enumerate(events)
     }
 
@@ -382,8 +341,8 @@ def tool_use(sequence: int, name: str, payload: dict) -> dict:
 
 
 def test_transcript_orders_by_sequence_and_relativizes_paths():
-    from dryheave.controller_models import DialogueMessage
     from dryheave.judges import judge_transcript
+    from dryheave.role_models import DialogueMessage
 
     blobs = native_blobs(
         {"sequence": 1, "kind": "accepted", "text": f"Add a toggle to {WORKSPACE}/App/View.swift"},
@@ -423,9 +382,9 @@ def test_transcript_orders_by_sequence_and_relativizes_paths():
 
 
 def test_transcript_from_events_matches_the_blob_projection_and_falls_back_to_dialogue():
-    from dryheave.controller_models import DialogueMessage
     from dryheave.drivers.models import NativeEvent
     from dryheave.judges import judge_transcript, judge_transcript_from_events
+    from dryheave.role_models import DialogueMessage
 
     records = (
         {"sequence": 2, "kind": "assistant", "text": f"Edited {WORKSPACE}/greet.py."},
@@ -448,8 +407,8 @@ def test_transcript_from_events_matches_the_blob_projection_and_falls_back_to_di
 
 
 def test_transcript_bounds_action_excerpts_and_falls_back_to_dialogue():
-    from dryheave.controller_models import DialogueMessage
     from dryheave.judges import ACTION_EXCERPT_CHARACTERS, judge_transcript
+    from dryheave.role_models import DialogueMessage
 
     long = judge_transcript(
         native_blobs(tool_use(1, "Write", {"file_path": "notes.md", "content": "x" * 5000})),
@@ -481,7 +440,7 @@ def test_transcript_truncation_keeps_messages_and_first_and_last_actions():
         TranscriptEntry(role="assistant", text="Finished"),
     )
     request = JudgeInput(
-        initial_prompt="Start",
+        opening_prompt="Start",
         criteria=(),
         files={},
         omitted_binary_files=(),
@@ -518,7 +477,7 @@ def test_transcript_emptied_to_fit_tells_the_judge_messages_were_omitted():
     from dryheave.serialization import canonical_json
 
     request = JudgeInput(
-        initial_prompt="Start",
+        opening_prompt="Start",
         criteria=(),
         files={},
         omitted_binary_files=(),
@@ -554,23 +513,11 @@ def test_transcript_redacts_host_paths_after_escapes_colons_and_include_flags(co
 
 def quality_case(store, graded_benchmark):
     case_id = graded_benchmark.cases[0]
-    case = load_frozen_case(store, case_id)
-    case = case.model_copy(
-        update={
-            "criteria": (
-                *case.criteria,
-                RubricCriterion(
-                    criterion_id="quality", rubric="The greeting keeps its public interface."
-                ),
-            ),
-            "disabled_rubrics": ("test-quality",),
-        }
-    )
-    return store.put(
-        ObjectKind.CASE,
-        case,
-        files=store.read_blobs(case_id),
-        references=(case.persona_id, case.repository_id),
+    return with_rubrics(
+        store,
+        case_id,
+        {"quality": "The greeting keeps its public interface."},
+        skip_defaults=("test-quality",),
     )
 
 
@@ -582,7 +529,7 @@ def json_judge(tmp_path, response: dict) -> ScoringConfig:
         "print(" + repr(json.dumps(response)) + ")\n"
     )
     return ScoringConfig(
-        judge=ControllerRecipe(
+        judge=RoleRecipe(
             kind="json-command",
             isolation="trusted-native",
             command=CommandSpec(argv=(sys.executable, str(script))),
@@ -591,7 +538,7 @@ def json_judge(tmp_path, response: dict) -> ScoringConfig:
 
 
 @pytest.mark.integration
-def test_offline_assessment_judges_rubrics_with_the_transcript(store, graded_benchmark, tmp_path):
+def test_offline_grading_judges_rubrics_with_the_transcript(store, graded_benchmark, tmp_path):
     response = {
         "judgments": [
             {"criterion_id": "quality", "outcome": "pass", "rationale": "Interface preserved."},
@@ -615,16 +562,23 @@ def test_offline_assessment_judges_rubrics_with_the_transcript(store, graded_ben
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    result = load_assessment(store, assess_run(store, summary.run_id)[0])
-    assert result.uncovered == ()
+    result = load_grading(store, grade_run(store, summary.run_id)[0])
+    assert result.other_problems == ()
     assert [(item.criterion_id, item.outcome) for item in result.criteria] == [
         ("punctuation", "pass"),
         ("quality", "pass"),
         ("code-quality", "pass"),
         ("codebase-consistency", "error"),
     ]
+    assert [
+        (item.criterion_id, item.score, item.observation, item.verdict)
+        for item in result.criteria[1:3]
+    ] == [
+        ("quality", None, "", None),
+        ("code-quality", 0.9, "", None),
+    ]
     assert result.rubric_set == "default-v1"
-    assert (result.outcome, result.eligible) == ("pass", True)
+    assert (result.outcome, result.counted) == ("pass", True)
     assert "rationale" not in result.model_dump_json()
     request = json.loads((tmp_path / "request.json").read_bytes())
     assert [item["criterion_id"] for item in request["criteria"]] == [
@@ -641,6 +595,7 @@ def test_offline_assessment_judges_rubrics_with_the_transcript(store, graded_ben
 
 @pytest.mark.integration
 def test_judge_projection_truncates_actions_of_a_fixture_capture(store, graded_benchmark, tmp_path):
+    from dryheave.cases import load_case
     from dryheave.judges import judge_projection
     from dryheave.runner import load_capture
     from dryheave.serialization import canonical_json
@@ -657,9 +612,9 @@ def test_judge_projection_truncates_actions_of_a_fixture_capture(store, graded_b
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    capture_id = summary.pending_assessment[0]
+    capture_id = summary.pending_grading[0]
     capture = load_capture(store, capture_id)
-    case = load_frozen_case(store, capture.case_id)
+    case = load_case(store, capture.case_id)
     workspace = summary.attempts[0].workspace
     files = store.read_evidence(capture_id).files | native_blobs(
         {"sequence": 1, "kind": "accepted", "text": "Fix the greeting."},
@@ -688,12 +643,12 @@ def test_judge_projection_truncates_actions_of_a_fixture_capture(store, graded_b
 
 
 @pytest.mark.integration
-def test_resumed_assessment_never_repeats_a_journaled_judge_call(
+def test_resumed_grading_never_repeats_a_journaled_judge_call(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
-    from dryheave.controller_models import RoleCall
     from dryheave.journals import RunStore
     from dryheave.models import TrialStage
+    from dryheave.role_models import RoleCall
     from dryheave.runner_state import ExecutionJournal
 
     benchmark = graded_benchmark.model_copy(
@@ -711,7 +666,7 @@ def test_resumed_assessment_never_repeats_a_journaled_judge_call(
     with RunStore(store.root).open(summary.run_id) as journal:
         execution = ExecutionJournal(journal)
         state = execution.attempts[summary.attempts[0].attempt_id]
-        for stage in (TrialStage.AUDITED, TrialStage.GRADING):
+        for stage in (TrialStage.CHECKED, TrialStage.GRADING):
             state = state.model_copy(update={"stage": stage})
             execution.save(state)
         execution.record(state, "rubric-intent", {"criteria": ["quality"]})
@@ -719,10 +674,10 @@ def test_resumed_assessment_never_repeats_a_journaled_judge_call(
         execution.evidence(state, "judge-intent", call)
         execution.evidence(state, "judge-result", call.model_copy(update={"status": "completed"}))
     monkeypatch.setattr(
-        "dryheave.assessments.invoke_judge",
+        "dryheave.grading.invoke_judge",
         lambda *_args: pytest.fail("A journaled judge call must not repeat."),
     )
-    result = load_assessment(store, assess_run(store, summary.run_id)[0])
+    result = load_grading(store, grade_run(store, summary.run_id)[0])
     assert [(item.criterion_id, item.error) for item in result.criteria[1:]] == [
         ("quality", "interrupted_judge"),
         ("code-quality", "interrupted_judge"),
@@ -730,15 +685,20 @@ def test_resumed_assessment_never_repeats_a_journaled_judge_call(
     ]
 
 
-FACT = {"fact_id": "comma", "text": "Use a comma.", "check": "greet('Ada') is 'Hello, Ada'."}
+FACT = {
+    "criterion_id": "comma",
+    "user_knows": "Use a comma.",
+    "pass_if": "greet('Ada') is 'Hello, Ada'.",
+}
 
 
 def fact_request():
-    from dryheave.judges import FactJudgeInput, JudgeFact
+    from dryheave.judges import FactJudgeInput, JudgeCriterion
 
     return FactJudgeInput(
-        initial_prompt="Fix the greeting.",
-        facts=(JudgeFact(**FACT),),
+        opening_prompt="Fix the greeting.",
+        context="The greeting is used in the welcome banner.",
+        criteria=(JudgeCriterion(**FACT),),
         files={"greet.py": 'return "Hello, " + name'},
         omitted_binary_files=(),
     )
@@ -748,7 +708,7 @@ def fact_context(tmp_path):
     import threading
     import time
 
-    from dryheave.controllers import CallContext
+    from dryheave.role_calls import CallContext
 
     return CallContext(
         call_id="fact-call",
@@ -765,15 +725,24 @@ def fact_context(tmp_path):
 @pytest.mark.parametrize(
     ("judged", "expected"),
     [
-        ({"fact_id": "comma", "verdict": "met", "evidence": "greet.py:1"}, ("completed", "met")),
-        ({"fact_id": "comma", "verdict": "unmet", "evidence": ""}, ("completed", "unclear")),
-        ({"fact_id": "other", "verdict": "met", "evidence": "greet.py:1"}, ("failed", None)),
+        (
+            {"criterion_id": "comma", "verdict": "met", "evidence": "greet.py:1"},
+            ("completed", "met"),
+        ),
+        (
+            {"criterion_id": "comma", "verdict": "unmet", "evidence": ""},
+            ("completed", "unclear"),
+        ),
+        (
+            {"criterion_id": "other", "verdict": "met", "evidence": "greet.py:1"},
+            ("failed", None),
+        ),
     ],
 )
 def test_claude_fact_judge_uses_structured_judgments(tmp_path, judged, expected):
     from dryheave.drivers.artifacts import ArtifactWriter
     from dryheave.judges import invoke_fact_judge
-    from test_claude_controller import FIXTURE, fake_executable, recipe_for
+    from test_claude_role import FIXTURE, fake_executable, recipe_for
 
     payload = json.loads(FIXTURE.read_bytes())
     payload["structured_output"] = {
@@ -790,14 +759,14 @@ def test_claude_fact_judge_uses_structured_judgments(tmp_path, judged, expected)
 
 
 @pytest.mark.integration
-def test_fact_judge_request_carries_text_check_and_files(tmp_path):
+def test_fact_judge_request_carries_criteria_grader_context_and_files(tmp_path):
     from dryheave.drivers.artifacts import ArtifactWriter
     from dryheave.judges import invoke_fact_judge
 
     response = {
         "judgments": [
             {
-                "fact_id": "comma",
+                "criterion_id": "comma",
                 "verdict": "met",
                 "observation": "Hello, Ada.",
                 "evidence": "greet.py:1",
@@ -813,16 +782,17 @@ def test_fact_judge_request_carries_text_check_and_files(tmp_path):
     )
     assert (call.status, [item.verdict for item in judgments]) == ("completed", ["met"])
     request = json.loads((tmp_path / "request.json").read_bytes())
-    assert request["facts"] == [FACT]
+    assert request["criteria"] == [FACT]
+    assert request["context"] == "The greeting is used in the welcome banner."
     assert request["files"] == {"greet.py": 'return "Hello, " + name'}
     assert "verdict met, unmet or unclear" in request["instruction"]
 
 
 def test_the_fact_judge_output_bound_grows_with_the_fact_count():
-    from dryheave.controller_models import RoleBudget
     from dryheave.judges import FACT_OUTPUT_BASE_BYTES, FACT_OUTPUT_BYTES, fact_judge_recipe
+    from dryheave.role_models import RoleBudget
 
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         command=CommandSpec(argv=(sys.executable, "-c", "pass")),
@@ -843,7 +813,7 @@ def inspection_values(**changes):
         "snapshot_digest": "s",
         "input_digest": "d",
         "status": "completed",
-        "judgments": (FactJudgment(fact_id="a", verdict="met", observation="", evidence="x"),),
+        "judgments": (FactJudgment(criterion_id="a", verdict="met", observation="", evidence="x"),),
         "error": None,
     } | changes
 

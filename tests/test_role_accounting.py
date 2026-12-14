@@ -3,18 +3,17 @@ import sys
 
 import pytest
 
-from conftest import HOST
-from dryheave.assessment_inputs import saved_judge_calls
-from dryheave.assessments import assess_run
-from dryheave.cases import RubricCriterion, load_frozen_case
-from dryheave.controller_models import ControllerRecipe
-from dryheave.controllers import failure_observation
+from conftest import HOST, with_rubrics
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.experiment_models import PriceRate, PriceTable, ScoringConfig
 from dryheave.experiments import create_experiment
+from dryheave.grading import grade_run
+from dryheave.grading_inputs import saved_judge_calls
 from dryheave.journals import RunStore
-from dryheave.models import CommandSpec, ObjectKind
+from dryheave.models import CommandSpec
 from dryheave.reports import report_run
+from dryheave.role_calls import failure_observation
+from dryheave.role_models import RoleRecipe
 from dryheave.runner import load_capture, run_experiment
 from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
@@ -41,22 +40,7 @@ def test_failed_roles_retain_observed_metadata_through_durable_report_pricing(
         judgment = {"criterion_id": "quality", "outcome": "pass", "rationale": "Fixture rationale."}
         response["judgments"] = [judgment, judgment]
         case_id = store.resolve(benchmark.cases[0])
-        case = load_frozen_case(store, case_id)
-        changed = store.put(
-            ObjectKind.CASE,
-            case.model_copy(
-                update={
-                    "criteria": (
-                        *case.criteria,
-                        RubricCriterion(
-                            criterion_id="quality", rubric="Evaluate the greeting implementation."
-                        ),
-                    )
-                }
-            ),
-            files=store.read_blobs(case_id),
-            references=(case.persona_id, case.repository_id),
-        )
+        changed = with_rubrics(store, case_id, {"quality": "Evaluate the greeting implementation."})
         benchmark = benchmark.model_copy(update={"cases": (changed,)})
     else:
         response["decision"] = (
@@ -65,13 +49,13 @@ def test_failed_roles_retain_observed_metadata_through_durable_report_pricing(
             else {
                 "action": "reply",
                 "text": "Answer.",
-                "fact_ids": ["unavailable-fact"],
+                "criterion_ids": ["unavailable-fact"],
                 "reason": "Unavailable disclosure.",
             }
         )
     script = tmp_path / "role.py"
     script.write_text("print(" + repr(json.dumps(response)) + ")\n")
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="json-command",
         isolation="trusted-native",
         model=requested,
@@ -100,7 +84,10 @@ def test_failed_roles_retain_observed_metadata_through_durable_report_pricing(
     )
     scoring = ScoringConfig(prices=prices, judge=recipe if invalid == "judge-ids" else None)
     benchmark = benchmark.model_copy(
-        update={"scoring": scoring, **({"stand_in": recipe} if invalid != "judge-ids" else {})}
+        update={
+            "scoring": scoring,
+            **({"simulated_user": recipe} if invalid != "judge-ids" else {}),
+        }
     )
     summary = run_experiment(
         store,
@@ -108,7 +95,7 @@ def test_failed_roles_retain_observed_metadata_through_durable_report_pricing(
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    assess_run(store, summary.run_id)
+    grade_run(store, summary.run_id)
     if invalid == "judge-ids":
         with RunStore(store.root).open(summary.run_id) as journal:
             execution = ExecutionJournal(journal)
@@ -117,7 +104,7 @@ def test_failed_roles_retain_observed_metadata_through_durable_report_pricing(
             ]
         role_index = 2
     else:
-        call = load_capture(store, summary.pending_assessment[0]).controller_calls[0]
+        call = load_capture(store, summary.pending_grading[0]).role_calls[0]
         role_index = 1
     assert (call.status, call.observed_model, call.observed_effort, call.usage.output) == (
         "failed",
@@ -137,7 +124,7 @@ def test_failed_roles_retain_observed_metadata_through_durable_report_pricing(
 
 @pytest.mark.parametrize("model", [None, ["invalid"], "x" * 257, "model\ncontrol"])
 def test_failed_observations_validate_each_bounded_field_independently(tmp_path, model):
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="json-command", isolation="trusted-native", command=CommandSpec(argv=("fixture",))
     )
     artifacts = ArtifactWriter(tmp_path / "artifacts", 100000)
@@ -158,7 +145,7 @@ def test_failed_observations_validate_each_bounded_field_independently(tmp_path,
 
 
 def test_invalid_json_cannot_supply_accounting_metadata(tmp_path):
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="json-command", isolation="trusted-native", command=CommandSpec(argv=("fixture",))
     )
     artifacts = ArtifactWriter(tmp_path / "artifacts", 100000)
@@ -179,22 +166,7 @@ def test_codex_judge_failure_retains_response_settings_and_prices_native_usage(
     store, benchmark, tmp_path, invalid
 ):
     case_id = store.resolve(benchmark.cases[0])
-    case = load_frozen_case(store, case_id)
-    changed = store.put(
-        ObjectKind.CASE,
-        case.model_copy(
-            update={
-                "criteria": (
-                    *case.criteria,
-                    RubricCriterion(
-                        criterion_id="quality", rubric="Evaluate the greeting implementation."
-                    ),
-                )
-            }
-        ),
-        files=store.read_blobs(case_id),
-        references=(case.persona_id, case.repository_id),
-    )
+    changed = with_rubrics(store, case_id, {"quality": "Evaluate the greeting implementation."})
     response = {
         "judgments": [
             {
@@ -241,7 +213,7 @@ def test_codex_judge_failure_retains_response_settings_and_prices_native_usage(
         + repr(json.dumps(native))
         + ")\n"
     )
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="codex",
         isolation="trusted-native",
         version="0.153.4",
@@ -281,7 +253,7 @@ def test_codex_judge_failure_retains_response_settings_and_prices_native_usage(
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    assess_run(store, summary.run_id)
+    grade_run(store, summary.run_id)
     with RunStore(store.root).open(summary.run_id) as journal:
         execution = ExecutionJournal(journal)
         call = saved_judge_calls(execution, execution.attempts[summary.attempts[0].attempt_id])[0]
@@ -312,7 +284,7 @@ def test_codex_judge_failure_retains_response_settings_and_prices_native_usage(
 def test_codex_failure_observation_keeps_valid_peers_and_native_zero_unknown(
     tmp_path, invalid_field, output
 ):
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="codex",
         isolation="trusted-native",
         command=CommandSpec(argv=("fixture",)),
@@ -356,7 +328,7 @@ def test_codex_failure_observation_keeps_valid_peers_and_native_zero_unknown(
 
 @pytest.mark.parametrize("invalid_source", ["response.json", "stdout.bin"])
 def test_codex_failure_observation_rejects_invalid_json_per_source(tmp_path, invalid_source):
-    recipe = ControllerRecipe(
+    recipe = RoleRecipe(
         kind="codex",
         isolation="trusted-native",
         command=CommandSpec(argv=("fixture",)),

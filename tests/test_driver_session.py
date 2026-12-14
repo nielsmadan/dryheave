@@ -252,7 +252,7 @@ def test_delayed_composer_render_waits_for_match(tmp_path, driver_plan):
         ),
     ],
 )
-def test_native_dialogs_stop_before_stand_in_text(tmp_path, driver_plan, text, state):
+def test_native_dialogs_stop_before_simulated_user_text(tmp_path, driver_plan, text, state):
     terminal = FakeTerminal([Screen(text=text, exited=None)])
     source = FakeEventSource([])
     session = DriverSession(
@@ -339,7 +339,7 @@ def test_codex_skill_mention_is_typed_and_accepted_only_as_a_curated_native_comm
         )
 
 
-def test_subject_exit_zero_without_completion_is_not_success(tmp_path, driver_plan):
+def test_agent_exit_zero_without_completion_is_not_success(tmp_path, driver_plan):
     terminal = FakeTerminal([Screen(text="Goodbye", exited=0)])
     session = DriverSession(
         terminal,
@@ -1555,7 +1555,7 @@ class ExitedScreenUI(ScreenUI):
         return super().screen().model_copy(update={"exited": 1})
 
 
-def test_no_key_reaches_the_screen_of_an_exited_subject(tmp_path, driver_plan):
+def test_no_key_reaches_the_screen_of_an_exited_agent(tmp_path, driver_plan):
     terminal = ScreenTerminal(ScreenUI(FIX_SCOPE))
     session = screen_session(tmp_path, driver_plan, terminal)
     with session:

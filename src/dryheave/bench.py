@@ -11,9 +11,9 @@ from uuid import uuid4
 
 from pydantic import JsonValue, ValidationError
 
+from dryheave.attempt_layout import AGENT_HOME, TERMINAL, WORKSPACE
 from dryheave.cases import load_frozen_case, needs_judge
 from dryheave.codex_policy import CODEX_SANDBOX_ARGUMENTS
-from dryheave.controller_models import ClaudeControllerRuntime, ControllerRecipe, RoleBudget
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.auth import RuntimeBindings
 from dryheave.drivers.base import TransportError
@@ -54,8 +54,9 @@ from dryheave.profile_models import (
 )
 from dryheave.profiles import capture_profile
 from dryheave.report_models import AttemptReport, GroupMetrics, RunReport
-from dryheave.reports import attempt_eligibility, identities, report_run
-from dryheave.result_models import Assessment
+from dryheave.reports import attempt_counting, identities, report_run
+from dryheave.result_models import Grading
+from dryheave.role_models import ClaudeRoleRuntime, RoleBudget, RoleRecipe
 from dryheave.runner import (
     WorkflowPlan,
     load_capture,
@@ -76,8 +77,10 @@ PROBE = "dryheave launch check"
 LAUNCH_CHECK_SECONDS = 180.0
 ROLE = re.compile(r"^([^@,\s]+)(?:@([a-z]+))?$")
 VARIANT = re.compile(r"^([a-zA-Z0-9][a-zA-Z0-9_.-]{0,127})=([^,]+)((?:,[^,]+)*)$")
-STAND_IN_CALL_SECONDS = 180
-STAND_IN_BUDGET = RoleBudget(max_calls=100, call_seconds=STAND_IN_CALL_SECONDS, total_seconds=3600)
+SIMULATED_USER_CALL_SECONDS = 180
+SIMULATED_USER_BUDGET = RoleBudget(
+    max_calls=100, call_seconds=SIMULATED_USER_CALL_SECONDS, total_seconds=3600
+)
 JUDGE_BUDGET = RoleBudget(
     max_calls=6, call_seconds=300, total_seconds=1200, max_input_bytes=256 * 1024
 )
@@ -155,25 +158,25 @@ def variant_recipe(choice: VariantChoice, executable: str) -> NativeRecipe:
     )
 
 
-def run_budget(*, max_turns: int, stand_in_replies: int, max_inspections: int) -> RunBudget:
+def run_budget(*, max_turns: int, max_user_replies: int, max_inspections: int) -> RunBudget:
     try:
         return RunBudget(
             max_turns=max_turns,
-            stand_in_replies=stand_in_replies,
+            max_user_replies=max_user_replies,
             max_inspections=max_inspections,
         )
     except ValidationError as error:
         raise InputError(f"Invalid run budget: {_recipe_refusal(error)}.") from error
 
 
-def claude_role(
+def claude_role_recipe(
     choice: RoleChoice,
     executable: str,
     budget: RoleBudget,
     *,
     conversation_policy: str | None = None,
-) -> ControllerRecipe:
-    return ControllerRecipe.model_validate(
+) -> RoleRecipe:
+    return RoleRecipe.model_validate(
         {
             "kind": "claude",
             "model": choice.model,
@@ -185,7 +188,7 @@ def claude_role(
                 timeout_seconds=budget.call_seconds,
                 environment=(EnvironmentReference(name=CLAUDE_AUTH_VARIABLE),),
             ),
-            "runtime": ClaudeControllerRuntime(),
+            "runtime": ClaudeRoleRuntime(),
             "budget": budget,
         }
     )
@@ -195,9 +198,9 @@ def bench_draft(  # noqa: PLR0913
     case_id: str,
     profiles: Mapping[str, str],
     *,
-    stand_in: ControllerRecipe,
-    judge: ControllerRecipe | None,
-    inspector: ControllerRecipe | None = None,
+    simulated_user: RoleRecipe,
+    judge: RoleRecipe | None,
+    inspector: RoleRecipe | None = None,
     repetitions: int,
     seed: int,
 ) -> ExperimentDraft:
@@ -209,7 +212,7 @@ def bench_draft(  # noqa: PLR0913
         ),
         repetitions=repetitions,
         seed=seed,
-        stand_in=stand_in,
+        simulated_user=simulated_user,
         scoring=ScoringConfig(judge=judge, inspector=inspector, prices=builtin_price_table()),
     )
 
@@ -232,8 +235,7 @@ def capture_variants(
 
 def check_case(store: ObjectStore, reference: str, *, judged: bool) -> str:
     case_id = store.resolve(reference)
-    case = load_frozen_case(store, case_id)
-    if not judged and needs_judge(case):
+    if not judged and needs_judge(load_frozen_case(store, case_id).case):
         raise InputError(
             "This case has facts without a verifier or judge criteria; pass --judge MODEL[@EFFORT]."
         )
@@ -301,12 +303,12 @@ def launch_check(  # noqa: PLR0913
     commands: tuple[str, ...] = (),
 ) -> Observation:
     runtime_root, transport = paths
-    workspace = root / profile_id[:12] / "workspace"
+    workspace = root / profile_id[:12] / WORKSPACE
     workspace.mkdir(parents=True)
     plan = materialize_profile(
         store,
         profile_id,
-        workspace.parent / "profile",
+        workspace.parent / AGENT_HOME,
         workspace,
         LaunchOptions(probe_version=True, live=LiveSnapshots(root, manifests)),
     )
@@ -315,7 +317,7 @@ def launch_check(  # noqa: PLR0913
             "Variant profile is not launchable: " + ", ".join(item.code for item in plan.issues)
         )
     limits = DriverLimits.for_duration(LAUNCH_CHECK_SECONDS)
-    artifacts = ArtifactWriter(workspace.parent / "driver", limits.max_artifact_bytes)
+    artifacts = ArtifactWriter(workspace.parent / TERMINAL, limits.max_artifact_bytes)
     terminal = TuiTestTerminal(transport, runtime_root / uuid4().hex[:10], limits=limits)
     source = NativeLogSource(
         native_log_root(Path(plan.config_roots["config"]), plan.agent),
@@ -477,10 +479,10 @@ def _attempt_summary(
         "stop_reason": stop_reasons.get(attempt.attempt_id),
         "outcome": result.outcome if result else None,
         "outcome_reason": result.outcome_reason if result else None,
-        "independence": topline.independence if topline else None,
+        "unaided_score": topline.unaided_score if topline else None,
         "corrections": topline.corrections if topline else None,
-        "exclusions": list(result.exclusion_reasons) if result else [],
-        "first_inspection": topline.first_inspection if topline else None,
+        "exclusions": list(result.not_counted_reasons) if result else [],
+        "right_first_time": topline.right_first_time if topline else None,
         "workflow": topline.workflow if topline else None,
     }
 
@@ -492,14 +494,19 @@ def summarize(report: RunReport, stop_reasons: Mapping[str, str | None]) -> dict
     def group(name: str) -> GroupMetrics | None:
         return next((item for item in report.groups if item.variant == name), None)
 
-    def results(name: str) -> list[Assessment]:
+    def results(name: str) -> list[Grading]:
         return [attempt.result for attempt in attempts(name) if attempt.result is not None]
 
     summary: dict[str, JsonValue] = {
         name: {
             "attempts": [_attempt_summary(attempt, stop_reasons) for attempt in attempts(name)],
             "facts": _tally(
-                [(item.fact_id, item.verdict) for result in results(name) for item in result.facts]
+                [
+                    (item.criterion_id, item.verdict)
+                    for result in results(name)
+                    for item in result.criteria
+                    if item.verdict
+                ]
             ),
             "criteria": _tally(
                 [
@@ -527,7 +534,7 @@ def summarize(report: RunReport, stop_reasons: Mapping[str, str | None]) -> dict
 class PilotBudget:
     run_id: str
     turns: int
-    stand_in_replies: int
+    user_replies: int
     inspections: int
     budget: RunBudget
 
@@ -535,8 +542,8 @@ class PilotBudget:
         budget = self.budget
         return (
             f"budget from pilot {self.run_id}: it used {self.turns} turns, "
-            f"{self.stand_in_replies} stand-in replies and {self.inspections} inspections; "
-            f"this run allows {budget.max_turns} turns, {budget.stand_in_replies} stand-in "
+            f"{self.user_replies} simulated user replies and {self.inspections} inspections; "
+            f"this run allows {budget.max_turns} turns, {budget.max_user_replies} simulated user "
             f"replies and {budget.max_inspections} inspections"
         )
 
@@ -549,7 +556,7 @@ def _used(store: ObjectStore, run_id: str, attempt: AttemptReport) -> tuple[int,
     events = RunStore(store.root).inspect(run_id).events
     return (
         capture.accepted_turns,
-        sum(call.role == "stand_in" for call in capture.controller_calls),
+        sum(call.role == "simulated_user" for call in capture.role_calls),
         len(inspection_records(events, attempt.attempt_id)),
     )
 
@@ -565,7 +572,7 @@ def pilot_budget(store: ObjectStore, run_id: str) -> PilotBudget:
     result = attempt.result
     if result is None or result.phase != "finished":
         raise InputError(
-            f"Pilot run {run_id} has no finished assessment; run `dryheave assess {run_id}` "
+            f"Pilot run {run_id} has no finished grading; run `dryheave grade {run_id}` "
             "first, then pass it to --budget-from."
         )
     if result.outcome != "pass":
@@ -575,9 +582,9 @@ def pilot_budget(store: ObjectStore, run_id: str) -> PilotBudget:
             "Iterate on the case, or re-pilot on a stronger model (for example "
             "--variant pilot=claude-sonnet-4-6@low) and pass that run to --budget-from."
         )
-    if attempt_eligibility(attempt) != "eligible":
-        reasons = tuple(dict.fromkeys((*attempt.current_exclusions, *result.exclusion_reasons)))
-        named = ", ".join(reasons) or "an unresolved audit finding"
+    if attempt_counting(attempt) != "counted":
+        reasons = tuple(dict.fromkeys((*attempt.current_exclusions, *result.not_counted_reasons)))
+        named = ", ".join(reasons) or "an unresolved cheat-check finding"
         raise InputError(
             f"Pilot run {run_id} passed but is excluded ({named}), so its usage cannot size a "
             f"budget. Read it with `dryheave report {run_id}`, resolve a finding with "
@@ -587,9 +594,9 @@ def pilot_budget(store: ObjectStore, run_id: str) -> PilotBudget:
     return PilotBudget(
         run_id=run_id,
         turns=turns,
-        stand_in_replies=replies,
+        user_replies=replies,
         inspections=inspections,
-        budget=derived_budget(turns=turns, stand_in_replies=replies, inspections=inspections),
+        budget=derived_budget(turns=turns, user_replies=replies, inspections=inspections),
     )
 
 
@@ -602,9 +609,9 @@ def check_pilot_matches(
         load_experiment(store, experiment_id), workflow
     ):
         raise InputError(
-            f"Pilot run {run_id} used a different case, stand-in, scoring or workflow setting "
+            f"Pilot run {run_id} used a different case, simulated user, scoring or workflow setting "
             "than this benchmark, so it cannot size or floor it. Pilot with the same case, "
-            "--stand-in, --judge and --inspector settings, and --no-workflow on both or neither."
+            "--simulated-user, --judge and --inspector settings, and --no-workflow on both or neither."
         )
 
 
@@ -622,7 +629,7 @@ def attempt_progress_lines(
         if topline is not None and topline.workflow is not None:
             parts.append(f"workflow {topline.workflow}")
             parts.append(f"corrections {topline.corrections}")
-            parts.append(f"first check {topline.first_inspection}")
+            parts.append(f"right first time {topline.right_first_time}")
         return "; ".join(parts)
 
     return tuple(line(attempt) for attempt in report.attempts)

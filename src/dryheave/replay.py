@@ -10,15 +10,9 @@ from uuid import uuid4
 
 from pydantic import Field
 
-from dryheave.cases import FrozenCase, subject_context
-from dryheave.controller_models import (
-    ControllerRecipe,
-    RoleCall,
-    SafePersona,
-    StandInDecision,
-    StandInInput,
-)
-from dryheave.controllers import CallContext, fit_inspection_to_budget, invoke_controller
+from dryheave.attempt_layout import SIMULATED_USER
+from dryheave.case_file import CaseFile
+from dryheave.cases import phase_criteria
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import CancelledError, InputError, NotFoundError
@@ -33,27 +27,40 @@ from dryheave.judges import (
     fact_judge_recipe,
     fit_transcript,
     invoke_fact_judge,
-    judge_fact,
+    judge_criterion,
     settled_judgment,
 )
 from dryheave.models import Name, ObjectId, ObjectKind, RunId, StrictModel
-from dryheave.personas import Persona, subject_persona
+from dryheave.role_calls import (
+    CallContext,
+    fit_nudges_to_budget,
+    invoke_role,
+    user_context,
+)
+from dryheave.role_models import (
+    RoleCall,
+    RoleRecipe,
+    SafeVoice,
+    SimulatedUserDecision,
+    SimulatedUserInput,
+)
 from dryheave.runner import cancellation_signals
 from dryheave.runner_models import AttemptState
 from dryheave.runner_state import ExecutionJournal
 from dryheave.serialization import canonical_json, parse_model
 from dryheave.storage import ObjectStore
+from dryheave.voices import Voice, agent_safe_voice
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 CALL_FILE = re.compile(r"(\d{6})-(request|response|error)\.json")
 
-type ReplayRole = Literal["stand_in", "inspector"]
+type ReplayRole = Literal["simulated_user", "inspector"]
 
 
 class ReplayOutput(StrictModel):
     status: str
     error: str | None = None
-    decision: StandInDecision | None = None
+    decision: SimulatedUserDecision | None = None
     judgments: tuple[FactJudgment, ...] = ()
 
 
@@ -80,9 +87,9 @@ class ReplayReport(StrictModel):
 @dataclass(frozen=True)
 class ReplayOverrides:
     voice_id: str | None = None
-    persona: Persona | None = None
+    voice: Voice | None = None
     case_id: str | None = None
-    case: FrozenCase | None = None
+    case: CaseFile | None = None
 
 
 @dataclass(frozen=True)
@@ -96,16 +103,16 @@ class StoredCall:
 
 @dataclass(frozen=True)
 class ReplayRoles:
-    stand_in: ControllerRecipe
-    inspector: ControllerRecipe | None
+    simulated_user: RoleRecipe
+    inspector: RoleRecipe | None
 
 
 def _role(call: RoleCall) -> ReplayRole:
-    return "stand_in" if call.role == "stand_in" else "inspector"
+    return "simulated_user" if call.role == "simulated_user" else "inspector"
 
 
 def _call_prefix(role: ReplayRole, call_id: str) -> re.Pattern[str]:
-    middle = "controller" if role == "stand_in" else r"inspection/[^/]+/judge"
+    middle = SIMULATED_USER if role == "simulated_user" else r"inspection/[^/]+/judge"
     return re.compile(rf"evidence/{middle}/{re.escape(call_id)}/(?P<file>[^/]+)")
 
 
@@ -128,8 +135,8 @@ def _capture_files(
 
 
 def _run_directories(run: Path, state: AttemptState, role: ReplayRole, call_id: str) -> list[Path]:
-    if role == "stand_in":
-        return [run / "attempts" / state.attempt_id / "controller" / call_id]
+    if role == "simulated_user":
+        return [run / "attempts" / state.attempt_id / SIMULATED_USER / call_id]
     root = run / "inspections" / state.attempt_id
     return sorted(root.glob(f"*/judge/{call_id}")) if root.is_dir() else []
 
@@ -182,35 +189,43 @@ def _stored_request(stored: StoredCall) -> bytes:
     return request
 
 
-def stand_in_request(
-    stored: StandInInput, overrides: ReplayOverrides, max_input_bytes: int
-) -> StandInInput:
+def simulated_user_request(
+    stored: SimulatedUserInput, overrides: ReplayOverrides, max_input_bytes: int
+) -> SimulatedUserInput:
     request = stored
-    if overrides.persona is not None:
+    if overrides.voice is not None:
         request = request.model_copy(
             update={
-                "persona": parse_model(
-                    json.dumps(subject_persona(overrides.persona)).encode(), SafePersona
+                "voice": parse_model(
+                    json.dumps(agent_safe_voice(overrides.voice)).encode(), SafeVoice
                 )
             }
         )
     case = overrides.case
     if case is not None:
-        facts = {fact.fact_id: fact for fact in case.allowed_facts}
-        missing = [item.fact_id for item in request.inspection if item.fact_id not in facts]
+        known = {
+            item.criterion.id: item.criterion.user_knows
+            for item in phase_criteria(case)
+            if item.criterion.user_knows is not None
+        }
+        missing = [item.criterion_id for item in request.nudges if item.criterion_id not in known]
         if missing:
-            raise InputError(f"Replacement case has no fact {', '.join(missing)}.")
-        request = request.model_copy(
-            update={
-                **subject_context(case),
-                "inspection": tuple(
-                    item.model_copy(update={"text": facts[item.fact_id].text})
-                    for item in request.inspection
-                ),
-            }
+            raise InputError(f"Replacement case has no criterion {', '.join(missing)}.")
+        request = parse_model(
+            json.dumps(
+                request.model_dump(mode="json")
+                | user_context(case)
+                | {
+                    "nudges": [
+                        item.model_dump(mode="json") | {"user_knows": known[item.criterion_id]}
+                        for item in request.nudges
+                    ]
+                }
+            ).encode(),
+            SimulatedUserInput,
         )
-    request = parse_model(canonical_json(request), StandInInput)
-    return fit_inspection_to_budget(request, max_input_bytes) if request.inspection else request
+    request = parse_model(canonical_json(request), SimulatedUserInput)
+    return fit_nudges_to_budget(request, max_input_bytes) if request.nudges else request
 
 
 def inspector_request(
@@ -219,19 +234,27 @@ def inspector_request(
     request = stored
     case = overrides.case
     if case is not None:
-        facts = {fact.fact_id: fact for fact in case.allowed_facts}
-        missing = [item.fact_id for item in request.facts if item.fact_id not in facts]
+        criteria = {item.criterion.id: item for item in phase_criteria(case)}
+        missing = [
+            item.criterion_id for item in request.criteria if item.criterion_id not in criteria
+        ]
         if missing:
-            raise InputError(f"Replacement case has no fact {', '.join(missing)}.")
+            raise InputError(f"Replacement case has no criterion {', '.join(missing)}.")
         request = request.model_copy(
-            update={"facts": tuple(judge_fact(facts[item.fact_id]) for item in request.facts)}
+            update={
+                "opening_prompt": case.start.opening_prompt,
+                "context": case.graders.context,
+                "criteria": tuple(
+                    judge_criterion(criteria[item.criterion_id]) for item in request.criteria
+                ),
+            }
         )
     return fit_transcript(parse_model(canonical_json(request), FactJudgeInput), max_input_bytes)
 
 
 def _old_output(stored: StoredCall) -> ReplayOutput:
     call = stored.call
-    if stored.role == "stand_in":
+    if stored.role == "simulated_user":
         return ReplayOutput(status=call.status, error=call.error, decision=call.decision)
     response = _latest(stored.files, "response")
     if response is not None:
@@ -251,7 +274,7 @@ def _ignore(_identities: tuple[ProcessIdentity, ...]) -> None:
 
 
 def _context(
-    recipe: ControllerRecipe,
+    recipe: RoleRecipe,
     index: int,
     runtime: Path,
     inherited: Mapping[str, str],
@@ -271,25 +294,25 @@ def _context(
 @dataclass(frozen=True)
 class PreparedCall:
     stored: StoredCall
-    recipe: ControllerRecipe
-    request: StandInInput | FactJudgeInput
+    recipe: RoleRecipe
+    request: SimulatedUserInput | FactJudgeInput
 
 
 def _prepare(stored: StoredCall, roles: ReplayRoles, overrides: ReplayOverrides) -> PreparedCall:
     content = _stored_request(stored)
-    if stored.role == "stand_in":
-        recipe = roles.stand_in
+    if stored.role == "simulated_user":
+        recipe = roles.simulated_user
         return PreparedCall(
             stored,
             recipe,
-            stand_in_request(
-                parse_model(content, StandInInput), overrides, recipe.budget.max_input_bytes
+            simulated_user_request(
+                parse_model(content, SimulatedUserInput), overrides, recipe.budget.max_input_bytes
             ),
         )
     if roles.inspector is None:
         raise InputError("The experiment has no inspector to replay this call with.")
     judged = parse_model(content, FactJudgeInput)
-    recipe = fact_judge_recipe(roles.inspector, len(judged.facts))
+    recipe = fact_judge_recipe(roles.inspector, len(judged.criteria))
     return PreparedCall(
         stored, recipe, inspector_request(judged, overrides, recipe.budget.max_input_bytes)
     )
@@ -300,12 +323,12 @@ def _send(
 ) -> tuple[RoleCall, ReplayOutput]:
     recipe, request = prepared.recipe, prepared.request
     budget = recipe.budget
-    if isinstance(request, StandInInput):
+    if isinstance(request, SimulatedUserInput):
         artifacts = ArtifactWriter(
-            root / "controller", 8 * budget.max_output_bytes + budget.max_input_bytes
+            root / SIMULATED_USER, 8 * budget.max_output_bytes + budget.max_input_bytes
         )
         context = _context(recipe, prepared.stored.index, root / "runtime", inherited, cancelled)
-        call = invoke_controller(recipe, request, artifacts, context)
+        call = invoke_role(recipe, request, artifacts, context)
         return call, ReplayOutput(status=call.status, error=call.error, decision=call.decision)
     artifacts = ArtifactWriter(root / "judge", budget.max_input_bytes + 8 * budget.max_output_bytes)
     call, judgments = invoke_fact_judge(
@@ -318,17 +341,17 @@ def _selected(
     state: AttemptState, call_id: str | None, overrides: ReplayOverrides
 ) -> tuple[RoleCall, ...]:
     if call_id is None:
-        calls = tuple(call for call in state.calls if call.role == "stand_in")
+        calls = tuple(call for call in state.calls if call.role == "simulated_user")
         if not calls:
-            raise InputError(f"Attempt {state.attempt_id} made no stand-in calls.")
+            raise InputError(f"Attempt {state.attempt_id} made no simulated user calls.")
         return calls
     call = next((item for item in state.calls if item.call_id == call_id), None)
     if call is None:
         raise NotFoundError(
-            f"Attempt {state.attempt_id} has no stand-in or inspector call {call_id}."
+            f"Attempt {state.attempt_id} has no simulated user or inspector call {call_id}."
         )
-    if call.role == "judge" and overrides.persona is not None:
-        raise InputError("--voice applies to stand-in calls; this is an inspector call.")
+    if call.role == "judge" and overrides.voice is not None:
+        raise InputError("--voice applies to simulated user calls; this is an inspector call.")
     return (call,)
 
 
@@ -346,7 +369,9 @@ def _output_directory(store: ObjectStore, out: Path) -> Path:
 def _roles(store: ObjectStore, execution: ExecutionJournal) -> ReplayRoles:
     experiment = load_experiment(store, execution.journal.metadata.experiment_id)
     return ReplayRoles(
-        stand_in=load_role(store, experiment.stand_in_id, ControllerRecipe, ObjectKind.STAND_IN),
+        simulated_user=load_role(
+            store, experiment.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
+        ),
         inspector=inspection_recipe(
             load_role(store, experiment.scoring_id, ScoringConfig, ObjectKind.SCORING)
         ),
@@ -414,8 +439,8 @@ def _decision_lines(output: ReplayOutput) -> list[str]:
     if decision.choices:
         lines.append(f"        choices: {', '.join(decision.choices)}")
     lines.append(f"        reason: {decision.reason}")
-    if decision.fact_ids:
-        lines.append(f"        cites: {', '.join(decision.fact_ids)}")
+    if decision.criterion_ids:
+        lines.append(f"        cites: {', '.join(decision.criterion_ids)}")
     return lines
 
 
@@ -424,7 +449,7 @@ def _judgment_lines(output: ReplayOutput) -> list[str]:
     return [
         head,
         *(
-            f"        {item.fact_id}: {item.verdict} — {item.observation}"
+            f"        {item.criterion_id}: {item.verdict} — {item.observation}"
             for item in output.judgments
         ),
     ]
@@ -438,8 +463,8 @@ def render_replay(report: ReplayReport) -> str:
         lines.append(f"Case: {report.case_id}")
     lines.append(f"Output: {report.out}")
     for item in report.calls:
-        render = _decision_lines if item.role == "stand_in" else _judgment_lines
-        label = "stand-in" if item.role == "stand_in" else "inspector"
+        render = _decision_lines if item.role == "simulated_user" else _judgment_lines
+        label = "simulated user" if item.role == "simulated_user" else "inspector"
         lines.extend(
             [
                 "",

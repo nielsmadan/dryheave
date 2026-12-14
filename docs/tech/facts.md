@@ -1,82 +1,84 @@
-# Facts model: why runs are built this way
+# Criteria model: why runs are built this way
 
 This page keeps the reasons. The contracts live in [authoring](authoring.md),
 [runner](runner.md), [results](results.md) and [storage](storage.md); the decision
 record is [ADR 0004](../decisions/0004-feedback-only-inspection.md).
 
 A run measures how much of the problem the agent solves on its own versus how much
-the user stand-in has to point out. That needs one catalogue of requirements that
-the stand-in, the inspector, the final judge and the metrics all share.
+the simulated user has to point out. That needs one catalogue of requirements that
+the simulated user, the inspector, the final judge and the metrics all share.
 
-## Facts
+## Criteria
 
-- A fact has a kind: `requirement` gates pass/fail, `optional` is graded but never
-  gates, `context` is background the stand-in may mention and is never graded.
-- Requirement and optional facts belong to an ordered phase. A fact carries `text`
-  (what the user knows; the stand-in sees it) and `check` (the precise pass
-  condition; only the inspector and judge see it, so it can be strict without
-  leaking into the conversation), or a deterministic `FactVerifier` that replaces
-  the judge for that fact.
-- Gating lives only on requirement facts. Quality rubric criteria are scored but
-  never gate; verifier executions are kept as criteria records beside the facts
-  because they carry the calibration and execution evidence.
-- Draft cases may have no phases yet so that a skeleton parses; the "at least one
-  phase and requirement, every phase has a requirement" rules run in validate,
-  freeze and the frozen case.
+- A criterion belongs to an ordered `[[phase]]`. `must = true` gates pass/fail; a
+  nice-to-have (`must = false`) is graded and nudged but never gates. Background
+  the simulated user may mention lives in `[user] background` and is never graded.
+- A criterion carries `user_knows` (what the user knows; the simulated user sees it) and
+  either `pass_if` (the precise pass condition; only the done-check judge and the
+  final judge see it, so it can be strict without leaking into the conversation) or
+  a deterministic `verifier` that replaces the judge for that criterion.
+- `[after_the_run]` criteria are graded once on the final capture: `pass_if` by the
+  judge, `verifier` by its script, `rubric_file` as a scored quality rubric.
+  `[graders] context` goes to every judge call (done-check, final, rubric and
+  red/green) and never to the simulated user or the agent.
+- Gating lives only on must criteria. Quality rubrics are scored but never gate.
+  Freeze requires at least one phase and a must criterion in every phase.
 
-## Loop: raising the earliest unmet phase
+## Loop: nudging the earliest unmet phase
 
-At each done point an inspection judges every requirement and optional fact. The
-runner raises the earliest phase with an unmet requirement, so a regression in an
-earlier phase is repaired before later work, and a prompt step is delivered only
-once no phase up to its `after_phase` blocks. The stand-in is handed that
-phase's unmet facts as text and observation, never the `check`, and describes what
-it saw in the user's words. A fact counts as raised only when the agent accepted
-the resulting fix request, which is why the handed set is journaled. Pacing is the
-harness's job: nothing in a voice asks for one fact at a time.
+At each done point the done-check judges every criterion of the reached phases.
+The runner nudges the earliest phase with an unmet must criterion, so a regression
+in an earlier phase is repaired before later work, and a follow-up is delivered
+only once no phase up to its own phase blocks. The simulated user is handed each unmet
+criterion's id, `user_knows` and a fixed category (`not met` or `check crashed`),
+never `pass_if`, a verifier's output or the judge's observation, and describes the
+problem in the user's words. Every nudge is journaled as a `nudge` event with the
+handed set and whether the agent's terminal accepted the submission. Pacing is the
+harness's job: nothing in a voice asks for one criterion at a time.
 
 Inspection is feedback only. It never yields pass or fail and its snapshot is
 never graded, though it can withhold a verdict: through phase reach for stops the
-subject did not cause, and through a dispute when the final capture is the inspected
+agent did not cause, and through a dispute when the final capture is the inspected
 snapshot. This keeps the loop's vocabulary equal to the grading vocabulary without
-making the final grade circular (ADR 0004). Verifier facts read each execution with
-one shared classifier in both places: a verifier that ran and exited without its
-success marker, crashes and import errors included, is unmet; only a harness-side
+making the final grade circular (ADR 0004). Verifier criteria read each execution
+with one shared classifier in both places: a verifier that ran and exited without
+its pass marker, crashes and import errors included, is unmet; only a harness-side
 failure (not launched, copy not restored, deadline cut it short) gives no result.
-An attempt where a requirement verifier crashed (unmet without its failure marker) while
-its own reference run did not pass is excluded (`verifier_uncalibrated`), so a broken
-verifier cannot fail it; a marker-confirmed failure needs no reference run.
+An attempt where a must verifier crashed (unmet without its fail marker) while its
+own red/green status at grading is not `passed` is excluded (`verifier_unchecked`), so a
+broken verifier cannot fail it; a marker-confirmed failure needs no red/green check.
 
-## Credit and independence
+## Credit and unaided score
 
-Each requirement fact in a reached phase is credited `own` (1.0: met, never raised,
-never elicited), `elicited` (0.75: a non-proactive requirement the stand-in cited
-in an ordinary reply before it was raised), `corrected` (0: met only after being
-raised; wins over elicited) or `unmet` (0). The score is the mean over non-proactive
-requirements in reached phases and is unknown, not zero, when nothing is scorable or
-when any such requirement ended unclear, disputed or without a result.
-Elicited credit is a fixed constant rather than a case field, so scores stay
-comparable across cases. Dialog answers count toward elicited; accepted fix requests do not. A fix request
-the agent did not accept currently counts as an ordinary reply.
+Each must criterion in a reached phase is credited `unprompted` (1.0: met, never
+nudged, never mentioned), `mentioned` (0.75: the simulated user cited it in an ordinary
+reply or dialog answer before any nudge), `nudged` (0.25: met only after a nudge,
+however many nudges it took; wins over mentioned) or `missed` (0). A nudge counts
+even when the agent's terminal never accepted its submission: the journal records
+it with `accepted: false` and the criterion is still `nudged`. The score is the mean
+over must criteria with `user_volunteers = false` in reached phases and is unknown,
+not zero, when nothing is scorable or when any such criterion ended unclear,
+disputed or without a result. The credit values are fixed constants rather than
+case fields, so scores stay comparable across cases.
 
 ## Outcomes
 
-`pass` means every requirement is met in the final grading. A requirement unmet at
-the end is a `fail`, including when turns or stand-in replies ran out, because
+`pass` means every must criterion is met in the final grading. A must criterion unmet
+at the end is a `fail`, including when turns or simulated user replies ran out, because
 running out of budget with work undone is the agent's result. Withholding a verdict
 (`indeterminate`) is reserved for missing, unclear or disputed observations and for
-stops the subject did not cause. The exact classification is in
+stops the agent did not cause. The exact classification is in
 [results](results.md#final-grading-and-outcome).
 
 ## Budgets and the pilot
 
 Budgets are run options, not case fields: a case describes the work, a run decides
-how long to let an agent try. The defaults (60 turns, 40 stand-in replies, 20
+how long to let an agent try. The defaults (60 turns, 40 simulated user replies, 20
 inspections) are generous because a pilot is a normal `bench` run with one variant
 named `pilot`, one repetition and the full workflow; there is no pilot flag. The
 default pilot model is deliberately weak; for hard cases a stronger one is better.
 `bench --budget-from PILOT_RUN` derives ceil(used x 1.5) + 5 per figure from a
-passed pilot only, clamped to the field maxima, and records the pilot. The stand-in
+passed pilot only, clamped to the field maxima, and records the pilot. The simulated user
 recipe is frozen with a fixed 100-call ceiling so the reply budget never changes the
 experiment ID; that is what lets a pilot and its benchmark share identities and lets
 the report show the pilot as a floor variant (`pilot (n=1)`, with its larger budget).
@@ -85,10 +87,10 @@ the report show the pilot as a floor variant (`pilot (n=1)`, with its larger bud
 
 The review lanes (Conversation, Behind the scenes, Gaps) are derived from the
 journal by one pure builder shared by the viewer and `dryheave transcript`; nothing
-extra is journaled for display. `replay` re-sends only stored stand-in and inspector
+extra is journaled for display. `replay` re-sends only stored simulated user and inspector
 requests, takes no run lock, writes only to its own output directory (plus the shared native lock file) and refuses
 before sending when a stored request is missing. It exists to test wording changes
-(`--voice`, a revised fact `check`) against recorded pilots instead of paying for
+(`--voice`, a revised `pass_if`) against recorded pilots instead of paying for
 new runs.
 
 ## Workspace git and the store marker
@@ -101,4 +103,4 @@ compare-and-swap against the HEAD the index was seeded from, so a concurrent com
 fails the checkpoint rather than being reverted. `case freeze`
 points the alias named after the case folder at the new case ID; aliases are
 mutable pointers and runs record IDs, so history is unaffected. The store carries
-`format.json` (format 2) and refuses non-empty stores without it ([storage](storage.md#store-format-marker)).
+`format.json` (format 3) and refuses non-empty stores without it ([storage](storage.md#store-format-marker)).
