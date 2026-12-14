@@ -8,9 +8,9 @@ from typing import Literal
 import pytest
 
 from conftest import FIRST_SHOT, HOST
+from dryheave.bench_models import PriceRate, PriceTable, ScoringConfig
+from dryheave.benches import create_bench, load_bench
 from dryheave.errors import DryheaveError
-from dryheave.experiment_models import PriceRate, PriceTable, ScoringConfig
-from dryheave.experiments import create_experiment, load_experiment
 from dryheave.grading import grade_run
 from dryheave.models import CommandSpec, TokenUsage
 from dryheave.report_models import (
@@ -35,7 +35,7 @@ from dryheave.result_models import (
     UsageCharge,
 )
 from dryheave.role_models import RoleBudget, RoleRecipe
-from dryheave.runner import run_experiment
+from dryheave.runner import run_bench
 from dryheave.runner_models import RunOptions
 from dryheave.serialization import canonical_json, digest
 
@@ -48,9 +48,9 @@ def test_partial_judge_spend_across_attempts_uses_one_defensive_snapshot(
     from dryheave.role_models import RoleCall
     from dryheave.runner_state import ExecutionJournal
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark.model_copy(update={"repetitions": 4})),
+        create_bench(store, benchmark.model_copy(update={"repetitions": 4})),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -119,9 +119,9 @@ def test_currencyless_proven_zero_is_neutral_and_pending_spend_is_visible(
             ),
         )
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(
+        create_bench(
             store,
             graded_benchmark.model_copy(update={"simulated_user": recipe, "scoring": scoring}),
         ),
@@ -144,8 +144,8 @@ def test_compatible_comparison_retains_partial_attempt_attrition(
 ):
     from dryheave.fixture_agent import FixtureTerminal
 
-    identifier = create_experiment(store, graded_benchmark.model_copy(update={"repetitions": 2}))
-    before = run_experiment(
+    identifier = create_bench(store, graded_benchmark.model_copy(update={"repetitions": 2}))
+    before = run_bench(
         store,
         identifier,
         options=RunOptions(mode="offline-fixture"),
@@ -161,7 +161,7 @@ def test_compatible_comparison_retains_partial_attempt_attrition(
         return report
 
     monkeypatch.setattr(FixtureTerminal, "close", stop_after_first)
-    after = run_experiment(
+    after = run_bench(
         store,
         identifier,
         options=RunOptions(mode="offline-fixture"),
@@ -179,9 +179,9 @@ def test_compatible_comparison_retains_partial_attempt_attrition(
 def test_unstarted_variant_scheduling_remains_visible(store, graded_benchmark):
     cancelled = threading.Event()
     cancelled.set()
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         cancelled=cancelled,
         host=HOST,
@@ -201,9 +201,9 @@ def test_latest_ungraded_retry_is_attrition_and_retains_earlier_spend(
     from dryheave.role_models import RoleCall
     from dryheave.runner_state import ExecutionJournal
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -223,7 +223,7 @@ def test_latest_ungraded_retry_is_attrition_and_retains_earlier_spend(
     grade_run(store, summary.run_id)
     earlier = export_bundle(store, summary.run_id, tmp_path / "before.tar").roots[0]
     store.set_alias("earlier-report", earlier)
-    retry = run_experiment(
+    retry = run_bench(
         store,
         resume=summary.run_id,
         retry=(state.trial_id,),
@@ -252,15 +252,15 @@ def test_latest_ungraded_retry_is_attrition_and_retains_earlier_spend(
 
 @pytest.mark.integration
 def test_completely_ungraded_matching_run_is_reported_as_attrition(store, graded_benchmark):
-    identifier = create_experiment(store, graded_benchmark)
-    before = run_experiment(
+    identifier = create_bench(store, graded_benchmark)
+    before = run_bench(
         store,
         identifier,
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
     grade_run(store, before.run_id)
-    after = run_experiment(
+    after = run_bench(
         store,
         identifier,
         options=RunOptions(mode="offline-fixture"),
@@ -275,7 +275,7 @@ def test_completely_ungraded_matching_run_is_reported_as_attrition(store, graded
 def test_saved_variant_comparison_records_real_failure_improvement_and_selected_spend(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
-    from dryheave.experiment_models import VariantSpec
+    from dryheave.bench_models import VariantSpec
     from dryheave.fixture_agent import FixtureTerminal
     from dryheave.journals import RunStore
     from dryheave.report_models import Comparison
@@ -302,9 +302,9 @@ def test_saved_variant_comparison_records_real_failure_improvement_and_selected_
             )
         }
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -381,7 +381,7 @@ def _fixture_grading(tokens: TokenUsage, case_id: str = "a" * 64) -> Grading:
     )
     return Grading(
         run_id="a" * 32,
-        experiment_id="a" * 64,
+        bench_id="a" * 64,
         trial_id="trial-1",
         attempt_id="attempt-1",
         capture_id=None,
@@ -805,7 +805,8 @@ def test_compare_pairs_attempts_only_when_graded_against_the_same_case(
         attempt = _fixture_attempt("attempt-1", result).model_copy(update={"pairing_id": "e" * 64})
         return RunReport(
             run_id=run_id,
-            experiment_id="a" * 64,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
             compatibility_id="f" * 64,
             durable_sequence=1,
             scheduled_trials=1,
@@ -828,7 +829,8 @@ def test_compare_rejects_incompatible_runs_naming_the_simulated_user(store, monk
     def run(run_id: str, compatibility_id: str) -> RunReport:
         return RunReport(
             run_id=run_id,
-            experiment_id="a" * 64,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
             compatibility_id=compatibility_id,
             durable_sequence=1,
             scheduled_trials=0,
@@ -908,7 +910,8 @@ def test_report_derives_group_price_basis_facts_and_counting() -> None:
     report = with_derived(
         RunReport(
             run_id="a" * 32,
-            experiment_id="a" * 64,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
             durable_sequence=1,
             scheduled_trials=6,
             unstarted_trials=(),
@@ -1056,7 +1059,8 @@ def test_group_metrics_restricts_new_summaries_to_the_latest_retained_attempt_pe
     group = with_derived(
         RunReport(
             run_id="a" * 32,
-            experiment_id="a" * 64,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
             durable_sequence=1,
             scheduled_trials=1,
             unstarted_trials=(),
@@ -1138,7 +1142,8 @@ def test_portable_report_without_optional_group_fields_loads_them_defaulted(stor
         "schema_version": 2,
         "kind": "run-report",
         "run_id": "a" * 32,
-        "experiment_id": "a" * 64,
+        "created_at": "2026-12-12T00:00:00Z",
+        "bench_id": "a" * 64,
         "compatibility_id": None,
         "durable_sequence": 0,
         "scheduled_trials": None,
@@ -1159,7 +1164,7 @@ def test_portable_report_without_optional_group_fields_loads_them_defaulted(stor
         None,
         None,
     )
-    assert (report.budget, report.floor) == (None, None)
+    assert (report.budget, report.baseline) == (None, None)
     assert (group.cache_read_tokens, group.cache_write_tokens, group.total_input_tokens) == (
         None,
         None,
@@ -1226,7 +1231,8 @@ def test_report_derives_agent_topline_per_attempt_and_variant_from_latest_attemp
     report = with_derived(
         RunReport(
             run_id="a" * 32,
-            experiment_id="a" * 64,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
             durable_sequence=1,
             scheduled_trials=2,
             unstarted_trials=(),
@@ -1433,26 +1439,26 @@ JUDGE = RoleRecipe(
 )
 
 
-def _bare_report(experiment_id: str, run_id: str = "a" * 32, versions=()) -> RunReport:
+def _bare_report(bench_id: str, run_id: str = "a" * 32, versions=()) -> RunReport:
     return RunReport.model_construct(
         run_id=run_id,
-        experiment_id=experiment_id,
+        bench_id=bench_id,
         groups=(GroupMetrics.model_construct(price_basis=PriceBasis(versions=versions)),),
     )
 
 
 def test_run_setups_read_the_frozen_case_roles_and_variant_profiles(store, benchmark):
-    identifier = create_experiment(
+    identifier = create_bench(
         store, benchmark.model_copy(update={"scoring": ScoringConfig(judge=JUDGE)})
     )
-    experiment = load_experiment(store, identifier)
+    bench = load_bench(store, identifier)
     (setup,) = run_setups(store, [_bare_report(identifier, versions=("v1",))])
-    assert setup.case_ids == experiment.case_ids
+    assert setup.case_ids == bench.case_ids
     assert setup.variants["base"].status == "configured"
-    assert setup.variants["base"].identity == experiment.variants[0].profile_id
+    assert setup.variants["base"].identity == bench.variants[0].profile_id
     assert (setup.simulated_user.kind, setup.simulated_user.identity) == (
         "scripted",
-        experiment.simulated_user_id,
+        bench.simulated_user_id,
     )
     judge = ModelSetup(
         status="configured",
@@ -1468,7 +1474,7 @@ def test_run_setups_read_the_frozen_case_roles_and_variant_profiles(store, bench
 
 def test_run_setups_show_no_done_check_judge_when_its_budget_disables_done_checks(store, benchmark):
     disabled = JUDGE.model_copy(update={"budget": RoleBudget(max_calls=0)})
-    identifier = create_experiment(
+    identifier = create_bench(
         store, benchmark.model_copy(update={"scoring": ScoringConfig(judge=disabled)})
     )
     (setup,) = run_setups(store, [_bare_report(identifier)])
@@ -1476,16 +1482,16 @@ def test_run_setups_show_no_done_check_judge_when_its_budget_disables_done_check
     assert setup.done_check_judge == ModelSetup(status="none")
 
 
-def test_run_setups_mark_a_missing_experiment_unavailable_with_its_reason(store):
+def test_run_setups_mark_a_missing_bench_unavailable_with_its_reason(store):
     (setup,) = run_setups(store, [_bare_report("f" * 64)])
     assert setup.case_ids is None
     assert setup.simulated_user.status == "unavailable"
-    assert setup.issues[0].startswith("Experiment " + "f" * 64)
+    assert setup.issues[0].startswith("Bench " + "f" * 64)
 
 
 def test_run_setups_record_an_unloadable_profile_as_an_issue(store, benchmark, monkeypatch):
-    identifier = create_experiment(store, benchmark)
-    profile_id = load_experiment(store, identifier).variants[0].profile_id
+    identifier = create_bench(store, benchmark)
+    profile_id = load_bench(store, identifier).variants[0].profile_id
 
     def unloadable(_store, _reference):
         raise DryheaveError("profile corrupt")
@@ -1496,18 +1502,18 @@ def test_run_setups_record_an_unloadable_profile_as_an_issue(store, benchmark, m
     assert setup.issues == (f"Profile {profile_id}: profile corrupt",)
 
 
-def test_run_setups_load_a_shared_experiment_once(store, benchmark, monkeypatch):
-    identifier = create_experiment(store, benchmark)
+def test_run_setups_load_a_shared_bench_once(store, benchmark, monkeypatch):
+    identifier = create_bench(store, benchmark)
     from dryheave import reports
 
     inspected = []
-    original = reports.inspect_experiment
+    original = reports.inspect_bench
 
     def counting(store_, reference):
         inspected.append(reference)
         return original(store_, reference)
 
-    monkeypatch.setattr(reports, "inspect_experiment", counting)
+    monkeypatch.setattr(reports, "inspect_bench", counting)
     setups = run_setups(
         store, [_bare_report(identifier, "1" * 32), _bare_report(identifier, "2" * 32)]
     )
@@ -1516,33 +1522,33 @@ def test_run_setups_load_a_shared_experiment_once(store, benchmark, monkeypatch)
 
 
 @pytest.mark.integration
-def test_report_joins_a_matching_pilot_as_a_floor_variant_with_its_budget(store, graded_benchmark):
+def test_report_joins_a_matching_baseline_as_a_baseline_row_with_its_budget(
+    store, graded_benchmark
+):
     from dryheave.runner_models import RunBudget
 
-    experiment_id = create_experiment(store, graded_benchmark)
-    pilot = run_experiment(
-        store, experiment_id, options=RunOptions(mode="offline-fixture"), host=HOST
-    )
-    grade_run(store, pilot.run_id)
+    bench_id = create_bench(store, graded_benchmark)
+    baseline = run_bench(store, bench_id, options=RunOptions(mode="offline-fixture"), host=HOST)
+    grade_run(store, baseline.run_id)
     budget = RunBudget(max_turns=8, max_user_replies=8, max_done_checks=5)
-    bench = run_experiment(
+    bench = run_bench(
         store,
-        experiment_id,
-        options=RunOptions(mode="offline-fixture", budget=budget, pilot_run=pilot.run_id),
+        bench_id,
+        options=RunOptions(mode="offline-fixture", budget=budget, baseline_run=baseline.run_id),
         host=HOST,
     )
     report = report_run(store, bench.run_id)
     assert report.budget == budget
-    assert report.floor is not None
+    assert report.baseline is not None
     variant = report.groups[0].variant
-    assert (report.floor.run_id, report.floor.label, report.floor.budget) == (
-        pilot.run_id,
+    assert (report.baseline.run_id, report.baseline.label, report.baseline.budget) == (
+        baseline.run_id,
         f"{variant} (n=1)",
         RunBudget(),
     )
-    assert report.floor.group.counted_passes == 1
+    assert report.baseline.group.counted_passes == 1
 
-    other = create_experiment(
+    other = create_bench(
         store,
         graded_benchmark.model_copy(
             update={
@@ -1552,10 +1558,10 @@ def test_report_joins_a_matching_pilot_as_a_floor_variant_with_its_budget(store,
             }
         ),
     )
-    mismatched = run_experiment(
+    mismatched = run_bench(
         store,
         other,
-        options=RunOptions(mode="offline-fixture", pilot_run=pilot.run_id),
+        options=RunOptions(mode="offline-fixture", baseline_run=baseline.run_id),
         host=HOST,
     )
-    assert report_run(store, mismatched.run_id).floor is None
+    assert report_run(store, mismatched.run_id).baseline is None

@@ -6,8 +6,7 @@ from pathlib import Path
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
-from dryheave.authoring_catalog import read_catalog, voice_ids
-from dryheave.bench import JUDGE_BUDGET, claude_role_recipe, parse_role
+from dryheave.bench_run import JUDGE_BUDGET, claude_role_recipe, parse_role
 from dryheave.case_file import CASE_FILE, PATCH_FILE_LIMIT, SOURCE_FILE, case_root
 from dryheave.cases import (
     check_case_folder,
@@ -20,6 +19,7 @@ from dryheave.commits import session_starting_commit
 from dryheave.commits_cli import register_commit_survey
 from dryheave.errors import CancelledError, ConflictError, InputError, NotFoundError
 from dryheave.filesystem import atomic_write, read_bytes
+from dryheave.log_catalog import read_catalog, voice_ids
 from dryheave.logs.base import ImportLimits, Session, candidates
 from dryheave.logs.service import AGENT_CHOICES, discover_sources, import_session, parser_for
 from dryheave.mining import user_message_profile
@@ -138,7 +138,7 @@ def _draft_target(args: argparse.Namespace, workspace: Workspace | None, session
 def _voices(workspace: Workspace | None) -> dict[str, str]:
     if workspace is None:
         return {}
-    return voice_ids(read_catalog(workspace.path("authoring")))
+    return voice_ids(read_catalog(workspace.path("logs")))
 
 
 def _draft_voice(args: argparse.Namespace, workspace: Workspace | None) -> str:

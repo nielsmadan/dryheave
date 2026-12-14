@@ -38,14 +38,14 @@ GIT_COMMIT_MODES: tuple[GitCommitMode, ...] = ("ask", "auto", "off")
 
 class WorkspaceConfig(StrictModel):
     schema_version: Literal[3] = 3
-    authoring: str = ".dryheave/authoring"
+    logs: str = ".dryheave/logs"
     store: str = ".dryheave/store"
-    runtime: str = ".dryheave/rt"
+    running: str = ".dryheave/running"
     skills: str = ".agents/skills"
     tui_test: str | None = None
     git_commit: GitCommitMode = "ask"
 
-    @field_validator("authoring", "store", "runtime", "skills", "tui_test")
+    @field_validator("logs", "store", "running", "skills", "tui_test")
     @classmethod
     def valid_path(cls, value: str | None) -> str | None:
         if value is None:
@@ -72,7 +72,7 @@ class WorkspaceDirectoryOwnership(StrictModel):
     schema_version: Literal[1] = 1
     owner: Literal["dryheave"] = "dryheave"
     workspace_id: RunId
-    role: Literal["authoring", "store", "runtime"]
+    role: Literal["logs", "store", "running"]
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,7 @@ class Workspace:
     root: Path
     config: WorkspaceConfig
 
-    def path(self, role: Literal["authoring", "store", "runtime", "skills"]) -> Path:
+    def path(self, role: Literal["logs", "store", "running", "skills"]) -> Path:
         configured: str = getattr(self.config, role)
         return (self.root / configured).absolute()
 
@@ -149,11 +149,17 @@ def read_workspace(root: Path) -> Workspace:
     return workspace
 
 
+OLDER_DEFAULTS = {
+    "authoring": ".dryheave/authoring",
+    "store": ".dryheave/store",
+    "runtime": ".dryheave/rt",
+}
+
+
 def _older_paths(root: Path, value: dict[str, Any]) -> tuple[Path, ...]:
-    defaults = WorkspaceConfig()
     directories = (
-        configured if isinstance(configured := value.get(role), str) else getattr(defaults, role)
-        for role in ("authoring", "store", "runtime")
+        configured if isinstance(configured := value.get(role), str) else default
+        for role, default in OLDER_DEFAULTS.items()
     )
     return (
         root.absolute() / CONFIG_FILE,
@@ -204,7 +210,7 @@ def initialized_workspace(
 
 
 def _validate_paths(workspace: Workspace) -> None:
-    paths = [workspace.path(role) for role in ("authoring", "store", "runtime", "skills")]
+    paths = [workspace.path(role) for role in ("logs", "store", "running", "skills")]
     for path in paths:
         _safe_directory(path)
         if path == workspace.root or workspace.root.is_relative_to(path):
@@ -300,7 +306,7 @@ def _planned_config(
     mode = git_commit or config.git_commit
     if runtime_root is not None:
         config = WorkspaceConfig.model_validate(
-            config.model_dump() | {"runtime": str(runtime_root)}
+            config.model_dump() | {"running": str(runtime_root)}
         )
     if tui_test is not None:
         config = WorkspaceConfig.model_validate(config.model_dump() | {"tui_test": str(tui_test)})
@@ -310,7 +316,7 @@ def _planned_config(
         )
     workspace = Workspace(root, config.model_copy(update={"git_commit": mode}))
     _validate_paths(workspace)
-    validate_runtime_root(workspace.path("runtime"))
+    validate_runtime_root(workspace.path("running"))
     return owned, existing, workspace
 
 
@@ -332,7 +338,7 @@ def _initialize_locked(
         else WorkspaceOwnership(workspace_id=uuid4().hex, config=config)
     )
     missing: list[tuple[Path, WorkspaceDirectoryOwnership]] = []
-    for role in ("authoring", "store", "runtime"):
+    for role in ("logs", "store", "running"):
         marker = WorkspaceDirectoryOwnership.model_validate(
             {"workspace_id": ownership.workspace_id, "role": role}
         )

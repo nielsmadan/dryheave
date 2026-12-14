@@ -6,26 +6,26 @@ import psutil
 import pytest
 
 from conftest import HOST, judged_case_benchmark
+from dryheave.benches import create_bench, load_bench
 from dryheave.cases import load_frozen_case
 from dryheave.drivers.models import ProcessIdentity
-from dryheave.experiments import create_experiment, load_experiment
 from dryheave.journals import RunStore
 from dryheave.models import TrialStage
 from dryheave.repositories import materialize_repository
-from dryheave.runner import load_capture, run_experiment
+from dryheave.runner import load_capture, run_bench
 from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
 
 
 @pytest.mark.integration
 def test_recovery_stops_only_recorded_process_identity_before_capture(store, benchmark):
-    identifier = create_experiment(store, benchmark)
-    experiment = load_experiment(store, identifier)
+    identifier = create_bench(store, benchmark)
+    bench = load_bench(store, identifier)
     run_id = RunStore(store.root).create(identifier)
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
         execution.configure(RunOptions(mode="offline-fixture"))
-        state = execution.reserve(experiment.trials[0].trial_id)
+        state = execution.reserve(bench.trials[0].trial_id)
         root = execution.attempt_root(state) / "workspace"
         materialize_repository(store, load_frozen_case(store, "task").source.repository, root)
         writer = subprocess.Popen(
@@ -56,7 +56,7 @@ def test_recovery_stops_only_recorded_process_identity_before_capture(store, ben
             writer.wait()
             raise
     try:
-        result = run_experiment(store, resume=run_id, host=HOST)
+        result = run_bench(store, resume=run_id, host=HOST)
         writer.wait(timeout=3)
         capture = load_capture(store, result.pending_grading[0])
         assert capture.cleanup.known_writers_stopped
@@ -80,8 +80,8 @@ def test_recovered_interrupted_attempt_carries_its_feedback_progress(
     from dryheave.runner_models import FeedbackEvent, FeedbackRecord
 
     benchmark, _ = judged_case_benchmark(store, graded_benchmark, tmp_path)
-    identifier = create_experiment(store, benchmark)
-    experiment = load_experiment(store, identifier)
+    identifier = create_bench(store, benchmark)
+    bench = load_bench(store, identifier)
     run_id = RunStore(store.root).create(identifier)
     event = FeedbackEvent(
         follow_up_id="i-1",
@@ -94,7 +94,7 @@ def test_recovered_interrupted_attempt_carries_its_feedback_progress(
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
         execution.configure(RunOptions(mode="offline-fixture", follow_ups=True))
-        state = execution.reserve(experiment.trials[0].trial_id)
+        state = execution.reserve(bench.trials[0].trial_id)
         execution.save(state.model_copy(update={"stage": TrialStage.PREPARING}))
         execution.record(
             state,
@@ -104,7 +104,7 @@ def test_recovered_interrupted_attempt_carries_its_feedback_progress(
         execution.save(
             execution.attempts[state.attempt_id].model_copy(update={"follow_up_position": 0})
         )
-    result = run_experiment(store, resume=run_id, host=HOST)
+    result = run_bench(store, resume=run_id, host=HOST)
     capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "interrupted"
     assert capture.interaction_coverage == "partial"
@@ -120,8 +120,8 @@ def test_a_done_check_intent_without_a_result_is_recovered_as_unknown(
     from dryheave.judges import DoneCheck, FactJudgment
 
     benchmark, _ = judged_case_benchmark(store, graded_benchmark, tmp_path)
-    identifier = create_experiment(store, benchmark)
-    experiment = load_experiment(store, identifier)
+    identifier = create_bench(store, benchmark)
+    bench = load_bench(store, identifier)
     run_id = RunStore(store.root).create(identifier)
     private = store.root / "scratch" / "inspection-left-behind"
     finished = DoneCheck(
@@ -139,7 +139,7 @@ def test_a_done_check_intent_without_a_result_is_recovered_as_unknown(
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
         execution.configure(RunOptions(mode="offline-fixture", follow_ups=True))
-        state = execution.reserve(experiment.trials[0].trial_id)
+        state = execution.reserve(bench.trials[0].trial_id)
         execution.save(state.model_copy(update={"stage": TrialStage.PREPARING}))
         for done_check_id, turn in (("i-1", 2), ("i-2", 3)):
             execution.record(
@@ -149,7 +149,7 @@ def test_a_done_check_intent_without_a_result_is_recovered_as_unknown(
             )
             if done_check_id == "i-1":
                 execution.record(state, "done-check", finished.model_dump(mode="json"))
-    result = run_experiment(store, resume=run_id, host=HOST)
+    result = run_bench(store, resume=run_id, host=HOST)
     capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "interrupted"
     records = done_check_records(RunStore(store.root).inspect(run_id).events, capture.attempt_id)

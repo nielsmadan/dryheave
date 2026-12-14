@@ -126,8 +126,8 @@ evidence and triage. A case's `voice` resolves through the catalog name, then th
 from dryheave.journals import RunStore
 
 runs = RunStore(store.root)
-run_id = runs.create(experiment_id)
-with runs.open(run_id, experiment_id=experiment_id) as journal:
+run_id = runs.create(bench_id)
+with runs.open(run_id, bench_id=bench_id) as journal:
     with store.native_lock():
         journal.append(
             "launch-intent",
@@ -138,8 +138,8 @@ with runs.open(run_id, experiment_id=experiment_id) as journal:
         journal.checkpoint({"stage": "launching"})
 ```
 
-The run service verifies/freezes the experiment before `RunStore.create`. The
-journal layer validates and pins the experiment ID without depending on a domain
+The run service verifies/freezes the bench before `RunStore.create`. The
+journal layer validates and pins the bench ID without depending on a domain
 service. `runs/<run-id>/metadata.json` contains this ID and an aware creation time.
 `RunStore.inspect` returns a read-only, hash-validated complete event prefix without
 locking, repairing a tail or trusting a racing checkpoint. Its handle refuses
@@ -183,12 +183,12 @@ and appends a `compacted` event listing them with the bytes freed. The rest of
 is read after grading: reports and the viewer use the journal and stored
 objects, and a regrade rematerializes its grading workspace from the stored
 capture.
-`compaction.prune_checks` deletes `checks/<id>` directories (the evidence a failed
+`compaction.prune_checks` deletes `failed-launches/<id>` directories (the evidence a failed
 `bench` launch check leaves) whose modification time is older than the cutoff, so a
 check still in progress is never touched.
 
 `RunStore.open` holds an exclusive stable run lock for its entire context and
-rejects a conflicting supplied experiment. All writes use the yielded journal.
+rejects a conflicting supplied bench. All writes use the yielded journal.
 `ObjectStore.native_lock` additionally serializes native agent execution across
 all runs in that store. Acquire the run lock first, then the native lock. Locks
 are non-reentrant and fail immediately with `lock_busy`; no stale lockfile deletion
@@ -201,7 +201,7 @@ to 1 MiB and journals to 128 MiB. An append I/O failure invalidates the handle;
 release and reopen it to reconcile the durable journal before taking more actions.
 
 `checkpoint(state)` and `write_result(state)` atomically replace their respective
-JSON files with the run/experiment identity, durable sequence and event hash. Both
+JSON files with the run/bench identity, durable sequence and event hash. Both
 can be read back through `read_checkpoint` / `read_result`. Checkpoints may lag the
 journal after interruption; the caller replays later events. A checkpoint ahead
 of the journal, pointing to another run, or carrying a mismatched hash is corrupt.
@@ -268,7 +268,7 @@ signatures. Immutable input checks and native cheat check remain separate concer
 
 A run with a live-config profile keeps one snapshot per agent beside its journal:
 `runs/<run-id>/live-config/` for Claude and `runs/<run-id>/live-config-codex/` for
-Codex. A `bench` launch check writes the same layout under `checks/<id>/`. Each
+Codex. A `bench` launch check writes the same layout under `failed-launches/<id>/`. Each
 snapshot holds the copied entries, a `manifest.json` (`LiveConfigManifest`) and,
 for Claude only, `state.json` with the shareable part of `.claude.json`. The
 snapshot is staged as a `.partial` sibling and renamed into place once complete;

@@ -375,11 +375,11 @@ only the excerpts that survived.
    PATH`, adding the file first if untracked); in `auto` report `commit.state`
    (`committed`, `nothing_to_commit` or `failed` with its `error`); in `off` say
    nothing.
-   Wording problems found later in a pilot are tested without a new run:
+   Wording problems found later in a baseline are tested without a new run:
    `dryheave replay RUN_ID --attempt ATTEMPT_ID --all-simulated-user --voice NEW_NAME`.
    Pass the voice **name** to `dryheave-generate-problem`, which resolves `default`
    when none is given. A later voice change needs a new name; existing
-   experiments retain their frozen voice.
+   benches retain their frozen voice.
 21. Close with the next step: find a first case with the `dryheave-collect` skill
    (`/dryheave-collect` in Claude Code, `$dryheave-collect` in Codex). Suggest two
    or three sessions from this triage that fit the criteria in that skill's
@@ -464,7 +464,7 @@ repositories into a new, wider selection before the voice is used.
 - A voice was created from the wrong draft or the wrong selection: discard it with
   `dryheave voice delete NAME --expect-revision N --json`, which removes the
   catalog entry and its `voice/NAME` alias. Its frozen voice object stays in the store, so any case or
-  experiment that froze it keeps its original behavior, and the name becomes free
+  bench that froze it keeps its original behavior, and the name becomes free
   again — a later voice of the same name is a different voice, so say which one a
   report describes. Ask before deleting a voice you did not just create.
 - Exact-text or membership rejection: re-read the selected event and preserve its

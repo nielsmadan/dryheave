@@ -7,35 +7,35 @@ from uuid import uuid4
 
 from pydantic import JsonValue
 
-from dryheave.bench import (
+from dryheave.bench_run import (
     CLAUDE_AUTH_VARIABLE,
     JUDGE_BUDGET,
     SIMULATED_USER_BUDGET,
     VariantChoice,
     attempt_progress_lines,
+    baseline_budget,
     bench_draft,
     bench_follow_ups,
     capture_variants,
+    check_baseline_matches,
     check_case,
-    check_pilot_matches,
     check_snapshots,
     claude_role_recipe,
     discard_check,
     launch_check,
     parse_role,
     parse_variant,
-    pilot_budget,
     resumable_run,
     run_budget,
     slash_commands,
     summarize,
     summary_live_config,
 )
+from dryheave.benches import create_bench
 from dryheave.commands import CommandRegistry
 from dryheave.drivers.auth import check_codex_auth
 from dryheave.drivers.base import TransportError
 from dryheave.errors import DryheaveError, InputError, MissingSkillError, SnapshotChangedError
-from dryheave.experiments import create_experiment
 from dryheave.feedback_loop import follow_ups_enabled
 from dryheave.host import HostContext
 from dryheave.journals import RunStore
@@ -43,7 +43,7 @@ from dryheave.models import AgentKind
 from dryheave.report_models import RunReport
 from dryheave.reports import report_run
 from dryheave.result_cli import write_workspace_report
-from dryheave.runner import FollowUpPlan, cancellation_signals, run_experiment, run_status
+from dryheave.runner import FollowUpPlan, cancellation_signals, run_bench, run_status
 from dryheave.runner_cli import grade_captured_run
 from dryheave.runner_models import RunBudget, RunOptions
 from dryheave.storage import ObjectStore
@@ -64,7 +64,7 @@ def _progress(message: str) -> None:
 
 def _native_paths(args: argparse.Namespace) -> tuple[Path, Path]:
     workspace: Workspace | None = args.benchmark_workspace
-    runtime_root = args.runtime_root or (workspace.path("runtime") if workspace else None)
+    runtime_root = args.runtime_root or (workspace.path("running") if workspace else None)
     transport = resolve_transport(args.tui_test, workspace)
     if runtime_root is None or transport is None:
         raise InputError(
@@ -85,7 +85,7 @@ def _launch_checks(  # noqa: PLR0913
     plan: FollowUpPlan,
     host: HostContext,
 ) -> None:
-    root = store.root / "checks" / uuid4().hex
+    root = store.root / "failed-launches" / uuid4().hex
     manifests = check_snapshots(root, variants, plan, environment=host.environment, home=host.home)
     commands = slash_commands(plan)
     for name, profile in profiles.items():
@@ -117,7 +117,7 @@ def _launch_checks(  # noqa: PLR0913
 
 def _execute(
     store: ObjectStore,
-    experiment_id: str,
+    bench_id: str,
     resume: str | None,
     options: RunOptions | None,
     *,
@@ -126,9 +126,9 @@ def _execute(
     cancelled = Event()
     with cancellation_signals(cancelled):
         try:
-            summary = run_experiment(
+            summary = run_bench(
                 store,
-                None if resume else experiment_id,
+                None if resume else bench_id,
                 resume=resume,
                 options=options,
                 cancelled=cancelled,
@@ -152,7 +152,7 @@ BUDGET_FLAGS = (
 
 def _budget(args: argparse.Namespace, store: ObjectStore) -> RunBudget:
     given = [flag for name, flag in BUDGET_FLAGS if getattr(args, name) is not None]
-    if args.budget_from is None:
+    if args.budget_from_baseline is None:
         defaults = RunBudget().model_dump()
         return run_budget(
             **{
@@ -161,8 +161,8 @@ def _budget(args: argparse.Namespace, store: ObjectStore) -> RunBudget:
             }
         )
     if given:
-        raise InputError(f"--budget-from derives the budget; drop {', '.join(given)}.")
-    derived = pilot_budget(store, args.budget_from)
+        raise InputError(f"--budget-from-baseline derives the budget; drop {', '.join(given)}.")
+    derived = baseline_budget(store, args.budget_from_baseline)
     _progress(derived.describe())
     return derived.budget
 
@@ -226,16 +226,20 @@ def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
         repetitions=args.repetitions,
         seed=args.seed,
     )
-    experiment_id = create_experiment(store, draft)
-    if args.budget_from is not None:
-        check_pilot_matches(
+    bench_id = create_bench(store, draft)
+    if args.budget_from_baseline is not None:
+        check_baseline_matches(
             store,
-            args.budget_from,
-            experiment_id,
+            args.budget_from_baseline,
+            bench_id,
             follow_ups=args.follow_ups and budget.max_done_checks > 0,
         )
     previous = resumable_run(
-        store, experiment_id, follow_ups=args.follow_ups, budget=budget, pilot_run=args.budget_from
+        store,
+        bench_id,
+        follow_ups=args.follow_ups,
+        budget=budget,
+        baseline_run=args.budget_from_baseline,
     )
     options = RunOptions(
         mode="native",
@@ -243,7 +247,7 @@ def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
         transport=str(paths[1]),
         follow_ups=args.follow_ups,
         budget=budget,
-        pilot_run=args.budget_from,
+        baseline_run=args.budget_from_baseline,
     )
     if previous is not None and previous.finished and not (args.new_run or args.check_only):
         _progress(f"run {previous.run_id} already finished; pass --new-run to spend on another")
@@ -256,19 +260,19 @@ def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
                 profiles,
                 paths,
                 follow_ups=follow_ups_enabled(options),
-                plan=bench_follow_ups(store, experiment_id, options),
+                plan=bench_follow_ups(store, bench_id, options),
                 host=host,
             )
         if args.check_only:
             return {
-                "experiment_id": experiment_id,
+                "bench_id": bench_id,
                 "profiles": dict(profiles),
                 "launch_check": "ready",
             }
         resume = None if previous is None or args.new_run else previous.run_id
         run_id = _execute(
             store,
-            experiment_id,
+            bench_id,
             resume,
             None
             if resume is not None and previous is not None and previous.configured
@@ -284,7 +288,7 @@ def _bench(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]
     workspace: Workspace | None = args.benchmark_workspace
     return _checkpoint_report(store, workspace, report) | {
         "run_id": run_id,
-        "experiment_id": experiment_id,
+        "bench_id": bench_id,
         "profiles": dict(profiles),
         "live_config": summary_live_config(journal.events),
         "results": summarize(report, stop_reasons),
@@ -343,10 +347,10 @@ def register_bench(registry: CommandRegistry) -> None:
         f"the simulated user is done ends the attempt (default {defaults.max_done_checks}).",
     )
     parser.add_argument(
-        "--budget-from",
-        metavar="PILOT_RUN",
-        help="Derive turns, simulated user replies and done checks from a passed pilot run: "
-        "ceil(used x 1.5) + 5 each. The pilot then joins the summary as a floor variant.",
+        "--budget-from-baseline",
+        metavar="BASELINE_RUN",
+        help="Derive turns, simulated user replies and done checks from a passed baseline run: "
+        "ceil(used x 1.5) + 5 each. The baseline run then joins the summary as a baseline row.",
     )
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)

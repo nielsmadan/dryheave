@@ -4,17 +4,17 @@ from pathlib import Path
 import pytest
 
 from conftest import HOST
+from dryheave.benches import create_bench
 from dryheave.cli import main
 from dryheave.errors import InputError
-from dryheave.experiments import create_experiment
-from dryheave.runner import load_capture, run_experiment
+from dryheave.runner import load_capture, run_bench
 from dryheave.runner_models import RunOptions
 from dryheave.workspaces import Workspace, WorkspaceConfig, resolve_transport
 
 
 @pytest.mark.integration
 def test_grade_convenience_completes_existing_pipeline(store, graded_benchmark, capsys):
-    identifier = create_experiment(store, graded_benchmark)
+    identifier = create_bench(store, graded_benchmark)
     common = ["--store", str(store.root), "--json"]
     assert main([*common, "run", identifier, "--mode", "offline-fixture", "--grade"]) == 0
     data = json.loads(capsys.readouterr().out)["data"]
@@ -28,7 +28,7 @@ def test_grade_convenience_completes_existing_pipeline(store, graded_benchmark, 
 
 @pytest.mark.integration
 def test_run_follow_up_and_done_check_flags_reach_run_options(store, benchmark, capsys):
-    identifier = create_experiment(store, benchmark)
+    identifier = create_bench(store, benchmark)
     common = ["--store", str(store.root), "--json"]
     run = [*common, "run", identifier, "--mode", "offline-fixture"]
     assert main([*run, "--follow-ups", "--max-done-checks", "0"]) == 0
@@ -39,9 +39,9 @@ def test_run_follow_up_and_done_check_flags_reach_run_options(store, benchmark, 
 
 @pytest.mark.integration
 def test_status_rejects_grading(store, benchmark, capsys):
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -60,7 +60,7 @@ def test_status_rejects_grading(store, benchmark, capsys):
 def test_grade_guard_preserves_run_identity_without_spending(
     store, graded_run, capsys, monkeypatch, failure
 ):
-    identifier = graded_run.experiment_id
+    identifier = graded_run.bench_id
     summary = graded_run
     capture = load_capture(store, summary.attempts[0].capture_id)
     if failure == "unstarted":
@@ -87,7 +87,7 @@ def test_grade_guard_preserves_run_identity_without_spending(
     def grade(*_args, **_kwargs):
         pytest.fail("Guarded incomplete execution must not start grading.")
 
-    monkeypatch.setattr("dryheave.runner_cli.run_experiment", launch)
+    monkeypatch.setattr("dryheave.runner_cli.run_bench", launch)
     monkeypatch.setattr("dryheave.runner_cli.load_capture", lambda *_args: capture)
     monkeypatch.setattr("dryheave.runner_cli.grade_run", grade)
     assert (
@@ -114,8 +114,8 @@ def test_grade_guard_preserves_run_identity_without_spending(
 def test_grade_guard_reserves_an_executed_run_before_refusing_it(
     store, benchmark, capsys, monkeypatch
 ):
-    identifier = create_experiment(store, benchmark)
-    summary = run_experiment(
+    identifier = create_bench(store, benchmark)
+    summary = run_bench(
         store,
         identifier,
         options=RunOptions(mode="offline-fixture"),
@@ -128,7 +128,7 @@ def test_grade_guard_reserves_an_executed_run_before_refusing_it(
     def grade(*_args, **_kwargs):
         pytest.fail("Guarded incomplete execution must not start grading.")
 
-    monkeypatch.setattr("dryheave.runner_cli.run_experiment", lambda *_args, **_kwargs: guarded)
+    monkeypatch.setattr("dryheave.runner_cli.run_bench", lambda *_args, **_kwargs: guarded)
     monkeypatch.setattr("dryheave.runner_cli.load_capture", lambda *_args: capture)
     monkeypatch.setattr("dryheave.runner_cli.grade_run", grade)
     assert (
@@ -156,15 +156,15 @@ def test_grade_guard_reserves_an_executed_run_before_refusing_it(
 def test_grading_failure_keeps_run_id_and_recovery_command(
     store, benchmark, capsys, monkeypatch, error
 ):
-    identifier = create_experiment(store, benchmark)
-    summary = run_experiment(
+    identifier = create_bench(store, benchmark)
+    summary = run_bench(
         store,
         identifier,
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
     assert capsys.readouterr().err == f"dryheave run reserved: {summary.run_id}\n"
-    monkeypatch.setattr("dryheave.runner_cli.run_experiment", lambda *_args, **_kwargs: summary)
+    monkeypatch.setattr("dryheave.runner_cli.run_bench", lambda *_args, **_kwargs: summary)
 
     def grade(*_args, **_kwargs):
         raise error
@@ -205,8 +205,8 @@ def test_transport_resolution_precedence_is_explicit_then_config_then_path(tmp_p
 def test_new_cli_run_freezes_transport_and_resume_does_not_resolve_defaults(
     store, benchmark, tmp_path, monkeypatch, capsys
 ):
-    identifier = create_experiment(store, benchmark)
-    summary = run_experiment(
+    identifier = create_bench(store, benchmark)
+    summary = run_bench(
         store,
         identifier,
         options=RunOptions(mode="offline-fixture"),
@@ -214,7 +214,7 @@ def test_new_cli_run_freezes_transport_and_resume_does_not_resolve_defaults(
     )
     runtime = (Path(".cache") / "rt").absolute()
     (tmp_path / "dryheave.toml").write_text(
-        f"store = {json.dumps(str(store.root))}\nruntime = {json.dumps(str(runtime))}\ntui_test = 'tools/tui-test'\n"
+        f"store = {json.dumps(str(store.root))}\nrunning = {json.dumps(str(runtime))}\ntui_test = 'tools/tui-test'\n"
     )
     seen = []
 
@@ -223,7 +223,7 @@ def test_new_cli_run_freezes_transport_and_resume_does_not_resolve_defaults(
         return summary
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("dryheave.runner_cli.run_experiment", launch)
+    monkeypatch.setattr("dryheave.runner_cli.run_bench", launch)
     assert main(["run", identifier, "--json"]) == 0
     capsys.readouterr()
     assert seen[-1].transport == str(tmp_path / "tools/tui-test")

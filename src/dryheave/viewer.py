@@ -5,6 +5,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Literal
 
+from dryheave.bench_models import FrozenBench
 from dryheave.case_file import DEFAULT_RUBRIC_IDS, metric_command, verifier_command
 from dryheave.cases import (
     FrozenCase,
@@ -19,7 +20,6 @@ from dryheave.cases import (
     solution_patch,
 )
 from dryheave.errors import DryheaveError, InputError, IntegrityError, LimitError, NotFoundError
-from dryheave.experiment_models import FrozenExperiment
 from dryheave.journals import RunStore
 from dryheave.judges import JudgeResponse
 from dryheave.models import (
@@ -284,7 +284,7 @@ class ViewerService:
             return RunRow(run_id=run_id, error="unreadable"), 0
         return RunRow(
             run_id=run_id,
-            experiment_id=prefix.metadata.experiment_id,
+            bench_id=prefix.metadata.bench_id,
             created_at=prefix.metadata.created_at,
             durable_sequence=None if prefix.truncated else len(prefix.events),
             observed_events=len(prefix.events),
@@ -326,7 +326,7 @@ class ViewerService:
         journal = execution.journal
         return RunProgress(
             run_id=run_id,
-            experiment_id=journal.metadata.experiment_id,
+            bench_id=journal.metadata.bench_id,
             created_at=journal.metadata.created_at,
             durable_sequence=journal.sequence,
             mode=execution.options.mode if execution.options else None,
@@ -857,10 +857,8 @@ class ViewerService:
         case_ids: tuple[str, ...] = ()
         input_error = None
         try:
-            experiment = self.store.read_payload(
-                metadata.experiment_id, FrozenExperiment, kind=ObjectKind.EXPERIMENT
-            )
-            case_ids = experiment.case_ids
+            bench = self.store.read_payload(metadata.bench_id, FrozenBench, kind=ObjectKind.BENCH)
+            case_ids = bench.case_ids
         except DryheaveError as error:
             input_error = _failure(error)[1]
         budget = self.max_verified_red_green
@@ -877,7 +875,7 @@ class ViewerService:
             red_green[case_id] = entries
         return RedGreenView(
             run_id=run_id,
-            experiment_id=metadata.experiment_id,
+            bench_id=metadata.bench_id,
             input_error=input_error,
             red_green=red_green,
             unreadable_cases=tuple(unreadable),

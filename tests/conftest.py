@@ -11,8 +11,8 @@ from uuid import uuid4
 
 import pytest
 
+from dryheave.bench_models import BenchSpec
 from dryheave.drivers.models import Screen
-from dryheave.experiment_models import ExperimentDraft
 from dryheave.host import HostContext
 from dryheave.models import AgentKind, CommandSpec, StrictModel
 from dryheave.profile_models import (
@@ -682,10 +682,10 @@ def replace_criteria(case, phase, *criteria):
 VERIFIER_SCRIPT = 'print("PRIVATE_VERIFIER_SENTINEL")\n'
 
 
-def build_benchmark(store, historical_repo, root: Path) -> ExperimentDraft:
+def build_benchmark(store, historical_repo, root: Path) -> BenchSpec:
+    from dryheave.bench_models import FixtureTurn, VariantSpec
     from dryheave.case_file import Criterion, Phase, Verifier
     from dryheave.cases import check_case_folder, draft_case, put_frozen_case
-    from dryheave.experiment_models import FixtureTurn, VariantSpec
     from dryheave.logs.service import import_session
     from dryheave.repositories import capture_repository
     from dryheave.role_models import RoleRecipe, ScriptStep, SimulatedUserDecision
@@ -744,7 +744,7 @@ def build_benchmark(store, historical_repo, root: Path) -> ExperimentDraft:
     profile = capture_profile(store, CaptureSpec(recipe=profile_recipe()))
     store.set_alias("task", case_id)
     store.set_alias("agent", profile)
-    return ExperimentDraft(
+    return BenchSpec(
         name="Greeting",
         cases=("task",),
         variants=(VariantSpec(name="base", profile="agent"),),
@@ -805,7 +805,7 @@ SOLUTION_PATCH = (
 )
 
 
-def build_graded_benchmark(store, benchmark) -> ExperimentDraft:
+def build_graded_benchmark(store, benchmark) -> BenchSpec:
     from dryheave.cases import load_frozen_case
 
     case_id = store.resolve(benchmark.cases[0])
@@ -844,13 +844,13 @@ FIRST_SHOT = RunOptions(mode="offline-fixture", budget=RunBudget(max_done_checks
 
 
 def build_graded_run(store, graded_benchmark) -> RunSummary:
-    from dryheave.experiments import create_experiment
+    from dryheave.benches import create_bench
     from dryheave.grading import grade_run
-    from dryheave.runner import run_experiment
+    from dryheave.runner import run_bench
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -859,9 +859,9 @@ def build_graded_run(store, graded_benchmark) -> RunSummary:
 
 
 def build_hostile_run(store, graded_benchmark) -> tuple[str, str]:
-    from dryheave.experiments import create_experiment
+    from dryheave.benches import create_bench
     from dryheave.grading import grade_run
-    from dryheave.runner import run_experiment
+    from dryheave.runner import run_bench
 
     case_id = store.resolve(graded_benchmark.cases[0])
     files = {}
@@ -898,9 +898,9 @@ def build_hostile_run(store, graded_benchmark) -> tuple[str, str]:
             ),
         }
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -949,8 +949,8 @@ print(json.dumps({"judgments": judgments, "other_problems": answer.get("other_pr
 def judged_case_benchmark(store, graded_benchmark, tmp_path):
     import json as jsonlib
 
+    from dryheave.bench_models import ScoringConfig
     from dryheave.case_file import AfterRunCriterion, Metric
-    from dryheave.experiment_models import ScoringConfig
     from dryheave.models import CommandSpec
     from dryheave.role_models import RoleRecipe
 
@@ -1101,7 +1101,7 @@ FIX_REPLY = "When I greet someone there is no comma after Hello."
 
 
 def broken_then_fixed(benchmark, *, max_calls=4):
-    from dryheave.experiment_models import FixtureTurn
+    from dryheave.bench_models import FixtureTurn
     from dryheave.role_models import RoleBudget, ScriptStep, SimulatedUserDecision
 
     broken = benchmark.fixture[1].model_copy(update={"files": {"added.txt": "new task file\n"}})
@@ -1379,8 +1379,8 @@ class Baseline:
     source: Path
     commits: tuple[str, str, str]
     stores: dict[str, Path]
-    benchmark: ExperimentDraft
-    graded_benchmark: ExperimentDraft
+    benchmark: BenchSpec
+    graded_benchmark: BenchSpec
     graded_run: RunSummary
     red_green_checked: str
     hostile_run: tuple[str, str]
@@ -1471,14 +1471,14 @@ def historical_repo(tmp_path: Path, request) -> tuple[Path, str, str, str]:
 
 
 @pytest.fixture
-def benchmark(store, tmp_path: Path, request) -> ExperimentDraft:
+def benchmark(store, tmp_path: Path, request) -> BenchSpec:
     if rebuilds_repository(request):
         return build_benchmark(store, request.getfixturevalue("historical_repo"), tmp_path)
     return request.getfixturevalue("baseline").benchmark
 
 
 @pytest.fixture
-def graded_benchmark(store, benchmark, request) -> ExperimentDraft:
+def graded_benchmark(store, benchmark, request) -> BenchSpec:
     if rebuilds_repository(request):
         return build_graded_benchmark(store, benchmark)
     return request.getfixturevalue("baseline").graded_benchmark

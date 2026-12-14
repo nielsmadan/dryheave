@@ -236,10 +236,10 @@ def test_direct_executable_hidden_entrypoint_is_trusted(store, graded_benchmark,
 def test_single_byte_markers_check_freeze_and_grade_with_retained_metadata(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.experiments import create_experiment
+    from dryheave.benches import create_bench
     from dryheave.grading import grade_run
     from dryheave.integrity import load_grading
-    from dryheave.runner import run_experiment
+    from dryheave.runner import run_bench
     from dryheave.runner_models import RunOptions
 
     case_id = graded_benchmark.cases[0]
@@ -275,9 +275,9 @@ def test_single_byte_markers_check_freeze_and_grade_with_retained_metadata(
         assert store.read_blob(record.evidence_id, stdout) == marker
     frozen = freeze_case(store, folder, {}, name="greeting")
     assert load_frozen_case(store, frozen).red_green_id == identifier
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark.model_copy(update={"cases": (frozen,)})),
+        create_bench(store, graded_benchmark.model_copy(update={"cases": (frozen,)})),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -786,18 +786,18 @@ def test_native_lock_prevents_red_green_execution(store, graded_benchmark, tmp_p
 def test_hard_interrupted_initial_publication_allows_later_native_progress(
     store, graded_benchmark, tmp_path, action
 ):
-    from dryheave.experiments import create_experiment
+    from dryheave.benches import create_bench
     from dryheave.grading import grade_run
     from dryheave.integrity import load_grading
-    from dryheave.runner import run_experiment
+    from dryheave.runner import run_bench
     from dryheave.runner_models import RunOptions
 
     folder = folder_for(store, tmp_path, graded_benchmark.cases[0])
-    experiment = create_experiment(store, graded_benchmark)
+    bench = create_bench(store, graded_benchmark)
     summary = (
-        run_experiment(
+        run_bench(
             store,
-            experiment,
+            bench,
             options=RunOptions(mode="offline-fixture"),
             host=HOST,
         )
@@ -832,9 +832,9 @@ def test_hard_interrupted_initial_publication_allows_later_native_progress(
     if action == "red-green":
         assert load_red_green(store, run_red_green(store, folder, {})).status == "passed"
     elif action == "run":
-        result = run_experiment(
+        result = run_bench(
             store,
-            experiment,
+            bench,
             options=RunOptions(mode="offline-fixture"),
             host=HOST,
         )
@@ -981,17 +981,17 @@ def test_criterion_names_do_not_hide_required_evidence(store, graded_benchmark, 
 def test_unresolved_red_green_recovery_guards_all_native_entrypoints(
     store, graded_benchmark, tmp_path, monkeypatch, action
 ):
-    from dryheave.experiments import create_experiment
+    from dryheave.benches import create_bench
     from dryheave.grading import grade_run
-    from dryheave.runner import run_experiment
+    from dryheave.runner import run_bench
     from dryheave.runner_models import RunOptions
 
     folder = folder_for(store, tmp_path, graded_benchmark.cases[0])
-    experiment = create_experiment(store, graded_benchmark)
+    bench = create_bench(store, graded_benchmark)
     summary = (
-        run_experiment(
+        run_bench(
             store,
-            experiment,
+            bench,
             options=RunOptions(mode="offline-fixture"),
             host=HOST,
         )
@@ -1013,9 +1013,9 @@ def test_unresolved_red_green_recovery_guards_all_native_entrypoints(
         if action == "red-green":
             run_red_green(store, folder, {})
         elif action == "run":
-            run_experiment(
+            run_bench(
                 store,
-                experiment,
+                bench,
                 options=RunOptions(mode="offline-fixture"),
                 host=HOST,
             )
@@ -1057,13 +1057,13 @@ def test_public_cancellation_returns_retry_instruction(
 
 @pytest.mark.integration
 def test_run_export_discloses_unlinked_red_green_evidence(store, graded_benchmark, tmp_path):
-    from dryheave.experiments import create_experiment
-    from dryheave.runner import run_experiment
+    from dryheave.benches import create_bench
+    from dryheave.runner import run_bench
     from dryheave.runner_models import RunOptions
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

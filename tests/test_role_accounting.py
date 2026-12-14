@@ -4,9 +4,9 @@ import sys
 import pytest
 
 from conftest import HOST, with_rubrics
+from dryheave.bench_models import PriceRate, PriceTable, ScoringConfig
+from dryheave.benches import create_bench
 from dryheave.drivers.artifacts import ArtifactWriter
-from dryheave.experiment_models import PriceRate, PriceTable, ScoringConfig
-from dryheave.experiments import create_experiment
 from dryheave.grading import grade_run
 from dryheave.grading_inputs import saved_judge_calls
 from dryheave.journals import RunStore
@@ -14,7 +14,7 @@ from dryheave.models import CommandSpec
 from dryheave.reports import report_run
 from dryheave.role_calls import failure_observation
 from dryheave.role_models import RoleRecipe
-from dryheave.runner import load_capture, run_experiment
+from dryheave.runner import load_capture, run_bench
 from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
 
@@ -89,9 +89,9 @@ def test_failed_roles_retain_observed_metadata_through_durable_report_pricing(
             **({"simulated_user": recipe} if invalid != "judge-ids" else {}),
         }
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -245,11 +245,9 @@ def test_codex_judge_failure_retains_response_settings_and_prices_native_usage(
             ),
         ),
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(
-            store, benchmark.model_copy(update={"cases": (changed,), "scoring": scoring})
-        ),
+        create_bench(store, benchmark.model_copy(update={"cases": (changed,), "scoring": scoring})),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

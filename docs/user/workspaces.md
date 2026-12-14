@@ -10,8 +10,8 @@ dryheave store path
 ```
 
 `init [PATH]` defaults to the current directory. It writes a private
-`dryheave.toml`, a workspace ownership record and private owned authoring, store
-and runtime directories, runs `git init` (unless it is already the top level of a
+`dryheave.toml`, a workspace ownership record and private owned logs, store
+and running directories, runs `git init` (unless it is already the top level of a
 git repository; a workspace nested inside another repository gets its own) and writes a `.gitignore`. It neither scans agent homes nor
 launches a model.
 It then installs the packaged skills into the configured `.agents/skills` (Codex)
@@ -47,9 +47,9 @@ The generated config contains:
 
 ```toml
 schema_version = 3
-authoring = ".dryheave/authoring"
+logs = ".dryheave/logs"
 store = ".dryheave/store"
-runtime = ".dryheave/rt"
+running = ".dryheave/running"
 skills = ".agents/skills"
 
 [git]
@@ -82,7 +82,7 @@ updated (or not updated) and names each refused skill. `--json` returns `path`,
 
 ## Layout and git
 
-`.dryheave/` holds only the store, runtime and the authoring catalog. Everything
+`.dryheave/` holds only the store, the running folder and the logs catalog. Everything
 you or an agent author is visible at the workspace top level and meant to be
 committed:
 
@@ -90,7 +90,7 @@ committed:
 |---|---|
 | `voices/` | Voice drafts (`voices/NAME.json`; a taken name gets `-2`, `-3`, ...). |
 | `cases/NAME/` | A case folder: `case.toml`, `source.json`, `graders/` files, `solution.patch` and `starting_changes.patch`. `case draft` writes `cases/NAME/` by default (`--name NAME`, default `case-<session>`; `--out FOLDER` overrides). |
-| `reports/` | `report RUN` writes `reports/RUN.json` and `reports/RUN.html`; `bench` writes the same for its run. `report --html PATH` keeps writing only that file. |
+| `reports/` | `report RUN` writes `reports/run-DATE-ID6.json` and `reports/run-DATE-ID6.html` (the run's UTC date and the first six characters of its ID; several runs write `reports/combined-DATE-HASH6.*` with the newest run's date); `bench` writes the same for its run. `report --html PATH` keeps writing only that file. |
 | `replays/` | Default `replay` output (`replays/<id>`). Scratch: git-ignored, never committed. |
 
 `.gitignore` lists `.dryheave/`, the workspace ownership record
@@ -158,8 +158,10 @@ resolves from the invocation directory. A malformed workspace config is still an
 error when `--store` is explicit.
 
 Native transport paths have a 70-byte limit including each attempt's slash and
-ten-character directory name. `init` checks this before publishing ownership or
-data. A long workspace path needs a shorter new runtime directory:
+ten-character directory name. With the default `.dryheave/running` folder the
+workspace path itself can be at most 41 bytes; a 42-byte path is refused. `init`
+checks this before publishing ownership or data. A long workspace path needs a
+shorter new running folder:
 
 ```sh
 dryheave init ./bench --runtime-root /short/path/bench-runtime
@@ -170,7 +172,7 @@ A relative `--runtime-root` is relative to the workspace being initialized.
 The command reports the actual byte count and override instructions on failure;
 it never relocates files automatically. UTF-8 path bytes count toward the limit.
 
-New native runs use the workspace runtime unless `--runtime-root` is explicit.
+New native runs use the workspace running folder unless `--runtime-root` is explicit.
 When no supported tui-test is found, `init` on a terminal offers to install it or
 stops ([native setup](native-setup.md#install-the-terminal-driver)). Otherwise set
 `init ./bench --tui-test /path/to/tui-test` once, or set
@@ -199,7 +201,7 @@ it is never treated as published workspace data or removed by a later init.
 
 You may edit config paths for subsequent commands. `init` then refuses the config
 change instead of adopting new directories or overwriting that edit. Updating
-launch defaults does not move stored objects. Keep authoring, store and runtime
+launch defaults does not move stored objects. Keep logs, store and running
 data private when selecting replacement paths.
 
 `skills install` skips exact current owned skills. Edited or foreign

@@ -9,13 +9,13 @@ import psutil
 import pytest
 
 from conftest import FIRST_SHOT, HOST, put_changed
+from dryheave.benches import create_bench
 from dryheave.errors import InputError
-from dryheave.experiments import create_experiment
 from dryheave.grading import grade_run
 from dryheave.integrity import load_grading
 from dryheave.journals import RunStore
 from dryheave.models import TrialStage
-from dryheave.runner import run_experiment, run_status
+from dryheave.runner import run_bench, run_status
 from dryheave.runner_state import ExecutionJournal
 
 
@@ -68,9 +68,9 @@ def test_grader_persists_descendants_and_recovers_after_parent_disappears(
     store, graded_benchmark, tmp_path, monkeypatch, interrupt
 ):
     case_id = _writer_case(store, graded_benchmark, tmp_path)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark.model_copy(update={"cases": (case_id,)})),
+        create_bench(store, graded_benchmark.model_copy(update={"cases": (case_id,)})),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -147,9 +147,9 @@ def test_grader_persists_descendants_and_recovers_after_parent_disappears(
 def test_resume_refuses_agent_launch_when_grading_cleanup_is_unresolved(
     store, graded_benchmark, monkeypatch, finished
 ):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -172,7 +172,7 @@ def test_resume_refuses_agent_launch_when_grading_cleanup_is_unresolved(
         lambda *_args: pytest.fail("Unresolved grader ownership must block another agent."),
     )
     with pytest.raises(InputError, match="recorded writers"):
-        run_experiment(
+        run_bench(
             store,
             resume=summary.run_id,
             retry=(summary.attempts[0].trial_id,),

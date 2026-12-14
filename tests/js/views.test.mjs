@@ -19,7 +19,7 @@ const {
   targetLine,
 } = await import("../../src/dryheave/resources/viewer/views.mjs");
 
-const EXPERIMENT = "e".repeat(64);
+const BENCH = "e".repeat(64);
 const CASE = "c".repeat(64);
 const RUN = "a".repeat(32);
 
@@ -42,7 +42,7 @@ const attempt = {
 function report(extra = {}) {
   return {
     run_id: RUN,
-    experiment_id: EXPERIMENT,
+    bench_id: BENCH,
     compatibility_id: null,
     durable_sequence: 4,
     scheduled_trials: 1,
@@ -408,15 +408,15 @@ test("attemptDetail keeps hostile judge rationale, fact text and metric values i
 });
 
 test("identity chips show the human label beside the immutable id", () => {
-  const labels = { [EXPERIMENT]: ["nightly", "baseline"] };
+  const labels = { [BENCH]: ["nightly", "baseline"] };
   const chips = matching(overview(report(), labels), (node) =>
     (node.className ?? "").split(" ").includes("chip"),
   );
-  const experiment = chips.find((chip) => chip.textContent.includes(EXPERIMENT));
-  assert.ok(experiment);
-  assert.match(experiment.textContent, /nightly, baseline/);
-  assert.match(experiment.textContent, new RegExp(EXPERIMENT));
-  assert.equal(experiment.getAttribute("title"), `experiment: ${EXPERIMENT} (label nightly, baseline)`);
+  const bench = chips.find((chip) => chip.textContent.includes(BENCH));
+  assert.ok(bench);
+  assert.match(bench.textContent, /nightly, baseline/);
+  assert.match(bench.textContent, new RegExp(BENCH));
+  assert.equal(bench.getAttribute("title"), `bench: ${BENCH} (label nightly, baseline)`);
   const run = chips.find((chip) => chip.textContent.includes(RUN));
   assert.ok(run);
   assert.equal(run.getAttribute("title"), `run: ${RUN}`);
@@ -426,17 +426,17 @@ test("identity chips invent no label when the store records none", () => {
   const chips = matching(overview(report(), {}), (node) =>
     (node.className ?? "").split(" ").includes("chip"),
   );
-  const experiment = chips.find((chip) => chip.textContent.includes(EXPERIMENT));
-  assert.equal(experiment.textContent, `experiment${EXPERIMENT}`);
+  const bench = chips.find((chip) => chip.textContent.includes(BENCH));
+  assert.equal(bench.textContent, `bench${BENCH}`);
   assert.equal(matching(chips, (node) => node.className === "chip-name").length, 0);
 });
 
 test("the run list and the focused target line show labels with their ids", () => {
   const rows = [
-    { run_id: RUN, experiment_id: EXPERIMENT, created_at: null, truncated: false, error: null },
+    { run_id: RUN, bench_id: BENCH, created_at: null, truncated: false, error: null },
   ];
-  const labelled = renderedText(runList(rows, null, { [EXPERIMENT]: ["nightly"] }));
-  assert.match(labelled, /experiment nightly/);
+  const labelled = renderedText(runList(rows, null, { [BENCH]: ["nightly"] }));
+  assert.match(labelled, /bench nightly/);
   assert.match(labelled, new RegExp(RUN));
   assert.equal(/nightly/.test(renderedText(runList(rows, null, {}))), false);
   assert.equal(
@@ -452,7 +452,7 @@ test("the run list and the focused target line show labels with their ids", () =
 function redGreen(unreadable) {
   return {
     run_id: RUN,
-    experiment_id: EXPERIMENT,
+    bench_id: BENCH,
     input_error: null,
     red_green: {},
     unreadable_cases: unreadable,
@@ -654,7 +654,7 @@ function fixtures(next) {
     attempt: agent,
     report: {
       run_id: next(),
-      experiment_id: next(),
+      bench_id: next(),
       compatibility_id: next(),
       durable_sequence: 3,
       scheduled_trials: 2,
@@ -768,7 +768,7 @@ function fixtures(next) {
     },
     progress: {
       run_id: next(),
-      experiment_id: next(),
+      bench_id: next(),
       created_at: next(),
       durable_sequence: 4,
       mode: next(),
@@ -786,7 +786,7 @@ function fixtures(next) {
     redGreen: {
       view: {
         run_id: next(),
-        experiment_id: next(),
+        bench_id: next(),
         input_error: next(),
         red_green: {},
         unreadable_cases: [next()],
@@ -839,7 +839,7 @@ function fixtures(next) {
         run_id: next(),
         created_at: next(),
         mode: next(),
-        experiment_id: next(),
+        bench_id: next(),
         error: next(),
         truncated: true,
         durable_sequence: null,
@@ -922,7 +922,7 @@ test("an unparsable hostile timestamp is rendered as text by the real view path"
       run_id: "a".repeat(32),
       created_at: "<script>alert(1)</script>",
       mode: "offline-fixture",
-      experiment_id: EXPERIMENT,
+      bench_id: BENCH,
       error: null,
       truncated: false,
       durable_sequence: 1,
@@ -1220,21 +1220,21 @@ test("resultsView opens with an agent summary of each variant and its latest att
   assert.equal(renderedText(nodes[0]).startsWith("Summary"), true);
 });
 
-test("resultsView ends the summary with the pilot floor row and its budget", () => {
+test("resultsView ends the summary with the baseline row and its budget", () => {
   const measures = { turns: 4, seconds: 60, tokens: 1000, cost: 1.5, currency: "USD" };
   const topline = (passes) => ({ attempts: 1, ...measures, passes, graded: 1, unaided_score: 1, nudge_rounds: 0 });
   const sonnet = group("sonnet-high", { topline: topline(0) });
-  const floor = {
+  const baseline = {
     run_id: RUN,
-    label: "pilot (n=1)",
+    label: "baseline (n=1)",
     budget: { max_turns: 60, max_user_replies: 40, max_done_checks: 20 },
-    group: group("pilot", { topline: topline(1) }),
+    group: group("baseline", { topline: topline(1) }),
   };
-  const nodes = resultsView(report({ groups: [sonnet], attempts: [], floor }), {});
+  const nodes = resultsView(report({ groups: [sonnet], attempts: [], baseline }), {});
   const rows = matching(nodes[0], (node) => node.nodeName === "TR").map((row) => renderedText(row));
   assert.equal(rows.length, 3);
   assert.ok(
-    rows[2].startsWith("pilot (n=1) · floor · budget 60 turns, 40 simulated user replies, 20 done checks"),
+    rows[2].startsWith("baseline (n=1) · baseline · budget 60 turns, 40 simulated user replies, 20 done checks"),
     rows[2],
   );
 });

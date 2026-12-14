@@ -2,17 +2,17 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 
 from dryheave.attempt_layout import SIMULATED_USER
-from dryheave.cases import LoadedCase, load_case
-from dryheave.drivers.models import NativeEvent
-from dryheave.errors import DryheaveError, InputError
-from dryheave.experiment_models import (
-    FrozenExperiment,
+from dryheave.bench_models import (
+    FrozenBench,
     PriceTable,
     ScoringConfig,
     TrialSpec,
     done_check_judge_recipe,
 )
-from dryheave.experiments import inspect_experiment, load_experiment, load_role
+from dryheave.benches import inspect_bench, load_bench, load_role
+from dryheave.cases import LoadedCase, load_case
+from dryheave.drivers.models import NativeEvent
+from dryheave.errors import DryheaveError, InputError
 from dryheave.integrity import native_events
 from dryheave.metrics import agent_metrics, call_metrics, summarize_role
 from dryheave.models import ObjectKind
@@ -29,7 +29,7 @@ from dryheave.storage import ObjectStore
 
 @dataclass
 class GradingInputs:
-    experiment: FrozenExperiment | None = None
+    bench: FrozenBench | None = None
     trial: TrialSpec | None = None
     case: LoadedCase | None = None
     capture: CapturedAttempt | None = None
@@ -66,25 +66,23 @@ def load_grading_inputs(
                 inputs.capture.run_id,
                 inputs.capture.attempt_id,
                 inputs.capture.trial_id,
-                inputs.capture.experiment_id,
+                inputs.capture.bench_id,
             ) != (
                 execution.journal.metadata.run_id,
                 state.attempt_id,
                 state.trial_id,
-                execution.journal.metadata.experiment_id,
+                execution.journal.metadata.bench_id,
             ):
                 inputs.capture = None
                 raise InputError("Captured evidence identity differs from the durable attempt.")
-        inputs.experiment = load_experiment(store, execution.journal.metadata.experiment_id)
-        inputs.trial = next(
-            item for item in inputs.experiment.trials if item.trial_id == state.trial_id
-        )
+        inputs.bench = load_bench(store, execution.journal.metadata.bench_id)
+        inputs.trial = next(item for item in inputs.bench.trials if item.trial_id == state.trial_id)
         inputs.case = load_case(store, inputs.trial.case_id)
         inputs.scoring = load_role(
-            store, inputs.experiment.scoring_id, ScoringConfig, ObjectKind.SCORING
+            store, inputs.bench.scoring_id, ScoringConfig, ObjectKind.SCORING
         )
         inputs.simulated_user = load_role(
-            store, inputs.experiment.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
+            store, inputs.bench.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
         )
         inputs.requested_model = load_profile(store, inputs.trial.profile_id).recipe.model
         if state.capture_id:
@@ -94,19 +92,19 @@ def load_grading_inputs(
     except (DryheaveError, OSError, StopIteration) as error:
         inputs.error = str(error) or type(error).__name__
     if inputs.error:
-        inputs.experiment, _ = inspect_experiment(store, execution.journal.metadata.experiment_id)
-        if inputs.experiment:
+        inputs.bench, _ = inspect_bench(store, execution.journal.metadata.bench_id)
+        if inputs.bench:
             inputs.trial = next(
-                (item for item in inputs.experiment.trials if item.trial_id == state.trial_id), None
+                (item for item in inputs.bench.trials if item.trial_id == state.trial_id), None
             )
             with suppress(DryheaveError):
                 inputs.scoring = load_role(
-                    store, inputs.experiment.scoring_id, ScoringConfig, ObjectKind.SCORING
+                    store, inputs.bench.scoring_id, ScoringConfig, ObjectKind.SCORING
                 )
             with suppress(DryheaveError):
                 inputs.simulated_user = load_role(
                     store,
-                    inputs.experiment.simulated_user_id,
+                    inputs.bench.simulated_user_id,
                     RoleRecipe,
                     ObjectKind.SIMULATED_USER,
                 )

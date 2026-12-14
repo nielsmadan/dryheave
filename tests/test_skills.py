@@ -41,22 +41,22 @@ def test_packaged_skill_resources_have_matching_frontmatter_and_workflows():
         bundled_skill("../other")
 
 
-def test_process_skills_describe_pilot_budget_judge_and_checkpoint_keys():
+def test_process_skills_describe_baseline_budget_judge_and_checkpoint_keys():
     case = bundled_skill("dryheave-case").decode()
     for phrase in (
-        "--variant pilot=",
-        "--budget-from PILOT_RUN",
+        "--variant baseline=",
+        "--budget-from-baseline BASELINE_RUN",
         "case red-green cases/NAME --judge MODEL[@EFFORT]",
         "`commit_paths`",
         "`git_commit`",
         "case: red-green NAME",
         "`commit.state`",
-        "dryheave transcript PILOT_RUN",
+        "dryheave transcript BASELINE_RUN",
         "--all-simulated-user --voice NEW_NAME",
     ):
         assert phrase in case
     results = bundled_skill("dryheave-results").decode()
-    for phrase in ("unaided_score", "`mentioned`", "`nudged`", "`indeterminate`", "pilot (n=1)"):
+    for phrase in ("unaided_score", "`mentioned`", "`nudged`", "`indeterminate`", "baseline (n=1)"):
         assert phrase in results
     voice = bundled_skill("dryheave-voice-profile").decode()
     assert "Pacing is the harness's job" in voice
@@ -344,12 +344,17 @@ DOCUMENTED = [
 
 def test_placeholder_scheme_fills_capitals_and_angle_names_with_one_or_a_choice():
     namespace = parse_documented(
-        "dryheave bench my-case --variant pilot=MODEL[@EFFORT] --budget-from <RUN> "
+        "dryheave bench my-case --variant baseline=MODEL[@EFFORT] --budget-from-baseline <RUN> "
         "--judge MODEL --repetitions N"
     )
-    assert (namespace.command, namespace.variant, namespace.budget_from, namespace.repetitions) == (
+    assert (
+        namespace.command,
+        namespace.variant,
+        namespace.budget_from_baseline,
+        namespace.repetitions,
+    ) == (
         "bench",
-        ["pilot=1"],
+        ["baseline=1"],
         "1",
         1,
     )

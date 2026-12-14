@@ -119,8 +119,8 @@ def _roots(
     if re.fullmatch(r"[0-9a-f]{32}", reference):
         report = report_run(store, reference)
         try:
-            store.verify(report.experiment_id)
-            roots.append(report.experiment_id)
+            store.verify(report.bench_id)
+            roots.append(report.bench_id)
         except DryheaveError:
             omitted.append("invalid frozen input closure; only its original identity is retained")
         complete = _selected_results(report, roots, sensitive, omitted)

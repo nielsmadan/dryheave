@@ -135,7 +135,7 @@ description: Mine and curate supported Dryheave benchmark problems from explicit
    alias` means the case is frozen and the alias did not move: when
    `NAME` already points at another kind of object, rename the case folder or move
    that alias first, as the message says, and never `--replace` it; only after an
-   I/O failure run `dryheave store alias set NAME CASE_ID --replace`. Then pilot,
+   I/O failure run `dryheave store alias set NAME CASE_ID --replace`. Then baseline,
    review and iterate with `dryheave-case` (steps 11 to 15) before any benchmark.
 10. Return frozen/drafted/rejected/unresolved candidates separately, their scope
    and starting-commit reasoning, gaps and next action. Use `problem inspect REQUEST` to

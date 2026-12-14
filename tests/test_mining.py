@@ -5,10 +5,10 @@ import pytest
 from pydantic import ValidationError
 
 from conftest import write_case
-from dryheave.authoring_catalog import ProblemDecision, read_catalog, voice_ids
 from dryheave.case_file import Phase, read_case_folder, write_case_toml
 from dryheave.cases import draft_case, load_frozen_case
 from dryheave.errors import ConflictError, InputError
+from dryheave.log_catalog import ProblemDecision, read_catalog, voice_ids
 from dryheave.logs.base import EvidenceExcerpt, LogEvent, Session
 from dryheave.logs.service import import_session
 from dryheave.mining import (

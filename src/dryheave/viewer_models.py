@@ -38,7 +38,7 @@ class LabelIndex(StrictModel):
 class RunRow(StrictModel):
     run_id: RunId
     error: str | None = None
-    experiment_id: ObjectId | None = None
+    bench_id: ObjectId | None = None
     created_at: AwareDatetime | None = None
     durable_sequence: NonnegativeInt | None = None
     observed_events: NonnegativeInt | None = None
@@ -67,7 +67,7 @@ class AttemptProgress(StrictModel):
 
 class RunProgress(StrictModel):
     run_id: RunId
-    experiment_id: ObjectId
+    bench_id: ObjectId
     created_at: AwareDatetime
     durable_sequence: NonnegativeInt
     mode: str | None
@@ -158,7 +158,7 @@ class RedGreenEntry(StrictModel):
 
 class RedGreenView(StrictModel):
     run_id: RunId
-    experiment_id: ObjectId
+    bench_id: ObjectId
     input_error: str | None
     red_green: dict[ObjectId, tuple[RedGreenEntry, ...]]
     unreadable_cases: tuple[ObjectId, ...] = ()

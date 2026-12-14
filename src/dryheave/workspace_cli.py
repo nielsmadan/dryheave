@@ -158,9 +158,9 @@ def _init_json(
     return {
         "path": str(workspace.root),
         "config": str(workspace.root / CONFIG_FILE),
-        "authoring": str(workspace.path("authoring")),
+        "logs": str(workspace.path("logs")),
         "store": str(workspace.path("store")),
-        "runtime": str(workspace.path("runtime")),
+        "running": str(workspace.path("running")),
         "skills": str(workspace.path("skills")),
         "skill_installs": [item.model_dump(mode="json") for item in outcome.skills],
         "git": git,

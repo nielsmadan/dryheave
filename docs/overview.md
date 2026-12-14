@@ -11,7 +11,7 @@ rationale in `decisions/`.
 | Understand why runs are built around facts, phases and the simulated user | [tech/facts.md](tech/facts.md) |
 | Change log collection, problem mining, voices, cases, follow-ups or repository snapshots | [tech/authoring.md](tech/authoring.md) |
 | Change profile capture, derivation or native launch preparation | [tech/profiles.md](tech/profiles.md) |
-| Change experiments, trial execution, the role protocol or recovery | [tech/runner.md](tech/runner.md) |
+| Change benches, trial execution, the role protocol or recovery | [tech/runner.md](tech/runner.md) |
 | Change the terminal driver, native-event sources or cleanup observations | [tech/drivers.md](tech/drivers.md) |
 | Change grading, cheat checks, regrade, metrics or HTML reports | [tech/results.md](tech/results.md) |
 | Change immutable objects, journals, locks or the store format | [tech/storage.md](tech/storage.md) |

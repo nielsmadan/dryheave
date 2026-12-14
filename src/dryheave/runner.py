@@ -7,12 +7,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
+from dryheave.bench_models import FrozenBench
+from dryheave.benches import inspect_bench, load_bench
 from dryheave.cases import FollowUpStep, load_frozen_case
 from dryheave.cases import follow_ups as case_follow_ups
 from dryheave.constants import MAX_RUNTIME_PATH_BYTES
 from dryheave.errors import DryheaveError, InputError
-from dryheave.experiment_models import FrozenExperiment
-from dryheave.experiments import inspect_experiment, load_experiment
 from dryheave.feedback_loop import follow_ups_enabled, require_follow_up_skills, slash_steps
 from dryheave.host import HostContext
 from dryheave.journals import RunStore
@@ -41,17 +41,17 @@ def load_capture(store: ObjectStore, reference: str) -> CapturedAttempt:
     identifier = store.resolve(reference)
     captured = store.load(identifier, CapturedAttempt, kind=ObjectKind.CAPTURE)
     manifest = store.get(identifier, kind=ObjectKind.CAPTURE)
-    if manifest.references != (captured.experiment_id,):
-        raise InputError("Captured attempt must reference its exact frozen experiment.")
-    experiment = load_experiment(store, captured.experiment_id)
-    trial = next((item for item in experiment.trials if item.trial_id == captured.trial_id), None)
+    if manifest.references != (captured.bench_id,):
+        raise InputError("Captured attempt must reference its exact frozen bench.")
+    bench = load_bench(store, captured.bench_id)
+    trial = next((item for item in bench.trials if item.trial_id == captured.trial_id), None)
     if trial is None or (
         trial.case_id,
         trial.profile_id,
-        experiment.simulated_user_id,
-        experiment.scoring_id,
+        bench.simulated_user_id,
+        bench.scoring_id,
     ) != (captured.case_id, captured.profile_id, captured.simulated_user_id, captured.scoring_id):
-        raise InputError("Captured attempt input identities differ from the experiment.")
+        raise InputError("Captured attempt input identities differ from the bench.")
     if load_frozen_case(store, captured.case_id).voice_id != captured.voice_id:
         raise InputError("Captured voice differs from the frozen case.")
     if captured.launch_plan is not None and captured.launch_plan.profile_id != captured.profile_id:
@@ -79,19 +79,19 @@ def load_capture(store: ObjectStore, reference: str) -> CapturedAttempt:
 
 
 def _summary(
-    execution: ExecutionJournal, experiment: FrozenExperiment | None, input_error: str | None = None
+    execution: ExecutionJournal, bench: FrozenBench | None, input_error: str | None = None
 ) -> RunSummary:
     attempted = {state.trial_id for state in execution.attempts.values()}
     return RunSummary(
         run_id=execution.journal.metadata.run_id,
-        experiment_id=execution.journal.metadata.experiment_id,
+        bench_id=execution.journal.metadata.bench_id,
         options=execution.options,
-        scheduled_trials=len(experiment.trials) if experiment is not None else None,
+        scheduled_trials=len(bench.trials) if bench is not None else None,
         input_error=input_error,
         attempts=tuple(execution.attempts.values()),
         unstarted_trials=tuple(
             trial.trial_id
-            for trial in (experiment.trials if experiment else ())
+            for trial in (bench.trials if bench else ())
             if trial.trial_id not in attempted
         ),
         pending_grading=tuple(
@@ -105,8 +105,8 @@ def _summary(
 def run_status(store: ObjectStore, run_id: str) -> RunSummary:
     journal = RunStore(store.root).inspect(run_id)
     execution = ExecutionJournal(journal)
-    experiment, error = inspect_experiment(store, journal.metadata.experiment_id)
-    return _summary(execution, experiment, error)
+    bench, error = inspect_bench(store, journal.metadata.bench_id)
+    return _summary(execution, bench, error)
 
 
 def _options(options: RunOptions) -> RunOptions:
@@ -137,17 +137,17 @@ class FollowUpPlan(NamedTuple):
     slash_trials: tuple[SlashTrial, ...]
 
 
-def follow_up_plan(store: ObjectStore, experiment: FrozenExperiment) -> FollowUpPlan:
+def follow_up_plan(store: ObjectStore, bench: FrozenBench) -> FollowUpPlan:
     cases = {
         case_id: load_frozen_case(store, case_id)
-        for case_id in sorted({trial.case_id for trial in experiment.trials})
+        for case_id in sorted({trial.case_id for trial in bench.trials})
     }
     steps = {case_id: case_follow_ups(case.case) for case_id, case in cases.items()}
     skill_names = {
         case_id: tuple(step.skill_name for step in slash_steps(case_steps) if step.skill_name)
         for case_id, case_steps in steps.items()
     }
-    trials = [trial for trial in experiment.trials if skill_names[trial.case_id]]
+    trials = [trial for trial in bench.trials if skill_names[trial.case_id]]
     recipes = {
         profile: load_profile(store, profile).recipe
         for profile in {trial.profile_id for trial in trials}
@@ -204,7 +204,7 @@ def cancellation_signals(cancelled: threading.Event) -> Iterator[None]:
             signal.signal(kind, handler)
 
 
-def run_experiment(  # noqa: PLR0913
+def run_bench(  # noqa: PLR0913
     store: ObjectStore,
     reference: str | None = None,
     *,
@@ -217,18 +217,18 @@ def run_experiment(  # noqa: PLR0913
     identifier = store.resolve(reference) if reference is not None else None
     if resume is None:
         if identifier is None:
-            raise InputError("A new run requires a frozen experiment reference.")
-        experiment = load_experiment(store, identifier)
+            raise InputError("A new run requires a frozen bench reference.")
+        bench = load_bench(store, identifier)
         selected = _options(options or RunOptions())
-        if selected.mode == "offline-fixture" and not experiment.fixture:
+        if selected.mode == "offline-fixture" and not bench.fixture:
             raise InputError("Offline fixture mode requires a frozen agent fixture.")
         if retry:
             raise InputError("Explicit retry requires --resume RUN_ID.")
-        _require_follow_up_inputs(selected_follow_up_plan(store, experiment, selected), host)
+        _require_follow_up_inputs(selected_follow_up_plan(store, bench, selected), host)
         resume = RunStore(store.root).create(identifier)
         print(f"dryheave run reserved: {resume}", file=sys.stderr, flush=True)
     cancelled = cancelled or threading.Event()
-    with RunStore(store.root).open(resume, experiment_id=identifier) as journal:
+    with RunStore(store.root).open(resume, bench_id=identifier) as journal:
         execution = ExecutionJournal(journal)
         if execution.options is None:
             execution.configure(_options(options or RunOptions()))
@@ -237,7 +237,7 @@ def run_experiment(  # noqa: PLR0913
         with store.native_lock(), cancellation_signals(cancelled):
             reconcile_store_ownership(store, execution)
             try:
-                experiment = load_experiment(store, journal.metadata.experiment_id)
+                bench = load_bench(store, journal.metadata.bench_id)
             except DryheaveError as error:
                 journal.append(
                     "input-integrity-failed", {"code": error.code, "message": str(error)}
@@ -253,32 +253,30 @@ def run_experiment(  # noqa: PLR0913
                             )
                         )
                 raise
-            manifests = _prepare_live_config(store, execution, experiment, host)
+            manifests = _prepare_live_config(store, execution, bench, host)
             if AgentKind.CODEX in manifests and execution.options is not None:
                 require_snapshot_skills(
-                    selected_follow_up_plan(store, experiment, execution.options),
+                    selected_follow_up_plan(store, bench, execution.options),
                     manifests[AgentKind.CODEX],
                 )
             _run_trials(
                 store,
                 execution,
-                experiment,
+                bench,
                 retry,
                 cancelled,
                 host.environment,
                 manifests=manifests,
             )
-        result = _summary(execution, experiment)
+        result = _summary(execution, bench)
         journal.write_result(result.model_dump(mode="json"))
         return result
 
 
 def selected_follow_up_plan(
-    store: ObjectStore, experiment: FrozenExperiment, options: RunOptions
+    store: ObjectStore, bench: FrozenBench, options: RunOptions
 ) -> FollowUpPlan:
-    return (
-        follow_up_plan(store, experiment) if follow_ups_enabled(options) else FollowUpPlan({}, ())
-    )
+    return follow_up_plan(store, bench) if follow_ups_enabled(options) else FollowUpPlan({}, ())
 
 
 def _require_follow_up_inputs(plan: FollowUpPlan, host: HostContext) -> None:
@@ -295,12 +293,12 @@ def _require_follow_up_inputs(plan: FollowUpPlan, host: HostContext) -> None:
 def _prepare_live_config(
     store: ObjectStore,
     execution: ExecutionJournal,
-    experiment: FrozenExperiment,
+    bench: FrozenBench,
     host: HostContext,
 ) -> dict[AgentKind, LiveConfigManifest]:
     profiles = [
         load_profile(store, identifier)
-        for identifier in sorted({trial.profile_id for trial in experiment.trials})
+        for identifier in sorted({trial.profile_id for trial in bench.trials})
     ]
     live = [profile for profile in profiles if profile.recipe.config_source == "live"]
     recorded = journaled_manifests(execution.journal.events)
@@ -335,14 +333,14 @@ def _prepare_live_config(
 def _run_trials(  # noqa: PLR0913
     store: ObjectStore,
     execution: ExecutionJournal,
-    experiment: FrozenExperiment,
+    bench: FrozenBench,
     retry: tuple[str, ...],
     cancelled: threading.Event,
     inherited: Mapping[str, str],
     *,
     manifests: Mapping[AgentKind, LiveConfigManifest],
 ) -> None:
-    trials = {trial.trial_id: trial for trial in experiment.trials}
+    trials = {trial.trial_id: trial for trial in bench.trials}
     attempted = {state.trial_id for state in execution.attempts.values()}
     if len(set(retry)) != len(retry) or any(identifier not in attempted for identifier in retry):
         raise InputError("Retry must name distinct previously attempted trials in this run.")
@@ -350,7 +348,7 @@ def _run_trials(  # noqa: PLR0913
         raise InputError("Frozen input integrity failed; further agent launches are blocked.")
     for state in tuple(execution.attempts.values()):
         if state.trial_id not in trials:
-            raise InputError("Journal names a trial outside its experiment.")
+            raise InputError("Journal names a trial outside its bench.")
         if state.stage in {
             TrialStage.RESERVED,
             TrialStage.PREPARING,
@@ -359,19 +357,17 @@ def _run_trials(  # noqa: PLR0913
             TrialStage.STOPPING,
         }:
             recover_attempt(
-                TrialExecution(
-                    store, execution, experiment, trials[state.trial_id], state, cancelled
-                )
+                TrialExecution(store, execution, bench, trials[state.trial_id], state, cancelled)
             )
     if any(state.capture_error for state in execution.attempts.values()):
         raise InputError("Frozen input integrity failed; further agent launches are blocked.")
-    for trial in experiment.trials:
+    for trial in bench.trials:
         if cancelled.is_set():
             break
         if trial.trial_id in attempted and trial.trial_id not in retry:
             continue
         state = execution.reserve(trial.trial_id)
-        runner = TrialExecution(store, execution, experiment, trial, state, cancelled)
+        runner = TrialExecution(store, execution, bench, trial, state, cancelled)
         runner.execute(inherited, manifests)
         if (
             runner.state.capture_error

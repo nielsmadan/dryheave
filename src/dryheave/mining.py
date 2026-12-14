@@ -10,14 +10,27 @@ from typing import Literal
 
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
-from dryheave.authoring_catalog import (
+from dryheave.case_file import (
+    CASE_FILE,
+    SOURCE_FILE,
+    CaseFolder,
+    case_fingerprint,
+    case_folder_files,
+    case_root,
+    folder_file_limit,
+    read_case_folder,
+)
+from dryheave.cases import check_case_folder, resolve_voice
+from dryheave.errors import ConflictError, InputError
+from dryheave.filesystem import atomic_write, read_bytes
+from dryheave.log_catalog import (
     MAX_VOICE_CANDIDATES,
     MAX_VOICE_EVIDENCE_EVENTS,
     TRIAGE_GRADES,
     VOICE_PREVIEW_LIMIT,
-    AuthoringCatalog,
     ExcludedUserEvent,
     InjectionReason,
+    LogCatalog,
     ProblemDecision,
     ProblemRequest,
     Selection,
@@ -42,19 +55,6 @@ from dryheave.authoring_catalog import (
     voice_for,
     voice_ids,
 )
-from dryheave.case_file import (
-    CASE_FILE,
-    SOURCE_FILE,
-    CaseFolder,
-    case_fingerprint,
-    case_folder_files,
-    case_root,
-    folder_file_limit,
-    read_case_folder,
-)
-from dryheave.cases import check_case_folder, resolve_voice
-from dryheave.errors import ConflictError, InputError
-from dryheave.filesystem import atomic_write, read_bytes
 from dryheave.logs.base import EvidenceExcerpt, ImportLimits, LogEvent, Session, recorded_cwd
 from dryheave.logs.service import AGENT_OPTIONS, import_session, verify_evidence
 from dryheave.models import AgentKind, Name, ObjectKind, StrictModel
@@ -132,7 +132,7 @@ def select_logs(
     inputs: SelectionInputs,
     *,
     expected_revision: int,
-) -> AuthoringCatalog:
+) -> LogCatalog:
     paths, sessions, agent, limits = inputs.paths, inputs.sessions, inputs.agent, inputs.limits
     if not 1 <= len(paths) + len(sessions) <= MAX_SELECTED_SESSIONS:
         raise InputError("Explicitly select 1-24 files or imported sessions.")
@@ -249,7 +249,7 @@ def create_request(
     *,
     micro_bug: bool,
     expected_revision: int,
-) -> AuthoringCatalog:
+) -> LogCatalog:
     with edit_catalog(root, expected_revision) as catalog:
         if name in catalog.requests:
             raise ConflictError("Request name already exists; select a new name.")
@@ -265,9 +265,7 @@ def create_request(
         )
 
 
-def _save_request(
-    root: Path, catalog: AuthoringCatalog, request: ProblemRequest
-) -> AuthoringCatalog:
+def _save_request(root: Path, catalog: LogCatalog, request: ProblemRequest) -> LogCatalog:
     return save_catalog(
         root, catalog.model_copy(update={"requests": catalog.requests | {request.name: request}})
     )
@@ -320,7 +318,7 @@ def record_decision(
     *,
     expected_revision: int,
     draft_root: Path,
-) -> AuthoringCatalog:
+) -> LogCatalog:
     if (
         decision.state == "frozen"
         or decision.validation is not None
@@ -346,7 +344,7 @@ def record_decision(
         return _save_request(root, catalog, request)
 
 
-def record_gap(root: Path, reference: str, gap: str, *, expected_revision: int) -> AuthoringCatalog:
+def record_gap(root: Path, reference: str, gap: str, *, expected_revision: int) -> LogCatalog:
     with edit_catalog(root, expected_revision) as catalog:
         request = _revise(request_for(catalog, reference))
         return _save_request(
@@ -425,7 +423,7 @@ def validate_problem(  # noqa: PLR0913
     expected_revision: int,
     draft_root: Path,
     freeze: bool = False,
-) -> AuthoringCatalog:
+) -> LogCatalog:
     with edit_catalog(root, expected_revision) as catalog:
         request = request_for(catalog, reference)
         decision = request.decisions.get(name)
@@ -622,7 +620,7 @@ def record_triage(
     decision: TriageDecision,
     *,
     expected_revision: int,
-) -> AuthoringCatalog:
+) -> LogCatalog:
     with edit_catalog(root, expected_revision) as catalog:
         selection = selection_for(catalog, reference)
         if decision.session_id not in selection.session_ids:
@@ -641,7 +639,7 @@ def record_triage(
 
 
 def triage_evidence(
-    store: ObjectStore, catalog: AuthoringCatalog, selection: Selection
+    store: ObjectStore, catalog: LogCatalog, selection: Selection
 ) -> TriageEvidence:
     record = catalog.triage.get(selection.name)
     decisions = record.decisions if record is not None else {}
@@ -682,7 +680,7 @@ def triage_evidence(
     )
 
 
-def resolve_voice_name(catalog: AuthoringCatalog, name: str | None) -> str:
+def resolve_voice_name(catalog: LogCatalog, name: str | None) -> str:
     if name is not None:
         try:
             return VOICE_NAME.validate_python(name)
@@ -697,7 +695,7 @@ def resolve_voice_name(catalog: AuthoringCatalog, name: str | None) -> str:
 
 def create_voice(
     store: ObjectStore, root: Path, voice: Voice, *, expected_revision: int
-) -> AuthoringCatalog:
+) -> LogCatalog:
     with edit_catalog(root, expected_revision) as catalog:
         if voice.name in catalog.voices:
             raise ConflictError("Voice name already exists; preserve it and choose a new name.")
@@ -725,7 +723,7 @@ def save_voice_without_catalog(store: ObjectStore, voice: Voice) -> str:
 
 def delete_voice(
     store: ObjectStore, root: Path, name: str, *, expected_revision: int
-) -> tuple[AuthoringCatalog, VoiceRecord, bool]:
+) -> tuple[LogCatalog, VoiceRecord, bool]:
     with edit_catalog(root, expected_revision) as catalog:
         record = catalog.voices.get(name)
         if record is None:
@@ -738,9 +736,7 @@ def delete_voice(
         return saved, record, alias_removed
 
 
-def inspect_voice(
-    store: ObjectStore, catalog: AuthoringCatalog, reference: str
-) -> dict[str, JsonValue]:
+def inspect_voice(store: ObjectStore, catalog: LogCatalog, reference: str) -> dict[str, JsonValue]:
     record = voice_for(catalog, reference)
     return {
         "name": record.name,

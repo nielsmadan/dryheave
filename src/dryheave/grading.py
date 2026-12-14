@@ -11,6 +11,8 @@ from uuid import uuid4
 from pydantic import Field, JsonValue
 
 from dryheave.attempt_layout import GRADING, ROLES
+from dryheave.bench_models import ScoringConfig
+from dryheave.benches import load_bench, load_role
 from dryheave.case_file import CaseFile
 from dryheave.case_metrics import run_metrics
 from dryheave.cases import (
@@ -30,8 +32,6 @@ from dryheave.done_checks import snapshot_digest, verifier_judgment
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import DryheaveError, InputError
-from dryheave.experiment_models import ScoringConfig
-from dryheave.experiments import load_experiment, load_role
 from dryheave.fact_metrics import (
     AttemptFacts,
     Exchange,
@@ -312,7 +312,7 @@ def _initial(
     graded: LoadedCase | None,
     journal: JournalFacts,
 ) -> Grading:
-    capture, trial, experiment = inputs.capture, inputs.trial, inputs.experiment
+    capture, trial, bench = inputs.capture, inputs.trial, inputs.bench
     captured = _capture_case(store, inputs)
     if inputs.error is None and capture is not None and inputs.case is not None:
         try:
@@ -326,19 +326,19 @@ def _initial(
         cheat_check = invalid_cheat_check(inputs.error or "Capture unavailable.", capture)
     return Grading(
         run_id=execution.journal.metadata.run_id,
-        experiment_id=execution.journal.metadata.experiment_id,
+        bench_id=execution.journal.metadata.bench_id,
         trial_id=state.trial_id,
         attempt_id=state.attempt_id,
         capture_id=state.capture_id,
         quarantine_id=state.quarantine_id,
         case_id=trial.case_id if trial else capture.case_id if capture else None,
         profile_id=trial.profile_id if trial else capture.profile_id if capture else None,
-        simulated_user_id=experiment.simulated_user_id
-        if experiment
+        simulated_user_id=bench.simulated_user_id
+        if bench
         else capture.simulated_user_id
         if capture
         else None,
-        scoring_id=experiment.scoring_id if experiment else capture.scoring_id if capture else None,
+        scoring_id=bench.scoring_id if bench else capture.scoring_id if capture else None,
         criteria_id=grading_identity(graded, judged=_judged(inputs)) if graded else None,
         rubric_set=DEFAULT_RUBRIC_SET
         if graded and _judged(inputs) and uses_default_rubrics(graded)
@@ -985,7 +985,7 @@ def _grade_one(
     calls = calls or saved_calls
     if inputs.error is None:
         try:
-            store.verify(initial.experiment_id)
+            store.verify(initial.bench_id)
         except DryheaveError as error:
             cheat_check = invalid_cheat_check(str(error), inputs.capture)
             initial = initial.model_copy(
@@ -1126,13 +1126,13 @@ def _regrade_command(run_id: str, case_id: str | None) -> str:
 
 def _validate_regrade(
     store: ObjectStore,
-    experiment_id: str,
+    bench_id: str,
     states: tuple[AttemptState, ...],
     graded: GradedCase | None,
 ) -> None:
-    experiment = load_experiment(store, experiment_id)
-    scoring = load_role(store, experiment.scoring_id, ScoringConfig, ObjectKind.SCORING)
-    trials = {item.trial_id: item.case_id for item in experiment.trials}
+    bench = load_bench(store, bench_id)
+    scoring = load_role(store, bench.scoring_id, ScoringConfig, ObjectKind.SCORING)
+    trials = {item.trial_id: item.case_id for item in bench.trials}
     for case_id in sorted({trials[state.trial_id] for state in states if state.trial_id in trials}):
         original = load_case(store, case_id)
         if graded is not None and _regrade_key(graded.case) != _regrade_key(original):
@@ -1144,7 +1144,7 @@ def _validate_regrade(
         ):
             raise InputError(
                 "Regrade needs a judge for the case's judged criteria or rubrics, "
-                "but the experiment's scoring has none."
+                "but the bench's scoring has none."
             )
 
 
@@ -1198,7 +1198,7 @@ def regrade_run(
             for state in execution.attempts.values()
             if state.capture_id and state.stage in REGRADE_STAGES
         )
-        _validate_regrade(store, journal.metadata.experiment_id, states, graded)
+        _validate_regrade(store, journal.metadata.bench_id, states, graded)
         if unfinished is None:
             record = RegradeRecord(regrade_id=regrade_id, case_id=case_id)
             journal.append("regrade-start", record.model_dump(mode="json"))
@@ -1254,7 +1254,7 @@ def review_cheat_finding(
             raise InputError(
                 "Only suspected access findings can receive a review; confirmed corruption cannot be overridden."
             )
-        store.verify(previous.experiment_id)
+        store.verify(previous.bench_id)
         if previous.capture_id is None:
             raise InputError("Review requires the exact verified raw capture.")
         load_capture(store, previous.capture_id)

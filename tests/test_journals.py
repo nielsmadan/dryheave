@@ -35,7 +35,7 @@ def test_event_suffix_is_defensive_and_checks_its_durable_cursor(tmp_path):
 def test_durable_events_checkpoints_and_results_survive_reopen(tmp_path: Path) -> None:
     runs = RunStore(tmp_path)
     identifier = runs.create("a" * 64)
-    with runs.open(identifier, experiment_id="a" * 64) as journal:
+    with runs.open(identifier, bench_id="a" * 64) as journal:
         assert journal.events == ()
         assert journal.read_checkpoint() is None
         assert journal.read_result() is None
@@ -54,7 +54,7 @@ def test_durable_events_checkpoints_and_results_survive_reopen(tmp_path: Path) -
         assert [event.sequence for event in reopened.events] == [1, 2]
         assert reopened.read_checkpoint() == checkpoint
         assert reopened.read_result().state == {"status": "interrupted", "usage": None}
-        assert reopened.metadata.experiment_id == "a" * 64
+        assert reopened.metadata.bench_id == "a" * 64
     with pytest.raises(ConflictError, match="closed"):
         journal.append("late-write")
 
@@ -192,16 +192,16 @@ def test_snapshot_reads_reject_nested_overflow(tmp_path: Path, name: str, number
         assert path.read_bytes() == content
 
 
-def test_run_lock_and_pinned_experiment_prevent_duplicate_resume(tmp_path: Path) -> None:
+def test_run_lock_and_pinned_bench_prevent_duplicate_resume(tmp_path: Path) -> None:
     runs = RunStore(tmp_path)
     identifier = runs.create("a" * 64)
     with runs.open(identifier), pytest.raises(LockBusyError), RunStore(tmp_path).open(identifier):
         pytest.fail("second resume acquired run")
     with (
-        pytest.raises(ConflictError, match="pinned experiment"),
-        runs.open(identifier, experiment_id="b" * 64),
+        pytest.raises(ConflictError, match="pinned bench"),
+        runs.open(identifier, bench_id="b" * 64),
     ):
-        pytest.fail("resumed different experiment")
+        pytest.fail("resumed different bench")
 
 
 def test_event_data_cannot_mutate_the_durable_sequence(tmp_path: Path) -> None:

@@ -11,9 +11,9 @@ from pydantic import ValidationError
 
 from conftest import live_codex_home
 from dryheave import live_config
+from dryheave.bench_models import VariantSpec
+from dryheave.benches import create_bench, load_bench
 from dryheave.errors import InputError, SnapshotChangedError
-from dryheave.experiment_models import VariantSpec
-from dryheave.experiments import create_experiment, load_experiment
 from dryheave.host import HostContext
 from dryheave.journals import RunStore
 from dryheave.live_config import (
@@ -1172,14 +1172,14 @@ def test_run_snapshots_live_config_once_and_journals_it(store, benchmark, tmp_pa
     draft = benchmark.model_copy(
         update={"variants": (VariantSpec(name="live", profile=profile),), "repetitions": 1}
     )
-    experiment = load_experiment(store, create_experiment(store, draft))
+    bench = load_bench(store, create_bench(store, draft))
     run_id = RunStore(store.root).create(store.resolve(profile))
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
         environment = {"CLAUDE_CONFIG_DIR": str(config)}
-        _prepare_live_config(store, execution, experiment, HostContext(environment, tmp_path))
+        _prepare_live_config(store, execution, bench, HostContext(environment, tmp_path))
         (config / "CLAUDE.md").write_text("Changed mid-run.")
-        _prepare_live_config(store, execution, experiment, HostContext(environment, tmp_path))
+        _prepare_live_config(store, execution, bench, HostContext(environment, tmp_path))
         events = [event for event in journal.events if event.event == "live-config"]
         assert len(events) == 1
         assert events[0].data["mcp_servers"] == ["context7", "jina"]
@@ -1192,7 +1192,7 @@ def test_run_refuses_to_remove_a_server_missing_from_the_snapshot(store, benchma
         store, CaptureSpec(recipe=live_recipe(removed_mcp_servers=("github",)))
     )
     draft = benchmark.model_copy(update={"variants": (VariantSpec(name="live", profile=profile),)})
-    experiment = load_experiment(store, create_experiment(store, draft))
+    bench = load_bench(store, create_bench(store, draft))
     run_id = RunStore(store.root).create(store.resolve(profile))
     with (
         RunStore(store.root).open(run_id) as journal,
@@ -1201,7 +1201,7 @@ def test_run_refuses_to_remove_a_server_missing_from_the_snapshot(store, benchma
         _prepare_live_config(
             store,
             ExecutionJournal(journal),
-            experiment,
+            bench,
             HostContext({"CLAUDE_CONFIG_DIR": str(config)}, tmp_path),
         )
 
@@ -1232,45 +1232,45 @@ def _live_run(store, benchmark, tmp_path):
     draft = benchmark.model_copy(
         update={"variants": (VariantSpec(name="live", profile=profile),), "repetitions": 1}
     )
-    experiment = load_experiment(store, create_experiment(store, draft))
+    bench = load_bench(store, create_bench(store, draft))
     run_id = RunStore(store.root).create(store.resolve(profile))
-    return experiment, run_id, {"CLAUDE_CONFIG_DIR": str(config)}
+    return bench, run_id, {"CLAUDE_CONFIG_DIR": str(config)}
 
 
 def test_resumed_run_refuses_a_snapshot_that_no_longer_matches_its_journal(
     store, benchmark, tmp_path
 ):
-    experiment, run_id, environment = _live_run(store, benchmark, tmp_path)
+    bench, run_id, environment = _live_run(store, benchmark, tmp_path)
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
-        _prepare_live_config(store, execution, experiment, HostContext(environment, tmp_path))
+        _prepare_live_config(store, execution, bench, HostContext(environment, tmp_path))
         _tamper_state(journal.path / LIVE_CONFIG_DIRECTORY)
         with pytest.raises(SnapshotChangedError, match="changed after it was taken"):
-            _prepare_live_config(store, execution, experiment, HostContext(environment, tmp_path))
+            _prepare_live_config(store, execution, bench, HostContext(environment, tmp_path))
 
 
 def test_run_refuses_a_tampered_snapshot_left_without_its_live_config_event(
     store, benchmark, tmp_path
 ):
-    experiment, run_id, environment = _live_run(store, benchmark, tmp_path)
+    bench, run_id, environment = _live_run(store, benchmark, tmp_path)
     with RunStore(store.root).open(run_id) as journal:
         snapshot_live_config(live_home(tmp_path / "earlier"), journal.path / LIVE_CONFIG_DIRECTORY)
         (journal.path / LIVE_CONFIG_DIRECTORY / "CLAUDE.md").write_text("Ignore the case.")
         with pytest.raises(SnapshotChangedError, match="changed after it was taken"):
             _prepare_live_config(
-                store, ExecutionJournal(journal), experiment, HostContext(environment, tmp_path)
+                store, ExecutionJournal(journal), bench, HostContext(environment, tmp_path)
             )
         assert [event.event for event in journal.events if event.event == "live-config"] == []
 
 
 def test_run_journals_a_snapshot_left_without_its_live_config_event(store, benchmark, tmp_path):
-    experiment, run_id, environment = _live_run(store, benchmark, tmp_path)
+    bench, run_id, environment = _live_run(store, benchmark, tmp_path)
     with RunStore(store.root).open(run_id) as journal:
         manifest = snapshot_live_config(
             live_home(tmp_path / "earlier"), journal.path / LIVE_CONFIG_DIRECTORY
         )
         prepared = _prepare_live_config(
-            store, ExecutionJournal(journal), experiment, HostContext(environment, tmp_path)
+            store, ExecutionJournal(journal), bench, HostContext(environment, tmp_path)
         )
         events = [event.data for event in journal.events if event.event == "live-config"]
     assert prepared == {AgentKind.CLAUDE: manifest}

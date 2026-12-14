@@ -5,16 +5,16 @@ from pathlib import Path
 import pytest
 
 from conftest import HOST, put_case
+from dryheave.benches import create_bench
 from dryheave.bundles import export_bundle, import_bundle
 from dryheave.cases import load_frozen_case
 from dryheave.errors import ConflictError, InputError, IntegrityError
-from dryheave.experiments import create_experiment
 from dryheave.grading import grade_run
 from dryheave.logs.base import EvidenceExcerpt, Session
 from dryheave.logs.service import import_session
 from dryheave.models import ObjectKind
 from dryheave.reports import report_run
-from dryheave.runner import run_experiment
+from dryheave.runner import run_bench
 from dryheave.runner_models import RunOptions
 from dryheave.storage import ObjectStore
 from dryheave.voices import freeze_voice, load_frozen_voice
@@ -91,7 +91,7 @@ def test_tar_structural_overrides_cannot_change_preflight_boundaries(tmp_path, m
 
 
 def test_bounded_pax_long_paths_round_trip_exact_exported_bytes(store, benchmark, tmp_path):
-    identifier = create_experiment(store, benchmark)
+    identifier = create_bench(store, benchmark)
     path = tmp_path / "long-paths.tar"
     manifest = export_bundle(store, identifier, path)
     with tarfile.open(path) as archive:
@@ -210,9 +210,9 @@ def test_corrupt_available_secondary_session_is_an_export_error(store, multi_sou
 def test_individual_sensitive_classes_disclose_their_actual_boundaries(
     store, graded_benchmark, tmp_path, selection, present, absent
 ):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -231,9 +231,9 @@ def test_individual_sensitive_classes_disclose_their_actual_boundaries(
 
 
 def test_bundle_mutation_and_path_traversal_publish_no_objects(store, benchmark, tmp_path):
-    experiment_id = create_experiment(store, benchmark)
+    bench_id = create_bench(store, benchmark)
     source = tmp_path / "source.tar"
-    export_bundle(store, experiment_id, source)
+    export_bundle(store, bench_id, source)
     unsafe = tmp_path / "unsafe.tar"
     with tarfile.open(source) as original, tarfile.open(unsafe, "w") as archive:
         for member in original:
@@ -261,8 +261,8 @@ def test_bundle_mutation_and_path_traversal_publish_no_objects(store, benchmark,
 
 
 def test_export_is_atomic_and_alias_collision_is_explicit(store, benchmark, tmp_path, monkeypatch):
-    identifier = create_experiment(store, benchmark)
-    store.set_alias("experiment", identifier)
+    identifier = create_bench(store, benchmark)
+    store.set_alias("bench", identifier)
     destination = tmp_path / "interrupted.tar"
     from dryheave import bundles
 
@@ -282,22 +282,22 @@ def test_export_is_atomic_and_alias_collision_is_explicit(store, benchmark, tmp_
     assert not destination.exists()
     assert list(tmp_path.glob(".bundle-*")) == []
     monkeypatch.setattr(bundles, "_member", member)
-    export_bundle(store, identifier, destination, aliases=("experiment",))
-    other = create_experiment(store, benchmark.model_copy(update={"seed": 3}))
-    store.set_alias("experiment", other, replace=True)
+    export_bundle(store, identifier, destination, aliases=("bench",))
+    other = create_bench(store, benchmark.model_copy(update={"seed": 3}))
+    store.set_alias("bench", other, replace=True)
     with pytest.raises(ConflictError, match="collides"):
         import_bundle(store, destination)
     import_bundle(store, destination, alias_policy="skip")
-    assert store.resolve("experiment") == other
+    assert store.resolve("bench") == other
     import_bundle(store, destination, alias_policy="replace")
-    assert store.resolve("experiment") == identifier
+    assert store.resolve("bench") == identifier
 
 
 @pytest.mark.integration
 def test_capture_selection_exports_durable_output_before_grading(store, graded_benchmark, tmp_path):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -328,14 +328,14 @@ def test_unavailable_capture_selection_remains_disclosed(store, graded_benchmark
     from dryheave.journals import RunStore
     from dryheave.runner_state import ExecutionJournal
 
-    identifier = create_experiment(store, graded_benchmark)
+    identifier = create_bench(store, graded_benchmark)
     run_id = RunStore(store.root).create(identifier)
-    from dryheave.experiments import load_experiment
+    from dryheave.benches import load_bench
 
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
         execution.configure(RunOptions(mode="offline-fixture"))
-        execution.reserve(load_experiment(store, identifier).trials[0].trial_id)
+        execution.reserve(load_bench(store, identifier).trials[0].trial_id)
     manifest = export_bundle(
         store, run_id, tmp_path / "missing.tar", include_sensitive=("captures",)
     )
@@ -360,9 +360,9 @@ def test_quarantine_capture_can_be_selected_before_grading(
         return cleanup
 
     monkeypatch.setattr(FixtureTerminal, "close", corrupt_after_agent)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

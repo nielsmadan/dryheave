@@ -17,10 +17,10 @@ from conftest import (
     with_section,
 )
 from dryheave import transcript_cli
+from dryheave.benches import create_bench
 from dryheave.cases import load_frozen_case
 from dryheave.cli import main
 from dryheave.errors import CancelledError, InputError, IntegrityError, LockBusyError, NotFoundError
-from dryheave.experiments import create_experiment
 from dryheave.journals import RunStore
 from dryheave.judges import FactJudgeInput, FactJudgeResponse, FactJudgment, JudgeCriterion
 from dryheave.models import ObjectKind
@@ -40,7 +40,7 @@ from dryheave.replay import (
 )
 from dryheave.role_calls import simulated_user_projection
 from dryheave.role_models import NudgedCriterion, RoleCall
-from dryheave.runner import run_experiment
+from dryheave.runner import run_bench
 from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
 from dryheave.voices import Voice, load_frozen_voice
@@ -258,9 +258,9 @@ def test_replaying_a_done_check_sends_the_new_check_and_reports_a_failed_resend(
     store, graded_benchmark, tmp_path
 ):
     draft, done_check_judge = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, broken_then_fixed(draft)),
+        create_bench(store, broken_then_fixed(draft)),
         options=RunOptions(mode="offline-fixture", follow_ups=True),
         host=HOST,
     )

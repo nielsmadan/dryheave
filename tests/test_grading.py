@@ -15,16 +15,16 @@ from conftest import (
     with_phases,
     with_section,
 )
+from dryheave.benches import create_bench
 from dryheave.case_file import Criterion, Verifier
 from dryheave.cases import load_frozen_case
 from dryheave.errors import InputError, IntegrityError
-from dryheave.experiments import create_experiment
 from dryheave.grading import grade_run, unchecked_verifiers
 from dryheave.integrity import load_grading
 from dryheave.journals import RunStore
 from dryheave.models import ObjectKind, TrialStage
 from dryheave.reports import report_run
-from dryheave.runner import load_capture, run_experiment, run_status
+from dryheave.runner import load_capture, run_bench, run_status
 from dryheave.runner_models import FeedbackEvent, FeedbackProgress, RunBudget, RunOptions
 
 
@@ -203,9 +203,9 @@ def test_feedback_outcome_without_done_checks_has_no_verdicts() -> None:
 def test_real_hidden_check_passes_red_green_and_resume_never_relaunches(
     store, graded_benchmark, monkeypatch
 ):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -228,16 +228,16 @@ def test_real_hidden_check_passes_red_green_and_resume_never_relaunches(
         lambda *_args: pytest.fail("Finished checks must not rerun."),
     )
     assert grade_run(store, summary.run_id) == identifiers
-    assert run_experiment(store, resume=summary.run_id, host=HOST).pending_grading == ()
+    assert run_bench(store, resume=summary.run_id, host=HOST).pending_grading == ()
 
 
 @pytest.mark.integration
 def test_verifier_blob_mutation_retains_invalid_report_without_loading_corrupt_inputs(
     store, graded_benchmark, monkeypatch
 ):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -282,9 +282,9 @@ def test_mutation_before_capture_publication_quarantines_and_blocks_next_agent(
         return result
 
     monkeypatch.setattr(FixtureTerminal, "close", tamper)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark.model_copy(update={"repetitions": 2})),
+        create_bench(store, graded_benchmark.model_copy(update={"repetitions": 2})),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -300,7 +300,7 @@ def test_mutation_before_capture_publication_quarantines_and_blocks_next_agent(
         state.quarantine_id,
     )
     with pytest.raises(IntegrityError):
-        run_experiment(store, resume=summary.run_id, host=HOST)
+        run_bench(store, resume=summary.run_id, host=HOST)
 
 
 @pytest.mark.integration
@@ -318,9 +318,9 @@ def test_a_verifier_exiting_without_a_marker_is_unmet_but_unchecked(
     changed = put_changed(
         store, case_id, lambda case: case, {"graders/hidden.py": program.encode()}
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark.model_copy(update={"cases": (changed,)})),
+        create_bench(store, graded_benchmark.model_copy(update={"cases": (changed,)})),
         options=RunOptions(mode="offline-fixture", budget=RunBudget(max_done_checks=0)),
         host=HOST,
     )
@@ -391,9 +391,9 @@ def test_known_future_git_object_is_retained_but_excluded(
         return close(terminal)
 
     monkeypatch.setattr(FixtureTerminal, "close", import_future)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -416,9 +416,9 @@ def test_relative_verifier_executable_requires_an_explicit_trusted_path(store, g
             case, "fix", with_verifier(case.phase[0].criterion[0], run=("./wrapper", "{script}"))
         ),
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark.model_copy(update={"cases": (changed,)})),
+        create_bench(store, graded_benchmark.model_copy(update={"cases": (changed,)})),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -447,9 +447,9 @@ def test_interrupted_grading_resume_retains_error_without_reexecuting_command(
 ):
     from dryheave.verifiers import grade_verifier
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -511,9 +511,9 @@ def test_independent_checks_and_explicit_ordered_suites(store, graded_benchmark,
         store, case_id, lambda case: replace_criteria(case, "fix", *criteria), files
     )
     draft = citing_nothing(graded_benchmark.model_copy(update={"cases": (changed,)}))
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -543,9 +543,9 @@ def test_interrupted_shared_suite_keeps_remaining_members_indeterminate(
 
     changed = put_changed(store, case_id, ordered)
     draft = citing_nothing(graded_benchmark.model_copy(update={"cases": (changed,)}))
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -641,9 +641,9 @@ def measured_benchmark(store, graded_benchmark, program: bytes):
 def test_case_metrics_command_measures_final_against_starting_copy(store, graded_benchmark):
     from dryheave.serialization import digest
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, measured_benchmark(store, graded_benchmark, MEASURE)),
+        create_bench(store, measured_benchmark(store, graded_benchmark, MEASURE)),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -672,9 +672,9 @@ def test_case_metrics_command_measures_final_against_starting_copy(store, graded
 
 @pytest.mark.integration
 def test_failing_metrics_command_is_an_error_that_leaves_completion_alone(store, graded_benchmark):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(
+        create_bench(
             store,
             measured_benchmark(store, graded_benchmark, b'print("boom")\nraise SystemExit(4)\n'),
         ),
@@ -705,9 +705,9 @@ def test_metrics_starting_copy_is_writable_again_after_the_run(
         return result
 
     monkeypatch.setattr("dryheave.grading.run_metrics", wrapped)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, measured_benchmark(store, graded_benchmark, program)),
+        create_bench(store, measured_benchmark(store, graded_benchmark, program)),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -745,9 +745,9 @@ raise SystemExit(1)
         return result
 
     monkeypatch.setattr("dryheave.grading.run_metrics", wrapped)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, measured_benchmark(store, graded_benchmark, program)),
+        create_bench(store, measured_benchmark(store, graded_benchmark, program)),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -771,9 +771,9 @@ def test_interrupted_metrics_command_becomes_an_error_on_resume_without_rerunnin
 ):
     from dryheave.case_metrics import run_metrics
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, measured_benchmark(store, graded_benchmark, MEASURE)),
+        create_bench(store, measured_benchmark(store, graded_benchmark, MEASURE)),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -827,9 +827,9 @@ def test_fact_account_credits_a_cited_must_criterion_as_mentioned(store, graded_
             ),
         }
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -853,9 +853,9 @@ def test_a_run_without_done_checks_that_answered_a_dialog_has_no_feedback_outcom
         events=(FeedbackEvent(follow_up_id="dialog", kind="dialog", outcome="answered", turn=1),),
     )
     monkeypatch.setattr("dryheave.runner_attempt.feedback_progress", lambda *_a, **_k: dialog)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture", budget=RunBudget(max_done_checks=0)),
         host=HOST,
     )
@@ -892,9 +892,9 @@ def test_mentioned_criteria_follow_the_captures_own_case_id_not_a_substitute_cas
             ),
         ),
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -914,9 +914,9 @@ def test_simulated_user_exchanges_mark_fix_its_nudged_and_count_dialog_answers(
     from dryheave.role_models import RoleCall, SimulatedUserDecision
     from dryheave.runner_models import FeedbackEvent, FeedbackProgress
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -1009,9 +1009,9 @@ def test_simulated_user_exchanges_exclude_screen_steps_of_an_unanswered_screen(
     from dryheave.grading import simulated_user_exchanges
     from dryheave.role_models import RoleCall, SimulatedUserDecision
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -1034,7 +1034,7 @@ def test_simulated_user_exchanges_exclude_screen_steps_of_an_unanswered_screen(
 
 def test_capture_case_reuses_the_trial_case_and_loads_only_a_different_one(store, monkeypatch):
     from dryheave import grading
-    from dryheave.experiment_models import TrialSpec
+    from dryheave.bench_models import TrialSpec
     from dryheave.grading_inputs import GradingInputs
     from dryheave.runner_models import CapturedAttempt
 
@@ -1060,7 +1060,7 @@ def test_grading_payload_without_new_fields_loads_defaulted_and_schema_one_is_re
 
     legacy_payload = {
         "run_id": "a" * 32,
-        "experiment_id": "a" * 64,
+        "bench_id": "a" * 64,
         "trial_id": "trial-1",
         "attempt_id": "attempt-1",
         "capture_id": None,
@@ -1139,7 +1139,7 @@ def test_grading_serializer_drops_empty_optional_grading_fields() -> None:
     )
     grading = Grading(
         run_id="a" * 32,
-        experiment_id="a" * 64,
+        bench_id="a" * 64,
         trial_id="trial-1",
         attempt_id="attempt-1",
         capture_id=None,
@@ -1185,8 +1185,8 @@ def test_grading_serializer_drops_empty_optional_grading_fields() -> None:
 def judged_regrade_benchmark(store, graded_benchmark, root: Path):
     import sys
 
+    from dryheave.bench_models import ScoringConfig
     from dryheave.case_file import AfterRunCriterion
-    from dryheave.experiment_models import ScoringConfig
     from dryheave.models import CommandSpec
     from dryheave.role_models import RoleRecipe
 
@@ -1255,9 +1255,9 @@ def test_regrade_judges_finished_attempts_again_as_new_chained_grading_results(
     from dryheave.grading import regrade_run
 
     benchmark = judged_regrade_benchmark(store, graded_benchmark, tmp_path)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -1306,9 +1306,9 @@ def test_regrade_judges_finished_attempts_again_as_new_chained_grading_results(
 def test_regrade_against_a_replacement_case_runs_its_hidden_metrics_script(store, graded_benchmark):
     from dryheave.grading import regrade_run
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -1354,9 +1354,9 @@ def test_regrade_refuses_an_incompatible_case_or_a_missing_judge(
     from dryheave.errors import InputError
     from dryheave.grading import regrade_run
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -1402,9 +1402,9 @@ def test_interrupted_regrade_resumes_under_the_same_regrade_id(
     from dryheave.grading import invoke_judge, regrade_run
 
     benchmark = judged_regrade_benchmark(store, graded_benchmark, tmp_path)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -1456,9 +1456,9 @@ def test_regrade_resume_treats_a_crash_before_the_regrade_graded_marker_as_done(
     from dryheave.journals import RunJournal
 
     benchmark = judged_regrade_benchmark(store, graded_benchmark, tmp_path)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -1520,9 +1520,9 @@ def test_regrade_resume_skips_a_finished_attempt_and_reconciles_one_left_grading
     from dryheave.grading import invoke_judge, regrade_run
 
     benchmark = judged_regrade_benchmark(store, graded_benchmark, tmp_path)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark.model_copy(update={"repetitions": 2})),
+        create_bench(store, benchmark.model_copy(update={"repetitions": 2})),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -1598,9 +1598,9 @@ def test_regrade_keeps_reviews_of_findings_its_cheat_check_still_reports(
             )
 
     monkeypatch.setattr(FixtureTerminal, "enter", record_access)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -1665,9 +1665,9 @@ def final_judge_run(  # noqa: PLR0913
             }
         )
     (tmp_path / "fact-verdicts.json").write_text(json.dumps(answers))
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=RunOptions(
             mode="offline-fixture",
             follow_ups=follow_ups,
@@ -1696,9 +1696,9 @@ def interrupted_final_judge(store, graded_benchmark, tmp_path, monkeypatch, targ
 
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
     (tmp_path / "fact-verdicts.json").write_text(json.dumps([{"interface": "met"}]))
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -2019,8 +2019,8 @@ def late_benchmark(store, graded_benchmark, root: Path, criteria, answered):
     import json
     import sys
 
+    from dryheave.bench_models import ScoringConfig
     from dryheave.case_file import AfterRunCriterion
-    from dryheave.experiment_models import ScoringConfig
     from dryheave.models import CommandSpec
     from dryheave.role_models import RoleRecipe
 
@@ -2075,9 +2075,9 @@ def late_verifier(identifier):
 
 
 def graded_late(store, benchmark):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

@@ -29,15 +29,15 @@ class RunOptions(StrictModel):
     transport: str | None = None
     follow_ups: bool = False
     budget: RunBudget = Field(default_factory=RunBudget)
-    pilot_run: RunId | None = None
+    baseline_run: RunId | None = None
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
         if not self.follow_ups:
             value.pop("follow_ups", None)
-        if self.pilot_run is None:
-            value.pop("pilot_run", None)
+        if self.baseline_run is None:
+            value.pop("baseline_run", None)
         return value
 
 
@@ -113,7 +113,7 @@ class AttemptState(StrictModel):
 class CapturedAttempt(StrictModel):
     schema_version: Literal[1] = 1
     run_id: RunId
-    experiment_id: ObjectId
+    bench_id: ObjectId
     trial_id: Name
     attempt_id: Name
     case_id: ObjectId
@@ -168,7 +168,7 @@ class QuarantinedCapture(StrictModel):
 
 class RunSummary(StrictModel):
     run_id: RunId
-    experiment_id: ObjectId
+    bench_id: ObjectId
     options: RunOptions | None
     scheduled_trials: int | None
     input_error: str | None = None

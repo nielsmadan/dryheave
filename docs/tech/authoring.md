@@ -1,8 +1,8 @@
 # Collection, authoring and repository contracts
 
 For the selected-log workflow, see [the user guide](../user/selected-log-authoring.md).
-`authoring_catalog.py` owns a strict version-1 bounded catalog at the initialized
-workspace's authoring directory (`.dryheave/authoring`, catalog state only;
+`log_catalog.py` owns a strict version-1 bounded catalog at the initialized
+workspace's logs directory (`.dryheave/logs`, catalog state only;
 authored voices, cases and reports live in the visible `voices/`, `cases/` and
 `reports/` folders, see [workspace setup](../user/workspaces.md)). Directory flock serializes writers; every write
 checks the expected catalog revision and atomically publishes the next one.
@@ -60,7 +60,7 @@ every other mutation. It returns the updated catalog, the removed record and
 whether the alias was removed. An unknown name is an `InputError`; a stale revision is the usual
 `ConflictError` from `edit_catalog`. Nothing else changes: the frozen voice object
 is immutable and stays in the store, so cases holding its `voice_id` still load
-and experiments that froze it keep their behavior. Deletion frees the name for
+and benches that froze it keep their behavior. Deletion frees the name for
 reuse, which is why the response returns the retained `voice_id` — a name no
 longer identifies one voice across time, an object ID still does. Voice records are catalog metadata; immutable
 objects are never deleted by this command.
@@ -399,7 +399,7 @@ files, blank markers and obvious placeholders; it cannot prove that a curator's 
 timeout/output bounds and inherited environment-name references. It does not run
 commands during authoring. `[limits]` separates agent seconds and setup seconds;
 turn, simulated user reply and done-check budgets are run options (`bench --max-turns`,
-`--max-user-replies`, `--max-done-checks`, or `--budget-from`), not case fields.
+`--max-user-replies`, `--max-done-checks`, or `--budget-from-baseline`), not case fields.
 `[saved_files]` names an exclude file and ignored-file inclusions for the runner.
 
 An `[[after_the_run.metric]]` measures things a script can count instead of judging
@@ -439,7 +439,7 @@ affect the outcome or counting.
 
 Three default rubrics — `code-quality`, `codebase-consistency` and
 `test-quality` (`rubrics.DEFAULT_RUBRIC_SET`, currently `default-v1`) — are
-applied to every case automatically, but only when the experiment has a
+applied to every case automatically, but only when the bench has a
 judge; without one, no default criteria are added. A case overrides one by
 declaring an after-the-run criterion whose `id` matches a default id and whose
 `rubric_file` replaces the default's text. `after_the_run.skip_defaults` lists
@@ -545,9 +545,9 @@ Budgets come from `RunOptions.budget` (`RunBudget`): `max_turns` (default 60) ca
 accepted agent turns, `max_user_replies` (40) caps simulated user calls and
 `max_done_checks` (20, and 0 allowed) caps done checks, which do not count against turns or
 agent time. Exhaustion ends the attempt with its own stop reason and grades as
-`fail` with reason `budget_exhausted`. `bench --budget-from PILOT_RUN` derives
-ceil(used x 1.5) + 5 for each figure from a passed single-attempt pilot and records
-the pilot in `RunOptions.pilot_run`; the pilot must share the benchmark's case,
+`fail` with reason `budget_exhausted`. `bench --budget-from-baseline BASELINE_RUN` derives
+ceil(used x 1.5) + 5 for each figure from a passed single-attempt baseline and records
+the baseline in `RunOptions.baseline_run`; the baseline must share the benchmark's case,
 simulated user, scoring and follow-up setting.
 
 `RunOptions.follow_ups` turns the case's follow-ups on. `bench` and `baseline`

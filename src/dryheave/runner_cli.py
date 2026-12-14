@@ -5,26 +5,25 @@ from threading import Event
 
 from pydantic import JsonValue
 
+from dryheave.benches import (
+    create_bench,
+    load_bench,
+    read_bench_spec,
+    validate_bench_spec,
+)
 from dryheave.commands import CommandRegistry
 from dryheave.errors import DryheaveError, InputError
-from dryheave.experiment_setup import register_experiment_setup
-from dryheave.experiments import (
-    create_experiment,
-    load_experiment,
-    read_experiment,
-    validate_experiment,
-)
 from dryheave.grading import grade_run
 from dryheave.host import HostContext
 from dryheave.native_recovery import cleanup_resolved
-from dryheave.runner import cancellation_signals, load_capture, run_experiment, run_status
+from dryheave.runner import cancellation_signals, load_capture, run_bench, run_status
 from dryheave.runner_models import RunBudget, RunOptions, RunSummary
 from dryheave.storage import ObjectStore
 from dryheave.workspaces import Workspace, resolve_transport, validate_runtime_root
 
 
 def _validate(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
-    pinned = validate_experiment(store, read_experiment(args.path))
+    pinned = validate_bench_spec(store, read_bench_spec(args.path))
     return {
         "valid": True,
         "resolved": pinned.model_dump(mode="json"),
@@ -33,19 +32,19 @@ def _validate(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonVal
 
 
 def _create(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
-    identifier = create_experiment(store, read_experiment(args.path))
+    identifier = create_bench(store, read_bench_spec(args.path))
     if args.name:
         store.set_alias(args.name, identifier)
     return {
         "id": identifier,
-        "experiment": load_experiment(store, identifier).model_dump(mode="json"),
+        "bench": load_bench(store, identifier).model_dump(mode="json"),
     }
 
 
-def _inspect(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
+def _show(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
     return {
         "id": store.resolve(args.reference),
-        "experiment": load_experiment(store, args.reference).model_dump(mode="json"),
+        "bench": load_bench(store, args.reference).model_dump(mode="json"),
     }
 
 
@@ -70,7 +69,7 @@ def _run(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
     transport = args.tui_test
     if not args.resume and args.mode != "offline-fixture":
         if runtime_root is None and workspace is not None:
-            runtime_root = workspace.path("runtime")
+            runtime_root = workspace.path("running")
         if runtime_root is not None:
             validate_runtime_root(runtime_root)
         transport = resolve_transport(transport, workspace)
@@ -98,7 +97,7 @@ def _run(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
         )
     cancelled = Event()
     with cancellation_signals(cancelled):
-        summary = run_experiment(
+        summary = run_bench(
             store,
             args.reference,
             resume=args.resume,
@@ -149,20 +148,19 @@ def _capture(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValu
 
 
 def register_runner(registry: CommandRegistry) -> None:
-    parser = registry.add(
-        "experiment", help_text="Validate and freeze a repeatable experiment matrix."
-    )
-    commands = parser.add_subparsers(dest="experiment_command", required=True)
-    register_experiment_setup(commands, registry)
+    advanced = registry.add("advanced", help_text="Advanced commands.")
+    groups = advanced.add_subparsers(dest="advanced_command", required=True)
+    spec = groups.add_parser("bench-spec", help="Validate and freeze a bench from a JSON draft.")
+    commands = spec.add_subparsers(dest="bench_spec_command", required=True)
     for name, handler in (("validate", _validate), ("create", _create)):
         command = commands.add_parser(name)
         command.add_argument("path", type=Path)
         if name == "create":
             command.add_argument("--name")
         registry.handler(command, handler)
-    inspect = commands.add_parser("inspect")
-    inspect.add_argument("reference")
-    registry.handler(inspect, _inspect)
+    show = commands.add_parser("show")
+    show.add_argument("reference")
+    registry.handler(show, _show)
     run = registry.add(
         "run",
         help_text="Execute native or explicit offline trials, resume, retry or inspect status.",

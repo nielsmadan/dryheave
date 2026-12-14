@@ -14,7 +14,8 @@ from conftest import (
     with_follow_ups,
     with_rubrics,
 )
-from dryheave.bench import (
+from dryheave.bench_models import ScoringConfig
+from dryheave.bench_run import (
     CODEX_SANDBOX_ARGUMENTS,
     JUDGE_BUDGET,
     SIMULATED_USER_BUDGET,
@@ -33,11 +34,10 @@ from dryheave.bench import (
     summary_live_config,
     variant_recipe,
 )
+from dryheave.benches import create_bench, load_bench, load_role
 from dryheave.cli import main
 from dryheave.drivers.base import DeliveryUncertain
 from dryheave.errors import InputError
-from dryheave.experiment_models import ScoringConfig
-from dryheave.experiments import create_experiment, load_experiment, load_role
 from dryheave.journals import RunStore
 from dryheave.live_config import live_source, snapshot_directory, snapshot_live_config
 from dryheave.models import AgentKind, EnvironmentReference, JournalEvent, ObjectKind
@@ -278,7 +278,7 @@ def test_summary_live_config_reports_the_journal_not_the_snapshot_manifest_file(
 
 
 def test_snapshot_for_check_writes_each_agent_to_its_own_snapshot_directory(tmp_path):
-    from dryheave.bench import snapshot_for_check
+    from dryheave.bench_run import snapshot_for_check
 
     codex_home = live_codex_home(tmp_path)
     claude_home = tmp_path / "claude"
@@ -308,13 +308,13 @@ def _skill_plan(variants, skills):
 
 
 def _check_snapshots(tmp_path, variants, *, skills=()):
-    from dryheave import bench
+    from dryheave import bench_run
 
     claude_home = tmp_path / "claude"
     claude_home.mkdir(exist_ok=True)
     (claude_home / ".claude.json").write_text('{"mcpServers": {"jina": {}}}')
     chosen = tuple(map(parse_variant, variants))
-    return bench.check_snapshots(
+    return bench_run.check_snapshots(
         tmp_path / "check",
         chosen,
         _skill_plan(chosen, skills),
@@ -419,7 +419,7 @@ def test_check_case_refuses_a_judged_fact_or_judge_criterion_without_judge(
         check_case(store, changed, judged=False)
 
 
-def test_bench_experiment_is_content_addressed_and_resumable(store, benchmark):
+def test_bench_bench_is_content_addressed_and_resumable(store, benchmark):
     case_id = check_case(store, benchmark.cases[0], judged=False)
     profiles = capture_variants(
         store, (parse_variant("sonnet=claude-sonnet-4-6@low"),), EXECUTABLES
@@ -435,9 +435,9 @@ def test_bench_experiment_is_content_addressed_and_resumable(store, benchmark):
             seed=17,
         )
 
-    identifier = create_experiment(store, draft())
-    assert create_experiment(store, draft()) == identifier
-    assert [trial.variant for trial in load_experiment(store, identifier).trials] == [
+    identifier = create_bench(store, draft())
+    assert create_bench(store, draft()) == identifier
+    assert [trial.variant for trial in load_bench(store, identifier).trials] == [
         "sonnet",
         "sonnet",
     ]
@@ -447,7 +447,7 @@ def test_bench_experiment_is_content_addressed_and_resumable(store, benchmark):
     assert previous is not None
     assert (previous.run_id, previous.finished) == (run_id, False)
     scoring = load_role(
-        store, load_experiment(store, identifier).scoring_id, ScoringConfig, ObjectKind.SCORING
+        store, load_bench(store, identifier).scoring_id, ScoringConfig, ObjectKind.SCORING
     )
     assert scoring.prices == builtin_price_table()
 
@@ -463,7 +463,7 @@ def test_bench_resumes_only_a_run_with_the_same_follow_up_setting_and_budget(sto
     profiles = capture_variants(
         store, (parse_variant("sonnet=claude-sonnet-4-6@low"),), EXECUTABLES
     )
-    identifier = create_experiment(
+    identifier = create_bench(
         store,
         bench_draft(
             case_id,
@@ -476,7 +476,7 @@ def test_bench_resumes_only_a_run_with_the_same_follow_up_setting_and_budget(sto
     )
     runs = RunStore(store.root)
 
-    def frozen_run(follow_ups, budget=DEFAULT_BUDGET, pilot_run=None):
+    def frozen_run(follow_ups, budget=DEFAULT_BUDGET, baseline_run=None):
         run_id = runs.create(identifier)
         with runs.open(run_id) as journal:
             ExecutionJournal(journal).configure(
@@ -484,14 +484,14 @@ def test_bench_resumes_only_a_run_with_the_same_follow_up_setting_and_budget(sto
                     mode="offline-fixture",
                     follow_ups=follow_ups,
                     budget=budget,
-                    pilot_run=pilot_run,
+                    baseline_run=baseline_run,
                 )
             )
         return run_id
 
-    def resumable(follow_ups, budget=DEFAULT_BUDGET, pilot_run=None):
+    def resumable(follow_ups, budget=DEFAULT_BUDGET, baseline_run=None):
         return resumable_run(
-            store, identifier, follow_ups=follow_ups, budget=budget, pilot_run=pilot_run
+            store, identifier, follow_ups=follow_ups, budget=budget, baseline_run=baseline_run
         )
 
     tight = RunBudget(max_turns=12, max_user_replies=8, max_done_checks=5)
@@ -505,9 +505,9 @@ def test_bench_resumes_only_a_run_with_the_same_follow_up_setting_and_budget(sto
     tightened = frozen_run(True, tight)
     assert resumable(True, tight).run_id == tightened
     assert resumable(True).run_id == with_follow_ups
-    pilot = "a" * 32
-    piloted = frozen_run(True, tight, pilot_run=pilot)
-    assert resumable(True, tight, pilot).run_id == piloted
+    baseline = "a" * 32
+    baselined = frozen_run(True, tight, baseline_run=baseline)
+    assert resumable(True, tight, baseline).run_id == baselined
     assert resumable(True, tight, "b" * 32) is None
     assert resumable(True, tight).run_id == tightened
 
@@ -587,7 +587,7 @@ def test_summary_counts_outcomes_per_variant_and_criterion():
     }
 
 
-def test_summary_includes_cost_tokens_metrics_and_the_pilot_floor():
+def test_summary_includes_cost_tokens_metrics_and_the_baseline_row():
     def whole(value):
         return Distribution(
             count=1, unknown=0, minimum=value, maximum=value, mean=value, median=value, stdev=0.0
@@ -632,19 +632,19 @@ def test_summary_includes_cost_tokens_metrics_and_the_pilot_floor():
             ),
         ),
     )
-    from dryheave.report_models import FloorVariant
+    from dryheave.report_models import BaselineVariant
 
-    floor = FloorVariant.model_construct(
-        run_id="f" * 32, label="pilot (n=1)", budget=RunBudget(), group=group
+    baseline = BaselineVariant.model_construct(
+        run_id="f" * 32, label="baseline (n=1)", budget=RunBudget(), group=group
     )
-    report = RunReport.model_construct(attempts=(attempt,), groups=(group,), floor=floor)
+    report = RunReport.model_construct(attempts=(attempt,), groups=(group,), baseline=baseline)
     summary = summarize(report, {"a1": "completed"})
     measures = summary["haiku"]["measures"]
     assert measures["price_versions"] == ["anthropic-2026-10-07"]
     assert measures["metrics"][0]["label"] == "Tests passed"
     assert measures["cost_by_role"]["agent"]["mean"] == 0.5
-    pilot = summary["pilot (n=1)"]
-    assert (pilot["floor"], pilot["run_id"], pilot["budget"]) == (
+    baseline = summary["baseline (n=1)"]
+    assert (baseline["baseline"], baseline["run_id"], baseline["budget"]) == (
         True,
         "f" * 32,
         {"max_turns": 60, "max_user_replies": 40, "max_done_checks": 20},
@@ -759,7 +759,7 @@ def _launch_check(  # noqa: PLR0913
     from contextlib import nullcontext
     from types import SimpleNamespace
 
-    from dryheave import bench
+    from dryheave import bench_run
     from dryheave.drivers.models import Observation
     from dryheave.models import AgentKind
 
@@ -798,15 +798,17 @@ def _launch_check(  # noqa: PLR0913
         options.append(args[-1])
         return plan
 
-    monkeypatch.setattr(bench, "materialize_profile", materialize)
+    monkeypatch.setattr(bench_run, "materialize_profile", materialize)
     if not runtime_files:
-        monkeypatch.setattr(bench, "RuntimeBindings", lambda *args: nullcontext())
-    monkeypatch.setattr(bench, "launch_environment", lambda *args: {})
-    monkeypatch.setattr(bench, "NativeLogSource", lambda *args, **kwargs: None)
-    monkeypatch.setattr(bench, "DriverSession", Session)
-    monkeypatch.setattr(bench, "TuiTestTerminal", build)
-    monkeypatch.setattr(bench, "_settles", lambda terminal, condition: condition(terminal.state()))
-    observation = bench.launch_check(
+        monkeypatch.setattr(bench_run, "RuntimeBindings", lambda *args: nullcontext())
+    monkeypatch.setattr(bench_run, "launch_environment", lambda *args: {})
+    monkeypatch.setattr(bench_run, "NativeLogSource", lambda *args, **kwargs: None)
+    monkeypatch.setattr(bench_run, "DriverSession", Session)
+    monkeypatch.setattr(bench_run, "TuiTestTerminal", build)
+    monkeypatch.setattr(
+        bench_run, "_settles", lambda terminal, condition: condition(terminal.state())
+    )
+    observation = bench_run.launch_check(
         store,
         "a" * 64,
         tmp_path / "checks",
@@ -891,13 +893,13 @@ def test_launch_check_reports_a_lost_probe_acknowledgement_as_unsupported(
 ):
     from functools import partial
 
-    from dryheave import bench
+    from dryheave import bench_run
 
-    monkeypatch.setattr(bench, "submittable", lambda agent, screen, text: True)
+    monkeypatch.setattr(bench_run, "submittable", lambda agent, screen, text: True)
     observation, terminal = _launch_check(
         store, tmp_path, monkeypatch, partial(_ProbeTerminal, fail_on=fail_on)
     )
-    assert terminal.limits.duration_seconds == bench.LAUNCH_CHECK_SECONDS == 180
+    assert terminal.limits.duration_seconds == bench_run.LAUNCH_CHECK_SECONDS == 180
     assert (observation.state, observation.reason, observation.text) == (
         "unsupported",
         (
@@ -997,10 +999,10 @@ def test_launch_check_fails_a_follow_up_command_the_menu_does_not_highlight(
 
 
 @pytest.mark.parametrize("follow_ups", [True, False])
-def test_bench_follow_ups_derives_slash_commands_and_codex_skills_from_the_experiment(
+def test_bench_follow_ups_derives_slash_commands_and_codex_skills_from_the_bench(
     store, benchmark, follow_ups
 ):
-    from dryheave.bench import bench_follow_ups, slash_commands
+    from dryheave.bench_run import bench_follow_ups, slash_commands
     from dryheave.runner import codex_follow_up_skills
 
     case_id = store.resolve(benchmark.cases[0])
@@ -1023,7 +1025,7 @@ def test_bench_follow_ups_derives_slash_commands_and_codex_skills_from_the_exper
         ),
         EXECUTABLES,
     )
-    experiment_id = create_experiment(
+    bench_id = create_bench(
         store,
         bench_draft(
             changed,
@@ -1034,7 +1036,7 @@ def test_bench_follow_ups_derives_slash_commands_and_codex_skills_from_the_exper
             seed=0,
         ),
     )
-    plan = bench_follow_ups(store, experiment_id, RunOptions(follow_ups=follow_ups))
+    plan = bench_follow_ups(store, bench_id, RunOptions(follow_ups=follow_ups))
     assert (slash_commands(plan), codex_follow_up_skills(plan)) == (
         (("/code-review --quick", " \n/release-notes"), {"terra": ("code-review", "release-notes")})
         if follow_ups
@@ -1090,12 +1092,12 @@ def test_bench_draft_sets_the_done_check_judge_scoring_recipe(store, benchmark):
 
 
 @pytest.mark.integration
-def test_budget_from_a_passed_pilot_adds_half_and_five_to_what_it_used(store, graded_run):
-    from dryheave.bench import pilot_budget
+def test_budget_from_a_passed_baseline_adds_half_and_five_to_what_it_used(store, graded_run):
+    from dryheave.bench_run import baseline_budget
     from dryheave.runner import load_capture
 
     capture = load_capture(store, graded_run.attempts[0].capture_id)
-    derived = pilot_budget(store, graded_run.run_id)
+    derived = baseline_budget(store, graded_run.run_id)
     replies = sum(call.role == "simulated_user" for call in capture.role_calls)
     assert (derived.turns, derived.user_replies, derived.done_checks) == (
         capture.accepted_turns,
@@ -1110,10 +1112,10 @@ def test_budget_from_a_passed_pilot_adds_half_and_five_to_what_it_used(store, gr
 
 
 @pytest.mark.integration
-def test_budget_from_refuses_a_passed_but_excluded_pilot_and_names_the_exclusion(
+def test_budget_from_refuses_a_passed_but_excluded_baseline_and_names_the_exclusion(
     store, graded_run, monkeypatch
 ):
-    from dryheave import bench
+    from dryheave import bench_run
     from dryheave.reports import report_run
 
     def excluded(*args, **kwargs):
@@ -1124,27 +1126,27 @@ def test_budget_from_refuses_a_passed_but_excluded_pilot_and_names_the_exclusion
         return report.model_copy(update={"attempts": (attempt,)})
 
     assert report_run(store, graded_run.run_id).attempts[0].result.outcome == "pass"
-    monkeypatch.setattr(bench, "report_run", excluded)
+    monkeypatch.setattr(bench_run, "report_run", excluded)
     with pytest.raises(InputError, match=r"passed but is excluded \(contamination_suspected\)"):
-        bench.pilot_budget(store, graded_run.run_id)
+        bench_run.baseline_budget(store, graded_run.run_id)
 
 
 @pytest.mark.integration
-def test_budget_from_refuses_a_failed_pilot_and_names_a_stronger_re_pilot(
+def test_budget_from_refuses_a_failed_baseline_and_names_a_stronger_baseline(
     store, graded_benchmark, tmp_path
 ):
     import json
 
     from conftest import FIRST_SHOT, HOST, done_check_benchmark
-    from dryheave.bench import pilot_budget
+    from dryheave.bench_run import baseline_budget
     from dryheave.grading import grade_run
-    from dryheave.runner import run_experiment
+    from dryheave.runner import run_bench
 
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
     (tmp_path / "fact-verdicts.json").write_text(json.dumps([{"interface": "unmet"}]))
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -1152,56 +1154,54 @@ def test_budget_from_refuses_a_failed_pilot_and_names_a_stronger_re_pilot(
     with pytest.raises(
         InputError, match=r"did not pass \(outcome fail \(unmet\)\).*stronger model"
     ):
-        pilot_budget(store, summary.run_id)
+        baseline_budget(store, summary.run_id)
 
 
 @pytest.mark.integration
-def test_budget_from_an_ungraded_pilot_says_to_grade_it_first(store, graded_benchmark):
+def test_budget_from_an_ungraded_baseline_says_to_grade_it_first(store, graded_benchmark):
     from conftest import HOST
-    from dryheave.bench import pilot_budget
-    from dryheave.runner import run_experiment
+    from dryheave.bench_run import baseline_budget
+    from dryheave.runner import run_bench
     from dryheave.runner_models import RunOptions
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
     with pytest.raises(InputError, match=r"no finished grading; run `dryheave grade "):
-        pilot_budget(store, summary.run_id)
+        baseline_budget(store, summary.run_id)
 
 
 @pytest.mark.integration
-def test_a_pilot_must_share_case_simulated_user_scoring_and_follow_ups_with_the_benchmark(
+def test_a_baseline_must_share_case_simulated_user_scoring_and_follow_ups_with_the_benchmark(
     store, graded_benchmark
 ):
     from conftest import HOST
-    from dryheave.bench import check_pilot_matches
-    from dryheave.runner import run_experiment
+    from dryheave.bench_run import check_baseline_matches
+    from dryheave.runner import run_bench
     from dryheave.runner_models import RunOptions
 
-    experiment_id = create_experiment(store, graded_benchmark)
-    summary = run_experiment(
-        store, experiment_id, options=RunOptions(mode="offline-fixture"), host=HOST
-    )
-    check_pilot_matches(store, summary.run_id, experiment_id, follow_ups=False)
+    bench_id = create_bench(store, graded_benchmark)
+    summary = run_bench(store, bench_id, options=RunOptions(mode="offline-fixture"), host=HOST)
+    check_baseline_matches(store, summary.run_id, bench_id, follow_ups=False)
     with pytest.raises(InputError, match="different case, simulated user, scoring or follow-up"):
-        check_pilot_matches(store, summary.run_id, experiment_id, follow_ups=True)
+        check_baseline_matches(store, summary.run_id, bench_id, follow_ups=True)
 
 
 @pytest.mark.integration
-def test_budget_from_refuses_a_pilot_with_more_than_one_attempt(store, graded_benchmark):
+def test_budget_from_refuses_a_baseline_with_more_than_one_attempt(store, graded_benchmark):
     from conftest import HOST
-    from dryheave.bench import pilot_budget
-    from dryheave.runner import run_experiment
+    from dryheave.bench_run import baseline_budget
+    from dryheave.runner import run_bench
     from dryheave.runner_models import RunOptions
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark.model_copy(update={"repetitions": 2})),
+        create_bench(store, graded_benchmark.model_copy(update={"repetitions": 2})),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
     with pytest.raises(InputError, match=r"exactly one attempt; run .* has 2"):
-        pilot_budget(store, summary.run_id)
+        baseline_budget(store, summary.run_id)

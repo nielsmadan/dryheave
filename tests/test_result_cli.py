@@ -2,20 +2,24 @@ import json
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import judged_case_benchmark
+from dryheave.benches import create_bench
 from dryheave.cli import main
-from dryheave.experiments import create_experiment
 from dryheave.models import CommandSpec
+from dryheave.reports import report_run
+from dryheave.result_cli import report_stem
 from dryheave.role_models import RoleRecipe
 from dryheave.workspaces import initialize_workspace
 
 
 @pytest.mark.integration
 def test_public_loop_and_portable_result_comparison(store, graded_benchmark, tmp_path, capsys):
-    identifier = create_experiment(store, graded_benchmark)
+    identifier = create_bench(store, graded_benchmark)
     prefix = ["--store", str(store.root), "--json"]
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     output = capsys.readouterr()
@@ -58,9 +62,7 @@ def test_real_second_cli_status_reads_progress_while_writer_is_active(
         isolation="trusted-native",
         command=CommandSpec(argv=(sys.executable, str(script))),
     )
-    identifier = create_experiment(
-        store, graded_benchmark.model_copy(update={"simulated_user": recipe})
-    )
+    identifier = create_bench(store, graded_benchmark.model_copy(update={"simulated_user": recipe}))
     command = [sys.executable, "-m", "dryheave", "--store", str(store.root), "--json"]
     process = subprocess.Popen(
         [*command, "run", identifier, "--mode", "offline-fixture", "--max-done-checks", "0"],
@@ -150,7 +152,7 @@ def test_regrade_cancellation_resumes_the_same_regrade_command(store, capsys, mo
 @pytest.mark.integration
 def test_cli_regrade_returns_its_regrade_id_and_the_chained_report(store, graded_benchmark, capsys):
     prefix = ["--store", str(store.root), "--json"]
-    identifier = create_experiment(store, graded_benchmark)
+    identifier = create_bench(store, graded_benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
     assert main([*prefix, "grade", run_id]) == 0
@@ -169,7 +171,7 @@ def test_cli_report_html_writes_self_contained_file_and_refuses_overwrite(
 ):
     benchmark, case_id = judged_case_benchmark(store, graded_benchmark, tmp_path)
     prefix = ["--store", str(store.root), "--json"]
-    identifier = create_experiment(store, benchmark)
+    identifier = create_bench(store, benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
     assert main([*prefix, "grade", run_id]) == 0
@@ -201,7 +203,7 @@ def test_cli_report_of_several_runs_returns_each_report_with_its_settings(
 ):
     benchmark, _case_id = judged_case_benchmark(store, graded_benchmark, tmp_path)
     prefix = ["--store", str(store.root), "--json"]
-    identifier = create_experiment(store, benchmark)
+    identifier = create_bench(store, benchmark)
     run_ids = []
     for _ in range(2):
         assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
@@ -234,7 +236,7 @@ def test_cli_report_html_renders_missing_case_without_aborting(
 
     benchmark, case_id = judged_case_benchmark(store, graded_benchmark, tmp_path)
     prefix = ["--store", str(store.root), "--json"]
-    identifier = create_experiment(store, benchmark)
+    identifier = create_bench(store, benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
     assert main([*prefix, "grade", run_id]) == 0
@@ -320,7 +322,7 @@ def test_cli_report_html_reasoning_does_not_depend_on_the_request_journal_budget
 
     benchmark, _case_id = judged_case_benchmark(store, graded_benchmark, tmp_path)
     prefix = ["--store", str(store.root), "--json"]
-    identifier = create_experiment(store, benchmark)
+    identifier = create_bench(store, benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
     assert main([*prefix, "grade", run_id]) == 0
@@ -353,7 +355,7 @@ def test_cli_report_inside_a_workspace_writes_reports_and_commits_them_in_auto_m
 ):
     benchmark, case_id = judged_case_benchmark(store, graded_benchmark, tmp_path)
     prefix = ["--store", str(store.root), "--json"]
-    identifier = create_experiment(store, benchmark)
+    identifier = create_bench(store, benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
     assert main([*prefix, "grade", run_id]) == 0
@@ -365,13 +367,15 @@ def test_cli_report_inside_a_workspace_writes_reports_and_commits_them_in_auto_m
     monkeypatch.chdir(workspace)
     assert main([*prefix, "report", run_id]) == 0
     data = json.loads(capsys.readouterr().out)["data"]
-    data_file = workspace / "reports" / f"{run_id}.json"
-    page = workspace / "reports" / f"{run_id}.html"
+    created = report_run(store, run_id).created_at.astimezone(UTC)
+    stem = f"run-{created:%Y-%m-%d}-{run_id[:6]}"
+    data_file = workspace / "reports" / f"{stem}.json"
+    page = workspace / "reports" / f"{stem}.html"
     assert data["written"] == [str(data_file), str(page)]
     assert json.loads(data_file.read_text())["run_id"] == run_id
     assert case_id in page.read_text()
-    assert data["commit_paths"] == [f"reports/{run_id}.json", f"reports/{run_id}.html"]
-    assert data["commit"]["message"] == f"report: {run_id}"
+    assert data["commit_paths"] == [f"reports/{stem}.json", f"reports/{stem}.html"]
+    assert data["commit"]["message"] == f"report: {stem}"
     assert data["commit"]["state"] == "committed"
     assert main([*prefix, "report", run_id]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["commit"]["state"] == "nothing_to_commit"
@@ -383,7 +387,7 @@ def test_cli_report_inside_a_workspace_keeps_an_explicit_html_path_and_reports_i
 ):
     benchmark, _ = judged_case_benchmark(store, graded_benchmark, tmp_path)
     prefix = ["--store", str(store.root), "--json"]
-    identifier = create_experiment(store, benchmark)
+    identifier = create_bench(store, benchmark)
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     run_id = json.loads(capsys.readouterr().out)["data"]["run_id"]
     workspace = tmp_path / "ws"
@@ -405,3 +409,17 @@ def test_report_in_a_workspace_still_requires_html_for_force_and_sensitive(
     run_id = "a" * 32
     assert main(["--store", str(store.root), "report", run_id, "--force"]) == 2
     assert capsys.readouterr().err == "dryheave: --force and --include-sensitive require --html.\n"
+
+
+def test_report_stems_name_the_run_date_and_id_prefix_or_the_newest_date_and_a_hash():
+    older = SimpleNamespace(
+        run_id="abcdef" + "0" * 26, created_at=datetime(2026, 12, 11, 23, 30, tzinfo=UTC)
+    )
+    newer = SimpleNamespace(
+        run_id="123456" + "0" * 26, created_at=datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
+    )
+    assert report_stem([older]) == "run-2026-12-11-abcdef"
+    combined = report_stem([older, newer])
+    assert combined.startswith("combined-2026-12-12-")
+    assert len(combined) == len("combined-2026-12-12-") + 6
+    assert report_stem([newer, older]) == combined

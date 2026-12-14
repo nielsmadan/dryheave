@@ -14,7 +14,7 @@ import {
 
 const RUN = "a".repeat(32);
 const OTHER = "b".repeat(32);
-const EXPERIMENT = "e".repeat(64);
+const BENCH = "e".repeat(64);
 const CASE = "c".repeat(64);
 const REPORT_ID = "d".repeat(64);
 
@@ -23,7 +23,7 @@ function runRow(id, extra = {}) {
     run_id: id,
     created_at: "2026-09-19T20:12:31+00:00",
     mode: "offline-fixture",
-    experiment_id: EXPERIMENT,
+    bench_id: BENCH,
     error: null,
     truncated: false,
     durable_sequence: 4,
@@ -55,7 +55,7 @@ function attempt(id, trial) {
 function report(id, extra = {}) {
   return {
     run_id: id,
-    experiment_id: EXPERIMENT,
+    bench_id: BENCH,
     compatibility_id: null,
     durable_sequence: 4,
     scheduled_trials: 2,
@@ -73,7 +73,7 @@ function report(id, extra = {}) {
 function progress(id, stage = "finished") {
   return {
     run_id: id,
-    experiment_id: EXPERIMENT,
+    bench_id: BENCH,
     created_at: "2026-09-19T20:12:31+00:00",
     durable_sequence: 4,
     mode: "offline-fixture",
@@ -106,7 +106,7 @@ function redGreenEntry(id) {
 function redGreen(id, entries) {
   return {
     run_id: id,
-    experiment_id: EXPERIMENT,
+    bench_id: BENCH,
     input_error: null,
     red_green: { [CASE]: entries },
     unreadable_cases: [],
@@ -251,7 +251,7 @@ function listing(rows, extra = {}) {
 function store(overrides = {}) {
   return {
     target: { target: null },
-    labels: { labels: { [EXPERIMENT]: ["nightly"] } },
+    labels: { labels: { [BENCH]: ["nightly"] } },
     listing: listing([runRow(RUN)]),
     reports: { [RUN]: report(RUN), [OTHER]: report(OTHER), [REPORT_ID]: report(REPORT_ID) },
     red_green: redGreen(RUN, [redGreenEntry("1".repeat(64))]),

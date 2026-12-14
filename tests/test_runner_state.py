@@ -1,8 +1,8 @@
 import pytest
 
+from dryheave.benches import create_bench, load_bench
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import InputError
-from dryheave.experiments import create_experiment, load_experiment
 from dryheave.journals import RunStore
 from dryheave.models import TrialStage
 from dryheave.runner_models import RunOptions
@@ -36,10 +36,10 @@ def test_grading_index_observes_new_durable_events_and_keeps_attempts_separate(s
 
 
 def _owned_run(store, benchmark):
-    identifier = create_experiment(store, benchmark)
-    experiment = load_experiment(store, identifier)
+    identifier = create_bench(store, benchmark)
+    bench = load_bench(store, identifier)
     run_id = RunStore(store.root).create(identifier)
-    return run_id, experiment.trials[0].trial_id
+    return run_id, bench.trials[0].trial_id
 
 
 def test_many_owned_identities_are_batched_into_a_bounded_number_of_events(store, benchmark):

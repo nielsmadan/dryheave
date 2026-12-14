@@ -183,8 +183,8 @@ test("labelNames returns only recorded aliases and labelledId keeps the identifi
   assert.equal(labelledId("a".repeat(64), []), "a".repeat(64));
   assert.equal(labelledId(null, []), "unknown");
   assert.equal(
-    chipTitle("experiment", "a".repeat(64), ["nightly", "baseline"]),
-    `experiment: ${"a".repeat(64)} (label nightly, baseline)`,
+    chipTitle("bench", "a".repeat(64), ["nightly", "baseline"]),
+    `bench: ${"a".repeat(64)} (label nightly, baseline)`,
   );
   assert.equal(chipTitle("run", "b".repeat(32), []), `run: ${"b".repeat(32)}`);
 });

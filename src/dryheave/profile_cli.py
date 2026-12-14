@@ -50,7 +50,7 @@ def _create(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue
         "id": identifier,
         "name": args.name,
         "issues": [item.model_dump(mode="json") for item in profile.issues],
-        "next": f"Derive a comparison with dryheave profile derive {args.name} --model MODEL --name VARIANT (add --effort only for supported models, or --clear-effort). Inspect with dryheave profile diff {args.name} VARIANT; freeze with dryheave experiment setup NAME --case CASE --profile base={args.name} --profile changed=VARIANT --simulated-user {profile.recipe.agent.value} --simulated-user-model MODEL.",
+        "next": f"Derive a comparison with dryheave profile derive {args.name} --model MODEL --name VARIANT (add --effort only for supported models, or --clear-effort). Inspect with dryheave profile diff {args.name} VARIANT; freeze with dryheave advanced bench-spec create DRAFT.json --name NAME, naming base={args.name} and changed=VARIANT as variants.",
     }
 
 

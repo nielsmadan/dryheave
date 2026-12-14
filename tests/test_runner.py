@@ -22,16 +22,16 @@ from conftest import (
     put_changed,
     with_section,
 )
+from dryheave.benches import create_bench, load_bench
 from dryheave.cli import main
 from dryheave.drivers.models import CleanupReport, ProcessIdentity, Screen
 from dryheave.errors import ConflictError, InputError, NotFoundError
-from dryheave.experiments import create_experiment, load_experiment
 from dryheave.fixture_agent import FixtureTerminal
 from dryheave.host import HostContext
 from dryheave.journals import RunStore
 from dryheave.judges import NudgeEvent
 from dryheave.models import ObjectKind, TrialStage
-from dryheave.runner import load_capture, run_experiment, run_status
+from dryheave.runner import load_capture, run_bench, run_status
 from dryheave.runner_attempt import _combine_cleanup
 from dryheave.runner_models import RunBudget, RunOptions
 from dryheave.runner_state import ExecutionJournal
@@ -47,8 +47,8 @@ def test_run_options_drops_follow_ups_when_false() -> None:
 
 @pytest.mark.integration
 def test_fixture_clarification_capture_and_resume_without_paid_launch(store, benchmark):
-    identifier = create_experiment(store, benchmark)
-    result = run_experiment(
+    identifier = create_bench(store, benchmark)
+    result = run_bench(
         store,
         identifier,
         options=FIRST_SHOT,
@@ -75,9 +75,9 @@ def test_fixture_clarification_capture_and_resume_without_paid_launch(store, ben
     assert capture.workspace.complete
     assert capture.cleanup.known_writers_stopped and capture.cleanup.logs_drained
     assert store.read_blob(result.pending_grading[0], "workspace/added.txt") == b"new task file\n"
-    resumed = run_experiment(store, resume=result.run_id, host=HOST)
+    resumed = run_bench(store, resume=result.run_id, host=HOST)
     assert resumed == result
-    retry = run_experiment(
+    retry = run_bench(
         store,
         resume=result.run_id,
         retry=(result.attempts[0].trial_id,),
@@ -92,9 +92,9 @@ def test_fixture_clarification_capture_and_resume_without_paid_launch(store, ben
 def test_a_fixture_run_lays_out_its_attempt_folders_by_role(store, benchmark):
     from dryheave.grading import grade_run
 
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -122,19 +122,19 @@ def test_a_fixture_run_lays_out_its_attempt_folders_by_role(store, benchmark):
 def test_journal_ahead_of_checkpoint_recovery_preserves_launch_intent(
     store, benchmark, monkeypatch
 ):
-    identifier = create_experiment(store, benchmark)
-    experiment = load_experiment(store, identifier)
+    identifier = create_bench(store, benchmark)
+    bench = load_bench(store, identifier)
     run_id = RunStore(store.root).create(identifier)
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
         execution.configure(FIRST_SHOT)
-        state = execution.reserve(experiment.trials[0].trial_id)
+        state = execution.reserve(bench.trials[0].trial_id)
         execution.save(state.model_copy(update={"stage": TrialStage.PREPARING}))
         monkeypatch.setattr(journal, "checkpoint", lambda _state: None)
         execution.save(
             state.model_copy(update={"stage": TrialStage.LAUNCHING, "launch_attempted": True})
         )
-    result = run_experiment(store, resume=run_id, host=HOST)
+    result = run_bench(store, resume=run_id, host=HOST)
     assert len(result.attempts) == 1
     assert result.attempts[0].launch_attempted
     capture = load_capture(store, result.pending_grading[0])
@@ -144,16 +144,16 @@ def test_journal_ahead_of_checkpoint_recovery_preserves_launch_intent(
 
 @pytest.mark.integration
 def test_conflicting_resume_and_tampered_capture_map_rejected(store, benchmark):
-    identifier = create_experiment(store, benchmark)
-    result = run_experiment(
+    identifier = create_bench(store, benchmark)
+    result = run_bench(
         store,
         identifier,
         options=FIRST_SHOT,
         host=HOST,
     )
-    other = create_experiment(store, benchmark.model_copy(update={"seed": 3}))
+    other = create_bench(store, benchmark.model_copy(update={"seed": 3}))
     with pytest.raises(ConflictError, match="differs"):
-        run_experiment(store, other, resume=result.run_id, host=HOST)
+        run_bench(store, other, resume=result.run_id, host=HOST)
     captured = load_capture(store, result.pending_grading[0])
     bad = store.put(ObjectKind.CAPTURE, captured, references=(identifier,))
     with pytest.raises((InputError, NotFoundError)):
@@ -161,10 +161,10 @@ def test_conflicting_resume_and_tampered_capture_map_rejected(store, benchmark):
 
 
 def test_cancellation_preserves_unstarted_trials_and_no_launch(store, benchmark):
-    identifier = create_experiment(store, benchmark)
+    identifier = create_bench(store, benchmark)
     cancelled = threading.Event()
     cancelled.set()
-    result = run_experiment(
+    result = run_bench(
         store,
         identifier,
         options=FIRST_SHOT,
@@ -177,15 +177,15 @@ def test_cancellation_preserves_unstarted_trials_and_no_launch(store, benchmark)
 
 
 @pytest.mark.integration
-def test_cli_experiment_to_capture_and_status(store, benchmark, tmp_path, capsys):
+def test_cli_bench_to_capture_and_status(store, benchmark, tmp_path, capsys):
     import json
 
-    draft = tmp_path / "experiment.json"
+    draft = tmp_path / "bench-spec.json"
     draft.write_text(benchmark.model_dump_json())
     prefix = ["--store", str(store.root), "--json"]
-    assert main([*prefix, "experiment", "validate", str(draft)]) == 0
+    assert main([*prefix, "advanced", "bench-spec", "validate", str(draft)]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["trial_count"] == 1
-    assert main([*prefix, "experiment", "create", str(draft)]) == 0
+    assert main([*prefix, "advanced", "bench-spec", "create", str(draft)]) == 0
     identifier = json.loads(capsys.readouterr().out)["data"]["id"]
     assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
     result = json.loads(capsys.readouterr().out)["data"]
@@ -198,11 +198,11 @@ def test_cli_experiment_to_capture_and_status(store, benchmark, tmp_path, capsys
 
 
 def test_native_requires_explicit_short_runtime(store, benchmark):
-    identifier = create_experiment(store, benchmark)
+    identifier = create_bench(store, benchmark)
     with pytest.raises(InputError, match="runtime-root"):
-        run_experiment(store, identifier, host=HOST)
+        run_bench(store, identifier, host=HOST)
     with pytest.raises(InputError, match="70-byte"):
-        run_experiment(
+        run_bench(
             store,
             identifier,
             options=RunOptions(runtime_root="/" + "x" * 70, transport="/fixture/tui-test"),
@@ -218,15 +218,15 @@ def test_real_cli_resume_and_status_ignore_changed_workspace_runtime(store, benc
 
     from dryheave.workspaces import CONFIG_FILE
 
-    identifier = create_experiment(store, benchmark)
-    result = run_experiment(
+    identifier = create_bench(store, benchmark)
+    result = run_bench(
         store,
         identifier,
         options=FIRST_SHOT,
         host=HOST,
     )
     (tmp_path / CONFIG_FILE).write_text(
-        f'store = {json.dumps(str(store.root))}\nruntime = "{"long" * 40}"\n'
+        f'store = {json.dumps(str(store.root))}\nrunning = "{"long" * 40}"\n'
     )
     for operation in ("--resume", "--status"):
         resumed = subprocess.run(
@@ -252,8 +252,8 @@ def test_new_cli_run_uses_workspace_runtime_only_for_native(
 
     from dryheave.workspaces import CONFIG_FILE
 
-    identifier = create_experiment(store, benchmark)
-    result = run_experiment(
+    identifier = create_bench(store, benchmark)
+    result = run_bench(
         store,
         identifier,
         options=FIRST_SHOT,
@@ -261,7 +261,7 @@ def test_new_cli_run_uses_workspace_runtime_only_for_native(
     )
     runtime = (Path(".cache") / "rt").absolute()
     (tmp_path / CONFIG_FILE).write_text(
-        f"store = {json.dumps(str(store.root))}\nruntime = {json.dumps(str(runtime))}\n"
+        f"store = {json.dumps(str(store.root))}\nrunning = {json.dumps(str(runtime))}\n"
     )
     observed = []
 
@@ -269,7 +269,7 @@ def test_new_cli_run_uses_workspace_runtime_only_for_native(
         observed.append(kwargs["options"])
         return result
 
-    monkeypatch.setattr("dryheave.runner_cli.run_experiment", launch)
+    monkeypatch.setattr("dryheave.runner_cli.run_bench", launch)
     monkeypatch.chdir(tmp_path)
     assert main(["run", identifier, "--mode", mode, "--json"]) == 0
     capsys.readouterr()
@@ -289,8 +289,8 @@ def test_turn_and_role_budgets_stop_further_submission(store, benchmark):
     from dryheave.role_models import RoleBudget
 
     recipe = benchmark.simulated_user.model_copy(update={"budget": RoleBudget(max_calls=0)})
-    identifier = create_experiment(store, benchmark.model_copy(update={"simulated_user": recipe}))
-    result = run_experiment(
+    identifier = create_bench(store, benchmark.model_copy(update={"simulated_user": recipe}))
+    result = run_bench(
         store,
         identifier,
         options=FIRST_SHOT,
@@ -317,9 +317,9 @@ def test_stop_writers_then_capture_reads_their_final_bytes(store, benchmark, mon
         return original(terminal)
 
     monkeypatch.setattr(FixtureTerminal, "close", close)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -333,13 +333,13 @@ def test_stop_writers_then_capture_reads_their_final_bytes(store, benchmark, mon
 def test_role_intent_is_interrupted_on_recovery_without_reexecution(store, benchmark):
     from dryheave.role_models import RoleCall
 
-    identifier = create_experiment(store, benchmark)
-    experiment = load_experiment(store, identifier)
+    identifier = create_bench(store, benchmark)
+    bench = load_bench(store, identifier)
     run_id = RunStore(store.root).create(identifier)
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
         execution.configure(FIRST_SHOT)
-        state = execution.reserve(experiment.trials[0].trial_id)
+        state = execution.reserve(bench.trials[0].trial_id)
         execution.save(
             state.model_copy(
                 update={
@@ -348,7 +348,7 @@ def test_role_intent_is_interrupted_on_recovery_without_reexecution(store, bench
                 }
             )
         )
-    result = run_experiment(store, resume=run_id, host=HOST)
+    result = run_bench(store, resume=run_id, host=HOST)
     call = load_capture(store, result.pending_grading[0]).role_calls[0]
     assert (call.call_id, call.status, call.usage, call.cost, call.elapsed_seconds) == (
         "possibly-paid",
@@ -362,9 +362,9 @@ def test_role_intent_is_interrupted_on_recovery_without_reexecution(store, bench
 @pytest.mark.integration
 def test_permission_dialog_stops_without_a_simulated_user_call(store, benchmark):
     turn = benchmark.fixture[0].model_copy(update={"state": "approval"})
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, benchmark.model_copy(update={"fixture": (turn,)})),
+        create_bench(store, benchmark.model_copy(update={"fixture": (turn,)})),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -377,17 +377,17 @@ def test_permission_dialog_stops_without_a_simulated_user_call(store, benchmark)
 def test_native_and_run_locks_prevent_duplicate_work(store, benchmark):
     from dryheave.errors import LockBusyError
 
-    identifier = create_experiment(store, benchmark)
-    result = run_experiment(
+    identifier = create_bench(store, benchmark)
+    result = run_bench(
         store,
         identifier,
         options=FIRST_SHOT,
         host=HOST,
     )
     with RunStore(store.root).open(result.run_id), pytest.raises(LockBusyError):
-        run_experiment(store, resume=result.run_id, host=HOST)
+        run_bench(store, resume=result.run_id, host=HOST)
     with store.native_lock(), pytest.raises(LockBusyError):
-        run_experiment(store, resume=result.run_id, host=HOST)
+        run_bench(store, resume=result.run_id, host=HOST)
     assert run_status(store, result.run_id).attempts == result.attempts
 
 
@@ -435,10 +435,10 @@ def test_role_cleanup_failure_preserves_capture_after_fresh_reconciliation(
             argv=(sys.executable, "-c", 'print(\'{"decision":{"action":"stop","reason":"done"}}\')')
         ),
     )
-    identifier = create_experiment(
+    identifier = create_bench(
         store, benchmark.model_copy(update={"simulated_user": recipe, "repetitions": 2})
     )
-    result = run_experiment(
+    result = run_bench(
         store,
         identifier,
         options=FIRST_SHOT,
@@ -456,7 +456,7 @@ def test_role_cleanup_failure_preserves_capture_after_fresh_reconciliation(
     assert captured.workspace.complete is False
     assert captured.evidence_omissions == ("cleanup_unresolved",)
     monkeypatch.undo()
-    resumed = run_experiment(
+    resumed = run_bench(
         store,
         resume=result.run_id,
         retry=(result.attempts[0].trial_id,),
@@ -489,9 +489,9 @@ def test_load_capture_batch_traversal_does_not_grow_per_file(store, benchmark, m
         update={"files": benchmark.fixture[-1].files | additions}
     )
     modified = benchmark.model_copy(update={"fixture": (*benchmark.fixture[:-1], turn)})
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, modified),
+        create_bench(store, modified),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -528,8 +528,8 @@ def test_a_failed_simulated_user_call_is_retried_once(store, benchmark, tmp_path
         isolation="trusted-native",
         command=CommandSpec(argv=(sys.executable, "-c", script)),
     )
-    identifier = create_experiment(store, benchmark.model_copy(update={"simulated_user": recipe}))
-    result = run_experiment(
+    identifier = create_bench(store, benchmark.model_copy(update={"simulated_user": recipe}))
+    result = run_bench(
         store,
         identifier,
         options=FIRST_SHOT,
@@ -573,8 +573,8 @@ def test_setup_spawning_many_processes_journals_a_bounded_number_of_ownership_ev
     )
     setup = (CommandSpec(argv=(sys.executable, "-c", script), timeout_seconds=30),)
     frozen = put_changed(store, case_id, lambda case: with_section(case, "start", setup=setup))
-    identifier = create_experiment(store, benchmark.model_copy(update={"cases": (frozen,)}))
-    result = run_experiment(
+    identifier = create_bench(store, benchmark.model_copy(update={"cases": (frozen,)}))
+    result = run_bench(
         store,
         identifier,
         options=FIRST_SHOT,
@@ -619,9 +619,9 @@ def test_default_done_check_runs_once_then_grading_runs_its_own_judge(
     from dryheave.integrity import load_grading
 
     draft, done_check_judge = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -672,9 +672,9 @@ def test_failed_done_check_sends_a_nudge_then_passes(store, graded_benchmark, tm
     from dryheave.role_models import NUDGE_INSTRUCTION
 
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, broken_then_fixed(draft)),
+        create_bench(store, broken_then_fixed(draft)),
         options=follow_up_options(),
         host=HOST,
     )
@@ -727,7 +727,7 @@ def test_failed_done_check_sends_a_nudge_then_passes(store, graded_benchmark, tm
 def test_a_simulated_user_that_keeps_stopping_on_findings_gets_a_corrected_retry_then_a_fallback(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.experiment_models import FixtureTurn
+    from dryheave.bench_models import FixtureTurn
     from dryheave.role_models import ScriptStep, SimulatedUserDecision
     from dryheave.runner_attempt import FALLBACK_NUDGE_REPLY, STOP_CORRECTION
 
@@ -754,9 +754,9 @@ def test_a_simulated_user_that_keeps_stopping_on_findings_gets_a_corrected_retry
             ),
         }
     )
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, stubborn),
+        create_bench(store, stubborn),
         options=follow_up_options(),
         host=HOST,
     )
@@ -800,9 +800,9 @@ def test_exhausted_simulated_user_budget_keeps_its_stop_reason_and_progress(
     store, graded_benchmark, tmp_path
 ):
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, broken_then_fixed(draft, max_calls=3)),
+        create_bench(store, broken_then_fixed(draft, max_calls=3)),
         options=follow_up_options(),
         host=HOST,
     )
@@ -818,9 +818,9 @@ def test_the_simulated_user_reply_budget_ends_the_attempt_with_its_own_stop_reas
     store, graded_benchmark, tmp_path
 ):
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, broken_then_fixed(draft, max_calls=10)),
+        create_bench(store, broken_then_fixed(draft, max_calls=10)),
         options=follow_up_options(max_user_replies=3),
         host=HOST,
     )
@@ -835,9 +835,9 @@ def test_the_turn_budget_ends_the_attempt_with_its_own_stop_reason(
     store, graded_benchmark, tmp_path
 ):
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, broken_then_fixed(draft)),
+        create_bench(store, broken_then_fixed(draft)),
         options=follow_up_options(max_turns=2),
         host=HOST,
     )
@@ -857,7 +857,7 @@ DOCS_FOLLOW_UP = ("fix", ({"prompt": "Update the docs."},))
 
 
 def docs_draft(store, graded_benchmark, tmp_path, **changes):
-    from dryheave.experiment_models import FixtureTurn
+    from dryheave.bench_models import FixtureTurn
     from dryheave.role_models import ScriptStep, SimulatedUserDecision
 
     draft, done_check_judge = done_check_benchmark(
@@ -893,9 +893,9 @@ def test_follow_up_is_delivered_between_the_opening_and_closing_done_checks(
     store, graded_benchmark, tmp_path
 ):
     draft, done_check_judge = docs_draft(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -917,9 +917,9 @@ def test_the_done_check_budget_stops_the_attempt_before_its_closing_done_check(
     store, graded_benchmark, tmp_path
 ):
     draft, done_check_judge = docs_draft(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(max_done_checks=1),
         host=HOST,
     )
@@ -955,9 +955,7 @@ def test_a_met_phase_fires_its_follow_up_and_the_next_phase_is_then_checked(
     draft, done_check_judge = two_phases(
         store, graded_benchmark, tmp_path, ({"readme": "fail"}, "pass")
     )
-    result = run_experiment(
-        store, create_experiment(store, draft), options=follow_up_options(), host=HOST
-    )
+    result = run_bench(store, create_bench(store, draft), options=follow_up_options(), host=HOST)
     capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "done_check_passed"
     assert feedback_events(capture) == [
@@ -974,7 +972,7 @@ def test_a_met_phase_fires_its_follow_up_and_the_next_phase_is_then_checked(
 def test_an_earlier_phase_regression_is_nudged_before_the_next_follow_up(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.experiment_models import FixtureTurn
+    from dryheave.bench_models import FixtureTurn
     from dryheave.role_models import RoleBudget, ScriptStep, SimulatedUserDecision
 
     draft, _ = done_check_benchmark(
@@ -1020,9 +1018,7 @@ def test_an_earlier_phase_regression_is_nudged_before_the_next_follow_up(
             ),
         }
     )
-    result = run_experiment(
-        store, create_experiment(store, draft), options=follow_up_options(), host=HOST
-    )
+    result = run_bench(store, create_bench(store, draft), options=follow_up_options(), host=HOST)
     capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "done_check_passed"
     assert [(item.kind, item.outcome, item.follow_up_id) for item in capture.feedback.events][
@@ -1051,9 +1047,7 @@ def test_an_unclear_fact_is_judged_again_alone_and_still_unclear_does_not_block(
     draft, done_check_judge = done_check_benchmark(
         store, graded_benchmark, tmp_path, outcomes=({"interface": "unclear"},)
     )
-    result = run_experiment(
-        store, create_experiment(store, draft), options=follow_up_options(), host=HOST
-    )
+    result = run_bench(store, create_bench(store, draft), options=follow_up_options(), host=HOST)
     capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "done_check_passed"
     assert requested_facts(done_check_judge) == [["interface"], ["interface"]]
@@ -1074,9 +1068,9 @@ def test_an_unclear_fact_is_judged_unmet_on_its_second_look(store, graded_benchm
         tmp_path,
         outcomes=({"interface": "unclear"}, {"interface": "fail"}),
     )
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(max_user_replies=2),
         host=HOST,
     )
@@ -1092,9 +1086,9 @@ def test_a_later_phase_is_never_reached_while_an_earlier_one_stays_unmet(
     store, graded_benchmark, tmp_path
 ):
     draft, _ = two_phases(store, graded_benchmark, tmp_path, ({"readme": "fail"},))
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, broken_then_fixed(draft)),
+        create_bench(store, broken_then_fixed(draft)),
         options=follow_up_options(max_turns=3),
         host=HOST,
     )
@@ -1123,7 +1117,7 @@ def claude_profile(store) -> str:
 def slash_draft(
     store, graded_benchmark, tmp_path, prompt="/code-review --quick", typed="/code-review --quick"
 ):
-    from dryheave.experiment_models import FixtureTurn
+    from dryheave.bench_models import FixtureTurn
     from dryheave.role_models import ScriptStep, SimulatedUserDecision
 
     draft, _ = done_check_benchmark(
@@ -1155,14 +1149,14 @@ def slash_draft(
 def test_slash_follow_up_is_delivered_as_a_curated_native_command(
     store, graded_benchmark, tmp_path, prompt
 ):
-    from dryheave.experiment_models import VariantSpec
+    from dryheave.bench_models import VariantSpec
 
     draft = slash_draft(store, graded_benchmark, tmp_path, prompt).model_copy(
         update={"variants": (VariantSpec(name="claude", profile=claude_profile(store)),)}
     )
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -1195,9 +1189,9 @@ def test_slash_follow_ups_are_refused_before_launch_for_other_agents(
 ):
     draft = slash_draft(store, graded_benchmark, tmp_path, prompt)
     with pytest.raises(InputError, match="only delivered to Claude and to Codex on its live"):
-        run_experiment(
+        run_bench(
             store,
-            create_experiment(store, draft),
+            create_bench(store, draft),
             options=follow_up_options(),
             host=HOST,
         )
@@ -1207,7 +1201,7 @@ def test_slash_follow_ups_are_refused_before_launch_for_other_agents(
 def codex_live_profile(store):
     import sys
 
-    from dryheave.bench import parse_variant, variant_recipe
+    from dryheave.bench_run import parse_variant, variant_recipe
     from dryheave.profile_models import CaptureSpec
     from dryheave.profiles import capture_profile
 
@@ -1222,7 +1216,7 @@ def codex_live_profile(store):
 def test_codex_follow_up_skills_name_each_live_codex_variants_skills(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.experiment_models import VariantSpec
+    from dryheave.bench_models import VariantSpec
     from dryheave.runner import codex_follow_up_skills, follow_up_plan, require_follow_up_support
 
     draft = slash_draft(store, graded_benchmark, tmp_path).model_copy(
@@ -1233,8 +1227,8 @@ def test_codex_follow_up_skills_name_each_live_codex_variants_skills(
             )
         }
     )
-    experiment = load_experiment(store, create_experiment(store, draft))
-    plan = follow_up_plan(store, experiment)
+    bench = load_bench(store, create_bench(store, draft))
+    plan = follow_up_plan(store, bench)
     require_follow_up_support(plan)
     assert sorted((trial.variant, trial.skill_names) for trial in plan.slash_trials) == [
         ("claude", ("code-review",)),
@@ -1247,7 +1241,7 @@ def test_codex_follow_up_skills_name_each_live_codex_variants_skills(
 def test_slash_follow_up_is_delivered_to_codex_as_its_skill_mention(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.experiment_models import VariantSpec
+    from dryheave.bench_models import VariantSpec
 
     home = live_codex_home(tmp_path)
     (home / "skills/code-review").mkdir()
@@ -1256,9 +1250,9 @@ def test_slash_follow_up_is_delivered_to_codex_as_its_skill_mention(
     draft = draft.model_copy(
         update={"variants": (VariantSpec(name="terra", profile=codex_live_profile(store)),)}
     )
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HostContext({"CODEX_HOME": str(home)}, tmp_path),
     )
@@ -1285,7 +1279,7 @@ def test_each_attempt_materializes_from_the_journaled_manifest_not_the_snapshot_
     import shutil
 
     from dryheave import runner_attempt
-    from dryheave.experiment_models import VariantSpec
+    from dryheave.bench_models import VariantSpec
     from dryheave.live_config import LiveSource, journaled_manifests, snapshot_live_config
     from dryheave.models import AgentKind
 
@@ -1309,9 +1303,9 @@ def test_each_attempt_materializes_from_the_journaled_manifest_not_the_snapshot_
         return plan
 
     monkeypatch.setattr(runner_attempt, "materialize_profile", forge_after_first)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HostContext({"CODEX_HOME": str(live_codex_home(tmp_path))}, tmp_path),
     )
@@ -1325,8 +1319,8 @@ def test_each_attempt_materializes_from_the_journaled_manifest_not_the_snapshot_
 def test_slash_follow_ups_for_a_codex_skill_missing_from_the_live_config_are_refused_before_reservation(
     store, graded_benchmark, tmp_path
 ):
+    from dryheave.bench_models import VariantSpec
     from dryheave.errors import MissingSkillError
-    from dryheave.experiment_models import VariantSpec
 
     draft = slash_draft(store, graded_benchmark, tmp_path).model_copy(
         update={"variants": (VariantSpec(name="terra", profile=codex_live_profile(store)),)}
@@ -1334,9 +1328,9 @@ def test_slash_follow_ups_for_a_codex_skill_missing_from_the_live_config_are_ref
     with pytest.raises(
         MissingSkillError, match=r"Variant terra .* 'code-review'.* no skills/code-review"
     ):
-        run_experiment(
+        run_bench(
             store,
-            create_experiment(store, draft),
+            create_bench(store, draft),
             options=follow_up_options(),
             host=HostContext({"CODEX_HOME": str(live_codex_home(tmp_path))}, tmp_path),
         )
@@ -1346,19 +1340,19 @@ def test_slash_follow_ups_for_a_codex_skill_missing_from_the_live_config_are_ref
 def test_a_resumed_run_is_refused_when_its_codex_snapshot_lacks_a_follow_up_skill(
     store, graded_benchmark, tmp_path
 ):
+    from dryheave.bench_models import VariantSpec
     from dryheave.errors import MissingSkillError
-    from dryheave.experiment_models import VariantSpec
 
     home = live_codex_home(tmp_path)
     draft = slash_draft(store, graded_benchmark, tmp_path).model_copy(
         update={"variants": (VariantSpec(name="terra", profile=codex_live_profile(store)),)}
     )
-    experiment_id = create_experiment(store, draft)
-    run_id = RunStore(store.root).create(store.resolve(experiment_id))
+    bench_id = create_bench(store, draft)
+    run_id = RunStore(store.root).create(store.resolve(bench_id))
     with pytest.raises(
         MissingSkillError, match=r"Variant terra .* no skills/code-review/SKILL\.md\.$"
     ):
-        run_experiment(
+        run_bench(
             store,
             resume=run_id,
             options=follow_up_options(),
@@ -1367,7 +1361,7 @@ def test_a_resumed_run_is_refused_when_its_codex_snapshot_lacks_a_follow_up_skil
     (home / "skills/code-review").mkdir()
     (home / "skills/code-review/SKILL.md").write_text("Review the change.")
     with pytest.raises(MissingSkillError, match="no skills/code-review"):
-        run_experiment(
+        run_bench(
             store,
             resume=run_id,
             options=follow_up_options(),
@@ -1390,9 +1384,9 @@ def test_declined_stop_ends_the_run_without_a_done_check(store, graded_benchmark
             "simulated_user": draft.simulated_user.model_copy(update={"script": (first, declined)})
         }
     )
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -1410,9 +1404,9 @@ def test_script_exhaustion_ends_the_run_without_a_done_check(store, graded_bench
     draft = draft.model_copy(
         update={"simulated_user": draft.simulated_user.model_copy(update={"script": (first,)})}
     )
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -1427,9 +1421,9 @@ def test_script_divergence_ends_the_run_without_a_done_check(store, graded_bench
     draft, done_check_judge = done_check_benchmark(store, graded_benchmark, tmp_path)
     diverged = draft.fixture[1].model_copy(update={"assistant": "Something else happened."})
     draft = draft.model_copy(update={"fixture": (draft.fixture[0], diverged)})
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -1442,9 +1436,9 @@ def test_script_divergence_ends_the_run_without_a_done_check(store, graded_bench
 @pytest.mark.integration
 def test_unavailable_done_check_stops_the_run(store, graded_benchmark, tmp_path):
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path, outcomes=("broken",))
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -1470,9 +1464,9 @@ def test_cancellation_outranks_an_unavailable_done_check(
 
     monkeypatch.setattr("dryheave.runner_attempt.run_done_check", cancelled)
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         cancelled=threading.Event(),
         host=HOST,
@@ -1524,9 +1518,9 @@ def test_done_checks_time_does_not_count_against_the_agent_deadline(
     monkeypatch.setattr("dryheave.runner_attempt.run_done_check", long_inspection)
     monkeypatch.setattr(time_module, "monotonic", fake_monotonic)
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -1554,9 +1548,9 @@ def test_events_arriving_during_a_done_check_rerun_it_once_then_make_it_unavaila
 
     monkeypatch.setattr(DriverSession, "reconcile", growing)
     draft, done_check_judge = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -1597,9 +1591,9 @@ def test_a_done_check_rerun_shares_the_done_check_judges_call_budget(
             )
         }
     )
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -1611,9 +1605,9 @@ def test_a_done_check_rerun_shares_the_done_check_judges_call_budget(
 @pytest.mark.integration
 def test_feedback_loop_off_keeps_todays_run_and_serialization(store, graded_benchmark, tmp_path):
     draft, done_check_judge = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -1642,9 +1636,9 @@ def test_feedback_loop_off_any_simulated_user_stop_ends_the_run_as_before(
             "simulated_user": draft.simulated_user.model_copy(update={"script": (first, declined)})
         }
     )
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -1659,7 +1653,7 @@ def test_feedback_loop_off_any_simulated_user_stop_ends_the_run_as_before(
 def test_unchanged_files_are_judged_again_once_the_conversation_moved_on(
     store, graded_benchmark, tmp_path
 ):
-    from dryheave.experiment_models import FixtureTurn
+    from dryheave.bench_models import FixtureTurn
     from dryheave.role_models import ScriptStep, SimulatedUserDecision
 
     draft, done_check_judge = done_check_benchmark(store, graded_benchmark, tmp_path)
@@ -1690,9 +1684,9 @@ def test_unchanged_files_are_judged_again_once_the_conversation_moved_on(
             ),
         }
     )
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(max_turns=4),
         host=HOST,
     )
@@ -1796,7 +1790,7 @@ def dialog_reply(*choices, text=""):
 
 
 def claude_draft(store, draft, *script):
-    from dryheave.experiment_models import VariantSpec
+    from dryheave.bench_models import VariantSpec
     from dryheave.role_models import RoleBudget
 
     return draft.model_copy(
@@ -1813,7 +1807,7 @@ def claude_draft(store, draft, *script):
 def test_a_follow_up_dialog_is_answered_and_the_done_checks_pass(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
-    from dryheave.experiment_models import FixtureTurn
+    from dryheave.bench_models import FixtureTurn
     from dryheave.role_models import DIALOG_INSTRUCTION, ScriptStep, SimulatedUserDecision
 
     hint = "Fix only the critical findings."
@@ -1844,9 +1838,9 @@ def test_a_follow_up_dialog_is_answered_and_the_done_checks_pass(
     )
     ui = ClaudeQuestionUI((SCOPE,))
     terminals = dialog_fixture(monkeypatch, {"Review the greeting.": ui})
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -1898,9 +1892,9 @@ def test_dialogs_are_answered_and_counted_without_done_checks(store, benchmark, 
     )
     ui = ClaudeQuestionUI((AUTH,))
     terminals = dialog_fixture(monkeypatch, {prompt: ui})
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -1947,9 +1941,9 @@ def test_an_invalid_dialog_answer_is_retried_once_then_needs_input(store, benchm
     )
     ui = ClaudeQuestionUI((AUTH,))
     terminals = dialog_fixture(monkeypatch, {benchmark.fixture[0].prompt.strip(): ui})
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -1994,9 +1988,9 @@ def test_a_dialog_shown_before_enter_is_accepted_is_not_answered(store, benchmar
         return terminal
 
     monkeypatch.setattr("dryheave.runner_attempt.FixtureTerminal", build)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -2014,9 +2008,9 @@ def test_a_claude_permission_dialog_still_stops_without_a_simulated_user_call(
 ):
     draft = claude_draft(store, benchmark, *benchmark.simulated_user.script)
     terminals = dialog_fixture(monkeypatch, {benchmark.fixture[0].prompt.strip(): PERMISSION})
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -2029,9 +2023,9 @@ def test_a_claude_permission_dialog_still_stops_without_a_simulated_user_call(
 def test_a_startup_trust_prompt_never_reaches_the_simulated_user(store, benchmark, monkeypatch):
     draft = claude_draft(store, benchmark, *benchmark.simulated_user.script)
     terminals = dialog_fixture(monkeypatch, {}, startup=TRUST)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -2113,9 +2107,9 @@ def scripted(draft, *script):
 
 def run_screen(store, draft, monkeypatch, ui):
     terminals = dialog_fixture(monkeypatch, {draft.fixture[0].prompt.strip(): ui})
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=FIRST_SHOT,
         host=HOST,
     )
@@ -2184,7 +2178,7 @@ def test_the_claude_fix_scope_screen_is_answered_through_the_screen_loop(
 def test_a_screen_is_answered_one_key_at_a_time_guided_by_the_follow_up_hint(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
-    from dryheave.experiment_models import FixtureTurn
+    from dryheave.bench_models import FixtureTurn
     from dryheave.role_models import SimulatedUserDecision
 
     hint = "Use the nightly channel."
@@ -2214,9 +2208,9 @@ def test_a_screen_is_answered_one_key_at_a_time_guided_by_the_follow_up_hint(
     )
     ui = ScreenUI(CHANNEL)
     terminals = dialog_fixture(monkeypatch, {"Pick a release channel.": ui})
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, draft),
+        create_bench(store, draft),
         options=follow_up_options(),
         host=HOST,
     )
@@ -2560,7 +2554,7 @@ def test_typed_text_starting_with_a_digit_is_retried_once_then_needs_input(
 
 
 def test_mixed_live_run_snapshots_each_agent_into_its_own_directory(store, benchmark, tmp_path):
-    from dryheave.experiment_models import VariantSpec
+    from dryheave.bench_models import VariantSpec
     from dryheave.live_config import journaled_manifests
     from dryheave.models import AgentKind, EnvironmentReference
     from dryheave.profile_models import CaptureSpec, NativeRecipe
@@ -2591,13 +2585,13 @@ def test_mixed_live_run_snapshots_each_agent_into_its_own_directory(store, bench
         for name, recipe in profiles.items()
     )
     draft = benchmark.model_copy(update={"variants": variants, "repetitions": 1})
-    experiment = load_experiment(store, create_experiment(store, draft))
+    bench = load_bench(store, create_bench(store, draft))
     run_id = RunStore(store.root).create(store.resolve(variants[0].profile))
     environment = {"CLAUDE_CONFIG_DIR": str(claude_home), "CODEX_HOME": str(codex_home)}
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
-        _prepare_live_config(store, execution, experiment, HostContext(environment, tmp_path))
-        _prepare_live_config(store, execution, experiment, HostContext(environment, tmp_path))
+        _prepare_live_config(store, execution, bench, HostContext(environment, tmp_path))
+        _prepare_live_config(store, execution, bench, HostContext(environment, tmp_path))
         events = [event for event in journal.events if event.event == "live-config"]
         assert [event.data.get("agent") for event in events] == [None, "codex"]
         assert sorted(journaled_manifests(events)) == [AgentKind.CLAUDE, AgentKind.CODEX]
@@ -2622,9 +2616,9 @@ def test_a_nudge_the_terminal_never_accepted_is_journaled_as_unaccepted(
 
     monkeypatch.setattr(DriverSession, "deliver", unaccepted_fix)
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, broken_then_fixed(draft)),
+        create_bench(store, broken_then_fixed(draft)),
         options=follow_up_options(),
         host=HOST,
     )
@@ -2676,9 +2670,9 @@ def test_a_nudge_produced_before_the_loop_exits_is_journaled_as_unaccepted(
     else:
         monkeypatch.setattr(TrialExecution, "_nudge", fix_then_exit)
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, broken_then_fixed(draft)),
+        create_bench(store, broken_then_fixed(draft)),
         options=follow_up_options(),
         host=HOST,
     )
@@ -2719,9 +2713,7 @@ def test_grader_only_text_reaches_every_judge_and_never_the_simulated_user(
         {"graders/quality.md": f"{rubric} The greeting keeps its public interface.".encode()},
     )
     draft = broken_then_fixed(draft.model_copy(update={"cases": (case_id,)}))
-    result = run_experiment(
-        store, create_experiment(store, draft), options=follow_up_options(), host=HOST
-    )
+    result = run_bench(store, create_bench(store, draft), options=follow_up_options(), host=HOST)
     capture = load_capture(store, result.pending_grading[0])
     captured = store.read_blobs(result.pending_grading[0])
 

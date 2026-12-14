@@ -23,7 +23,7 @@ detached processes remain a native coverage limit. Optional judgments remain dis
 from trusted deterministic outcomes.
 
 ```sh
-uv run dryheave --store .dryheave run EXPERIMENT --mode offline-fixture --json
+uv run dryheave --store .dryheave run BENCH --mode offline-fixture --json
 uv run dryheave --store .dryheave run --status RUN_ID --json
 uv run dryheave --store .dryheave grade RUN_ID --json
 uv run dryheave --store .dryheave report RUN_ID --json
@@ -54,9 +54,9 @@ every attempt with a published capture in `captured`, `checked`, `grading` or
 gets a new grading whose `previous_id` names the attempt's current grading;
 older grading IDs stay unchanged and reviews of findings the new cheat check still
 reports carry over. The pass uses the current default rubrics and the price-table
-rule (experiment table, else the built-in table). Judge recipe and budget come from
-the experiment's scoring; when the graded case has rubric criteria or judged criteria
-(criteria without a verifier) and the experiment has no judge, regrade fails before
+rule (bench table, else the built-in table). Judge recipe and budget come from
+the bench's scoring; when the graded case has rubric criteria or judged criteria
+(criteria without a verifier) and the bench has no judge, regrade fails before
 changing anything.
 
 `--case CASE` grades against a replacement case: its criteria (phases, `must`,
@@ -84,7 +84,7 @@ the resume command. A completed regrade is not repeated by `grade`; another
 `--regrade` starts a new pass. The response adds `regrade_id`.
 
 `grade` returns `grading_ids` and `report`. Grading objects use kind `result`,
-schema version 1 and payload kind `grading`. IDs for the experiment, case,
+schema version 1 and payload kind `grading`. IDs for the bench, case,
 profile, capture, scoring, raw grading evidence and earlier result are provenance.
 They do not pull raw artifacts into structured-result reference closure. Regrading
 or reviewing requires independently verified exact inputs and capture bytes.
@@ -205,7 +205,7 @@ completed done check's verdict and regressions (met then unmet in the next compl
 done check whose snapshot digest changed).
 
 The judge uses the frozen JSON-command, Codex or Claude recipe and finite role
-budgets; experiment validation rejects judged criteria when there is no judge, and
+budgets; bench validation rejects judged criteria when there is no judge, and
 any explicit scripted judge. For quality rubrics a JSON-command receives
 `JudgeInput` on stdin: `opening_prompt`, `context` (the case's `[graders] context`),
 `criteria` (`criterion_id` and `rubric`), `files`,
@@ -277,8 +277,8 @@ trials imply no significance.
 Each group carries `facts` (`FactGroup`): outcome and reason counts over the latest
 finished attempt per trial; pass rate, unaided score and nudge-round distributions and
 per-fact rows (verdict counts, credit split, nudged rate, right-first-time met rate,
-regressions) over counted ones. A run started with `bench --budget-from PILOT_RUN`
-records the pilot in `RunOptions.pilot_run`; its report adds the pilot as `floor`
+regressions) over counted ones. A run started with `bench --budget-from-baseline BASELINE_RUN`
+records the baseline in `RunOptions.baseline_run`; its report adds the baseline as `baseline`
 (label `VARIANT (n=1)`, its own budget and group) only when its case, simulated user,
 scoring and follow-up setting match, and the report states the run's own budget.
 
@@ -325,7 +325,7 @@ or `voice/NAME` alias) replaces the simulated user's voice; `--case` (case ID or
 simulated user's opening prompt, criteria, background and the `user_knows` of nudged
 criteria, and for a done-check judge call rebuilds each criterion's `user_knows` and
 `pass_if` and the `[graders] context` from that case, refusing a criterion the case
-lacks. The experiment's frozen simulated user and done-check judge recipes send
+lacks. The bench's frozen simulated user and done-check judge recipes send
 the request (a scripted simulated user keeps its original call index); the old output
 (the simulated user call's recorded decision or error, the done-check judge's stored response)
 is shown next to the new one. A re-send that fails is reported as `failed` with its
@@ -344,8 +344,8 @@ reconcile other operations' ownership because that writes into run journals.
 ## HTML report
 
 Inside a workspace, `report RUN [RUN ...]` without `--html` also writes
-`reports/RUN.json` (the report; the printed `--json` output adds the checkpoint keys) and `reports/RUN.html` (several runs use
-`combined-<hash>`), replacing earlier copies, and `bench` writes the same pair for
+`reports/run-DATE-ID6.json` (the report; the printed `--json` output adds the checkpoint keys) and `reports/run-DATE-ID6.html` (several runs use
+`combined-DATE-HASH6`), replacing earlier copies, and `bench` writes the same pair for
 its run. Both are checkpoint paths (`commit_paths`); see
 [workspace setup](../user/workspaces.md). Explicit `--html PATH` writes only that
 file.
@@ -374,7 +374,7 @@ unaided score, accepted turns, right first time (✓ passed, ✗ failed,
 ? unavailable, – no done check), nudge rounds, follow-ups
 (`delivered/declared`, `off` when follow-ups are off, or – without done checks), working time (agent time excludes
 done-check seconds), total tokens (cache reads and writes included) and
-API-equivalent cost, and a final floor row for the pilot with its budget. Variant
+API-equivalent cost, and a final baseline row for the baseline with its budget. Variant
 rows show right-first-time passes over the attempts below them that have a done check,
 delivered over declared follow-ups summed across them, and mean
 unaided score and nudge rounds; retried attempts are excluded from every variant row, though
@@ -408,7 +408,7 @@ Several references produce one page with a single Summary table across every
 run: a Run column, and each variant row labelled with its variant name and the
 model and effort its frozen profile requested. A single-run page carries no model
 labels, so its Summary matches the viewer's. A Runs section lists each run's frozen
-settings (`run_setups` in `reports.py`, which loads each distinct experiment once:
+settings (`run_setups` in `reports.py`, which loads each distinct bench once:
 cases, variant profiles, simulated user, judge, done-check judge as `done_check_judge_recipe`
 selects it, and the price table versions the run's charges cite). Cases, simulated user,
 judge and done-check judge are compared by frozen identity (case IDs, simulated user object
@@ -444,7 +444,7 @@ uv run dryheave --store .another-store report PORTABLE_REPORT_ROOT_ID --json
 ```
 
 Import returns `roots` and a `bundle` manifest. For run exports the first root is a
-`portable-report` object; remaining roots include the exact experiment input closure
+`portable-report` object; remaining roots include the exact bench input closure
 when valid and any explicitly selected sensitive artifacts. The portable report
 is inspectable/comparable without raw capture objects. Its omitted raw classes
 and unavailable cheat-check/regrade evidence are explicit. Original input/result IDs

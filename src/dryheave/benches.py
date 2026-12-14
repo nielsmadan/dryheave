@@ -1,17 +1,17 @@
 from pathlib import Path
 
-from dryheave.case_file import CaseFile
-from dryheave.cases import judged_criteria, load_frozen_case, user_criteria
-from dryheave.errors import DryheaveError, InputError
-from dryheave.experiment_models import (
+from dryheave.bench_models import (
     MAX_TRIALS,
-    ExperimentDraft,
-    FrozenExperiment,
+    BenchSpec,
+    FrozenBench,
     FrozenVariant,
     ScoringConfig,
     TrialSpec,
     VariantSpec,
 )
+from dryheave.case_file import CaseFile
+from dryheave.cases import judged_criteria, load_frozen_case, user_criteria
+from dryheave.errors import DryheaveError, InputError
 from dryheave.filesystem import read_bytes
 from dryheave.models import Manifest, ObjectKind, StrictModel
 from dryheave.profile_models import DeriveSpec, NativeRecipe
@@ -22,8 +22,8 @@ from dryheave.serialization import canonical_json, digest, parse_model
 from dryheave.storage import ObjectStore
 
 
-def read_experiment(path: Path) -> ExperimentDraft:
-    return parse_model(read_bytes(path, limit=4 * 1024 * 1024), ExperimentDraft)
+def read_bench_spec(path: Path) -> BenchSpec:
+    return parse_model(read_bytes(path, limit=4 * 1024 * 1024), BenchSpec)
 
 
 def variant_changes(variant: VariantSpec) -> dict[str, object]:
@@ -38,8 +38,8 @@ def variant_changes(variant: VariantSpec) -> dict[str, object]:
     }
 
 
-def validate_experiment(store: ObjectStore, draft: ExperimentDraft) -> ExperimentDraft:
-    draft = parse_model(canonical_json(draft), ExperimentDraft)
+def validate_bench_spec(store: ObjectStore, draft: BenchSpec) -> BenchSpec:
+    draft = parse_model(canonical_json(draft), BenchSpec)
     validate_role_recipe(draft.simulated_user)
     if draft.scoring.judge is not None:
         validate_role_recipe(draft.scoring.judge)
@@ -56,7 +56,7 @@ def validate_experiment(store: ObjectStore, draft: ExperimentDraft) -> Experimen
         if any(
             not set(step.decision.criterion_ids) <= allowed for step in draft.simulated_user.script
         ):
-            raise InputError("Scripted simulated user cites criteria outside an experiment case.")
+            raise InputError("Scripted simulated user cites criteria outside a bench case.")
     variants = []
     for variant in draft.variants:
         profile_id = store.resolve(variant.profile)
@@ -94,8 +94,8 @@ def expand_trials(
     return tuple(sorted(trials, key=lambda item: digest(f"{seed}:{item.trial_id}".encode())))
 
 
-def create_experiment(store: ObjectStore, draft: ExperimentDraft) -> str:
-    pinned = validate_experiment(store, draft)
+def create_bench(store: ObjectStore, draft: BenchSpec) -> str:
+    pinned = validate_bench_spec(store, draft)
     variants = tuple(
         FrozenVariant(
             name=variant.name,
@@ -107,7 +107,7 @@ def create_experiment(store: ObjectStore, draft: ExperimentDraft) -> str:
     )
     simulated_user_id = store.put(ObjectKind.SIMULATED_USER, pinned.simulated_user)
     scoring_id = store.put(ObjectKind.SCORING, pinned.scoring)
-    frozen = FrozenExperiment(
+    frozen = FrozenBench(
         name=pinned.name,
         case_ids=pinned.cases,
         variants=variants,
@@ -119,17 +119,17 @@ def create_experiment(store: ObjectStore, draft: ExperimentDraft) -> str:
         fixture=pinned.fixture,
         initial_input_policy=pinned.initial_input_policy,
     )
-    return store.put(ObjectKind.EXPERIMENT, frozen, references=references(frozen))
+    return store.put(ObjectKind.BENCH, frozen, references=references(frozen))
 
 
-def references(experiment: FrozenExperiment) -> tuple[str, ...]:
+def references(bench: FrozenBench) -> tuple[str, ...]:
     return tuple(
         sorted(
             {
-                *experiment.case_ids,
-                *(variant.profile_id for variant in experiment.variants),
-                experiment.simulated_user_id,
-                experiment.scoring_id,
+                *bench.case_ids,
+                *(variant.profile_id for variant in bench.variants),
+                bench.simulated_user_id,
+                bench.scoring_id,
             }
         )
     )
@@ -174,10 +174,10 @@ def load_role[T: StrictModel](
     return role
 
 
-def load_experiment(store: ObjectStore, reference: str) -> FrozenExperiment:
+def load_bench(store: ObjectStore, reference: str) -> FrozenBench:
     identifier = store.resolve(reference)
-    frozen = store.load(identifier, FrozenExperiment, kind=ObjectKind.EXPERIMENT)
-    manifest = store.get(identifier, kind=ObjectKind.EXPERIMENT)
+    frozen = store.load(identifier, FrozenBench, kind=ObjectKind.BENCH)
+    manifest = store.get(identifier, kind=ObjectKind.BENCH)
     _validate_matrix(frozen, manifest)
     simulated_user = load_role(
         store, frozen.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
@@ -195,33 +195,31 @@ def load_experiment(store: ObjectStore, reference: str) -> FrozenExperiment:
     return frozen
 
 
-def _validate_matrix(frozen: FrozenExperiment, manifest: Manifest) -> None:
+def _validate_matrix(frozen: FrozenBench, manifest: Manifest) -> None:
     if manifest.references != references(frozen) or manifest.files:
-        raise InputError("Experiment input closure differs from its declared inputs.")
+        raise InputError("Bench input closure differs from its declared inputs.")
     if len(set(frozen.case_ids)) != len(frozen.case_ids) or len(
         {variant.name for variant in frozen.variants}
     ) != len(frozen.variants):
-        raise InputError("Frozen experiment matrix contains duplicates.")
+        raise InputError("Frozen bench matrix contains duplicates.")
     if len(frozen.case_ids) * len(frozen.variants) * frozen.repetitions > MAX_TRIALS:
-        raise InputError("Frozen experiment matrix exceeds its bound.")
+        raise InputError("Frozen bench matrix exceeds its bound.")
     if frozen.trials != expand_trials(
         frozen.case_ids, frozen.variants, frozen.repetitions, frozen.seed
     ):
-        raise InputError("Frozen experiment expansion does not match its matrix.")
+        raise InputError("Frozen bench expansion does not match its matrix.")
 
 
-def inspect_experiment(
-    store: ObjectStore, reference: str
-) -> tuple[FrozenExperiment | None, str | None]:
+def inspect_bench(store: ObjectStore, reference: str) -> tuple[FrozenBench | None, str | None]:
     try:
-        return load_experiment(store, reference), None
+        return load_bench(store, reference), None
     except DryheaveError as error:
         failure = str(error)
     try:
         evidence = store.read_evidence(reference)
-        if evidence.manifest.kind != ObjectKind.EXPERIMENT:
-            raise InputError("Expected frozen experiment evidence.")
-        frozen = parse_model(canonical_json(evidence.manifest.payload), FrozenExperiment)
+        if evidence.manifest.kind != ObjectKind.BENCH:
+            raise InputError("Expected frozen bench evidence.")
+        frozen = parse_model(canonical_json(evidence.manifest.payload), FrozenBench)
         _validate_matrix(frozen, evidence.manifest)
         return frozen, failure
     except DryheaveError:

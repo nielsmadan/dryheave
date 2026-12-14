@@ -1,6 +1,6 @@
+from dryheave.bench_models import ScoringConfig
+from dryheave.benches import load_bench, load_role
 from dryheave.errors import IntegrityError
-from dryheave.experiment_models import ScoringConfig
-from dryheave.experiments import load_experiment, load_role
 from dryheave.integrity import load_grading
 from dryheave.logs.base import Session
 from dryheave.models import ObjectKind
@@ -36,7 +36,7 @@ def validate_bundle_object(store: ObjectStore, identifier: str, included: tuple[
         ObjectKind.REPOSITORY: load_repository,
         ObjectKind.VOICE: load_frozen_voice,
         ObjectKind.PROFILE: load_profile,
-        ObjectKind.EXPERIMENT: load_experiment,
+        ObjectKind.BENCH: load_bench,
         ObjectKind.CAPTURE: load_capture,
         ObjectKind.RESULT: load_grading,
         ObjectKind.RED_GREEN: load_red_green,

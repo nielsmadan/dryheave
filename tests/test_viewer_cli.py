@@ -7,11 +7,11 @@ import pytest
 
 from conftest import HOST
 from dryheave import viewer_cli
+from dryheave.benches import create_bench
 from dryheave.bundles import export_bundle, import_bundle
 from dryheave.cli import main
 from dryheave.errors import InputError, NotFoundError
-from dryheave.experiments import create_experiment
-from dryheave.runner import run_experiment
+from dryheave.runner import run_bench
 from dryheave.runner_models import RunOptions
 from dryheave.storage import ObjectStore
 from dryheave.viewer import ViewerService, resolve_target
@@ -88,10 +88,10 @@ def test_resolve_target_accepts_runs_reports_and_aliases(store, graded_run, tmp_
 
 def test_resolve_target_rejects_references_that_are_not_reports(store, graded_run):
     with pytest.raises(InputError, match="Expected portable-report object"):
-        resolve_target(store, graded_run.experiment_id)
-    store.set_alias("experiment", graded_run.experiment_id)
+        resolve_target(store, graded_run.bench_id)
+    store.set_alias("bench", graded_run.bench_id)
     with pytest.raises(InputError, match="Expected portable-report object"):
-        resolve_target(store, "experiment")
+        resolve_target(store, "bench")
     with pytest.raises(NotFoundError, match="Alias does not exist"):
         resolve_target(store, "absent")
     with pytest.raises(NotFoundError, match="Run does not exist"):
@@ -122,9 +122,9 @@ def test_serve_returns_on_keyboard_interrupt_and_closes_the_socket(store, monkey
 def test_view_never_triggers_grading_or_model_calls(
     store, graded_benchmark, stub_server, monkeypatch, capsys
 ):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

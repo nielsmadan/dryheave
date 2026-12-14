@@ -94,7 +94,7 @@ def _prefix_checkpoint(
         checkpoint = parse_model(content, RunCheckpoint)
     except InputError as error:
         raise IntegrityError(f"Invalid checkpoint.json. {error}") from error
-    if checkpoint.run_id != metadata.run_id or checkpoint.experiment_id != metadata.experiment_id:
+    if checkpoint.run_id != metadata.run_id or checkpoint.bench_id != metadata.bench_id:
         raise IntegrityError("checkpoint.json does not match this run.")
     if checkpoint.sequence <= len(events):
         expected = (
@@ -189,7 +189,7 @@ class RunJournal:
         self._require_active()
         return RunCheckpoint(
             run_id=self.metadata.run_id,
-            experiment_id=self.metadata.experiment_id,
+            bench_id=self.metadata.bench_id,
             sequence=len(self._events),
             event_hash=digest(canonical_json(self._events[-1])) if self._events else None,
             state=state,
@@ -221,7 +221,7 @@ class RunJournal:
             raise IntegrityError(f"Invalid {name}. {error}") from error
         if (
             checkpoint.run_id != self.metadata.run_id
-            or checkpoint.experiment_id != self.metadata.experiment_id
+            or checkpoint.bench_id != self.metadata.bench_id
             or checkpoint.sequence > len(self._events)
         ):
             raise IntegrityError(f"{name} does not match this run's durable journal.")
@@ -252,11 +252,11 @@ class RunStore:
             return ()
         return tuple(sorted(name for name in names if re.fullmatch(r"[0-9a-f]{32}", name)))
 
-    def create(self, experiment_id: str) -> str:
+    def create(self, bench_id: str) -> str:
         identifier = uuid4().hex
         try:
             metadata = RunMetadata(
-                run_id=identifier, experiment_id=experiment_id, created_at=datetime.now(UTC)
+                run_id=identifier, bench_id=bench_id, created_at=datetime.now(UTC)
             )
         except ValidationError as error:
             raise InputError(validation_message(error)) from error
@@ -312,15 +312,13 @@ class RunStore:
         )
 
     @contextmanager
-    def open(self, identifier: str, *, experiment_id: str | None = None) -> Iterator[RunJournal]:
+    def open(self, identifier: str, *, bench_id: str | None = None) -> Iterator[RunJournal]:
         identifier = _run_id(identifier)
         with file_lock(self.root / "locks" / f"run-{identifier}.lock"):
             path = self.root / "runs" / identifier
             metadata = self.read_metadata(identifier)
-            if experiment_id is not None and metadata.experiment_id != experiment_id:
-                raise ConflictError(
-                    "Resume experiment differs from the run's pinned experiment ID."
-                )
+            if bench_id is not None and metadata.bench_id != bench_id:
+                raise ConflictError("Resume bench differs from the run's pinned bench ID.")
             journal = RunJournal(path, metadata)
             try:
                 yield journal

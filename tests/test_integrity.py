@@ -4,15 +4,15 @@ from datetime import UTC, datetime
 import pytest
 
 from conftest import HOST
+from dryheave.benches import create_bench
 from dryheave.cli import main
 from dryheave.drivers.models import NativeEvent
 from dryheave.errors import IntegrityError
-from dryheave.experiments import create_experiment
 from dryheave.fixture_agent import FixtureTerminal
 from dryheave.grading import grade_run, review_cheat_finding
 from dryheave.integrity import _access_findings, load_grading
 from dryheave.result_models import CheatReview
-from dryheave.runner import run_experiment
+from dryheave.runner import run_bench
 from dryheave.runner_models import RunOptions
 from dryheave.serialization import digest
 
@@ -74,9 +74,9 @@ def test_suspicion_review_retains_original_finding_and_cannot_override_corruptio
         )
 
     monkeypatch.setattr(FixtureTerminal, "enter", record_access)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

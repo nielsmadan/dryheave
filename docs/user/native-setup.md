@@ -120,7 +120,7 @@ Do the same for simulated user and optional judge recipes. See the
 mkdir preview-workspace
 dryheave --store bench-store profile preflight PROFILE_ID \
   --destination preview-profile --workspace preview-workspace --probe-version --json
-dryheave --store bench-store run EXPERIMENT_ID --mode native \
+dryheave --store bench-store run BENCH_ID --mode native \
   --tui-test .tools/tui-test/tui-test --runtime-root rt --json
 ```
 

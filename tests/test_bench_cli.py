@@ -6,7 +6,7 @@ import pytest
 
 from conftest import codex_manifest, live_codex_home
 from dryheave import bench_cli
-from dryheave.bench import parse_variant
+from dryheave.bench_run import parse_variant
 from dryheave.cases import FollowUpStep
 from dryheave.cli import build_parser
 from dryheave.drivers.base import DeliveryUncertain
@@ -56,29 +56,31 @@ def test_bench_budget_flags_default_to_the_run_budget_and_parse_overrides(store)
     assert bench_cli._budget(chosen, store) == RunBudget(
         max_turns=12, max_user_replies=8, max_done_checks=5
     )
-    assert _parse_bench("--budget-from", "a" * 32).budget_from == "a" * 32
+    assert _parse_bench("--budget-from-baseline", "a" * 32).budget_from_baseline == "a" * 32
 
 
 def test_bench_budget_from_refuses_explicit_budget_flags(store):
-    args = _parse_bench("--budget-from", "a" * 32, "--max-turns", "12")
+    args = _parse_bench("--budget-from-baseline", "a" * 32, "--max-turns", "12")
     with pytest.raises(InputError, match="drop --max-turns"):
         bench_cli._budget(args, store)
 
 
 def test_bench_budget_from_prints_and_returns_the_derived_budget(store, monkeypatch, capsys):
-    from dryheave.bench import PilotBudget
+    from dryheave.bench_run import BaselineBudget
 
-    derived = PilotBudget(
+    derived = BaselineBudget(
         run_id="a" * 32,
         turns=4,
         user_replies=2,
         done_checks=3,
         budget=RunBudget(max_turns=11, max_user_replies=8, max_done_checks=10),
     )
-    monkeypatch.setattr(bench_cli, "pilot_budget", lambda _store, run_id: derived)
-    assert bench_cli._budget(_parse_bench("--budget-from", "a" * 32), store) == derived.budget
+    monkeypatch.setattr(bench_cli, "baseline_budget", lambda _store, run_id: derived)
     assert (
-        "budget from pilot " + "a" * 32 + ": it used 4 turns, 2 simulated user replies and 3 "
+        bench_cli._budget(_parse_bench("--budget-from-baseline", "a" * 32), store) == derived.budget
+    )
+    assert (
+        "budget from baseline " + "a" * 32 + ": it used 4 turns, 2 simulated user replies and 3 "
         "done checks; this run allows 11 turns, 8 simulated user replies and 10 done checks"
     ) in capsys.readouterr().err
 
@@ -89,7 +91,7 @@ def test_bench_freezes_its_budget_in_the_run_options(store, benchmark, tmp_path,
     class Executed(Exception):
         pass
 
-    def execute(store, experiment_id, resume, options, *, host):
+    def execute(store, bench_id, resume, options, *, host):
         executed.append(options)
         raise Executed
 
@@ -120,8 +122,8 @@ def test_bench_freezes_its_options_when_resuming_a_run_that_saved_none(
     class Executed(Exception):
         pass
 
-    def execute(store, experiment_id, resume, options, *, host):
-        executed.append((experiment_id, resume, options))
+    def execute(store, bench_id, resume, options, *, host):
+        executed.append((bench_id, resume, options))
         raise Executed
 
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "reference-only")
@@ -133,28 +135,30 @@ def test_bench_freezes_its_options_when_resuming_a_run_that_saved_none(
     args.check_only, args.max_turns = False, 12
     with pytest.raises(Executed):
         bench_cli._bench(args, store)
-    experiment_id, _, fresh = executed[0]
+    bench_id, _, fresh = executed[0]
     runs = RunStore(store.root)
-    unconfigured = runs.create(experiment_id)
+    unconfigured = runs.create(bench_id)
     with pytest.raises(Executed):
         bench_cli._bench(args, store)
-    assert executed[1] == (experiment_id, unconfigured, fresh)
+    assert executed[1] == (bench_id, unconfigured, fresh)
     with runs.open(unconfigured) as journal:
         ExecutionJournal(journal).configure(fresh)
     with pytest.raises(Executed):
         bench_cli._bench(args, store)
-    assert executed[2] == (experiment_id, unconfigured, None)
+    assert executed[2] == (bench_id, unconfigured, None)
 
 
-def test_bench_records_a_pilot_derived_budget_and_the_pilot_run(store, benchmark, monkeypatch):
-    from dryheave.bench import PilotBudget
+def test_bench_records_a_baseline_derived_budget_and_the_baseline_run(
+    store, benchmark, monkeypatch
+):
+    from dryheave.bench_run import BaselineBudget
 
     executed = []
 
     class Executed(Exception):
         pass
 
-    def execute(store, experiment_id, resume, options, *, host):
+    def execute(store, bench_id, resume, options, *, host):
         executed.append(options)
         raise Executed
 
@@ -166,39 +170,39 @@ def test_bench_records_a_pilot_derived_budget_and_the_pilot_run(store, benchmark
     monkeypatch.setattr(bench_cli, "_execute", execute)
     monkeypatch.setattr(
         bench_cli,
-        "pilot_budget",
-        lambda _store, run_id: PilotBudget(run_id, 4, 2, 1, derived),
+        "baseline_budget",
+        lambda _store, run_id: BaselineBudget(run_id, 4, 2, 1, derived),
     )
-    monkeypatch.setattr(bench_cli, "check_pilot_matches", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(bench_cli, "check_baseline_matches", lambda *_args, **_kwargs: None)
     args = _bench_args(benchmark.cases[0], "sonnet=claude-sonnet-4-6@low")
-    args.check_only, args.budget_from = False, "f" * 32
+    args.check_only, args.budget_from_baseline = False, "f" * 32
     with pytest.raises(Executed):
         bench_cli._bench(args, store)
     (options,) = executed
-    assert (options.budget, options.pilot_run) == (derived, "f" * 32)
+    assert (options.budget, options.baseline_run) == (derived, "f" * 32)
 
 
-def test_bench_refuses_a_pilot_that_does_not_match_the_benchmark(store, benchmark, monkeypatch):
-    from dryheave.bench import PilotBudget
+def test_bench_refuses_a_baseline_that_does_not_match_the_benchmark(store, benchmark, monkeypatch):
+    from dryheave.bench_run import BaselineBudget
 
-    def mismatched(_store, run_id, experiment_id, *, follow_ups):
-        raise InputError(f"Pilot run {run_id} used a different case.")
+    def mismatched(_store, run_id, bench_id, *, follow_ups):
+        raise InputError(f"Baseline run {run_id} used a different case.")
 
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "reference-only")
     monkeypatch.setattr(
         bench_cli,
-        "pilot_budget",
-        lambda _store, run_id: PilotBudget(run_id, 4, 2, 1, RunBudget()),
+        "baseline_budget",
+        lambda _store, run_id: BaselineBudget(run_id, 4, 2, 1, RunBudget()),
     )
     monkeypatch.setattr(
         bench_cli, "_native_paths", lambda args: (store.root / "rt", store.root / "tui-test")
     )
-    monkeypatch.setattr(bench_cli, "check_pilot_matches", mismatched)
+    monkeypatch.setattr(bench_cli, "check_baseline_matches", mismatched)
     monkeypatch.setattr(
-        bench_cli, "_execute", lambda *_a, **_k: pytest.fail("A mismatched pilot must not run.")
+        bench_cli, "_execute", lambda *_a, **_k: pytest.fail("A mismatched baseline must not run.")
     )
     args = _bench_args(benchmark.cases[0], "sonnet=claude-sonnet-4-6@low")
-    args.check_only, args.budget_from = False, "f" * 32
+    args.check_only, args.budget_from_baseline = False, "f" * 32
     with pytest.raises(InputError, match="different case"):
         bench_cli._bench(args, store)
 
@@ -338,7 +342,7 @@ def _bench_args(case, *variants, codex="codex"):
         max_turns=None,
         max_user_replies=None,
         max_done_checks=None,
-        budget_from=None,
+        budget_from_baseline=None,
         repetitions=1,
         seed=0,
         claude="/opt/claude",
@@ -393,7 +397,7 @@ def test_a_resumed_bench_run_missing_a_codex_skill_suggests_a_new_run(store, mon
     def refuse(*args, **kwargs):
         raise MissingSkillError("Variant terra cannot run follow-up skill 'code-review'.")
 
-    monkeypatch.setattr(bench_cli, "run_experiment", refuse)
+    monkeypatch.setattr(bench_cli, "run_bench", refuse)
     options = RunOptions(follow_ups=True)
     with pytest.raises(MissingSkillError) as resumed:
         bench_cli._execute(store, "exp", "run-1", options, host=HOST)
@@ -414,7 +418,7 @@ def test_a_resumed_bench_run_with_a_changed_snapshot_suggests_a_new_run(store, m
         hosts.append(host)
         raise SnapshotChangedError("Live config snapshot changed after it was taken: /run")
 
-    monkeypatch.setattr(bench_cli, "run_experiment", refuse)
+    monkeypatch.setattr(bench_cli, "run_bench", refuse)
     options = RunOptions()
     with pytest.raises(SnapshotChangedError) as resumed:
         bench_cli._execute(store, "exp", "run-1", options, host=HOST)

@@ -54,9 +54,15 @@ def _grade_command(args: argparse.Namespace, store: ObjectStore) -> dict[str, Js
 
 def report_stem(reports: Sequence[RunReport]) -> str:
     if len(reports) == 1:
-        return reports[0].run_id
+        report = reports[0]
+        return f"run-{_report_date(report)}-{report.run_id[:6]}"
     joined = "\n".join(sorted(report.run_id for report in reports))
-    return f"combined-{hashlib.sha256(joined.encode()).hexdigest()[:12]}"
+    newest = max(reports, key=lambda report: report.created_at)
+    return f"combined-{_report_date(newest)}-{hashlib.sha256(joined.encode()).hexdigest()[:6]}"
+
+
+def _report_date(report: RunReport) -> str:
+    return report.created_at.astimezone(UTC).strftime("%Y-%m-%d")
 
 
 def report_payload(

@@ -127,7 +127,7 @@ def cheat_check_capture(
     files: dict[str, bytes],
     workspace: Path,
 ) -> CheatCheck:
-    store.verify(capture.experiment_id)
+    store.verify(capture.bench_id)
     source = case.frozen.source
     repository = load_repository(store, source.repository)
     findings = []
@@ -175,7 +175,7 @@ def cheat_check_capture(
         ),
         findings=tuple(findings),
         coverage=(
-            "Immutable experiment closure and hidden verifier hashes verified after agent stop.",
+            "Immutable bench closure and hidden verifier hashes verified after agent stop.",
             "Known Git inventory: "
             + repository.cheat_check_coverage
             + "; unknown future history remains partial.",

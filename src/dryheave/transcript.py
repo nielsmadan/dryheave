@@ -1,10 +1,10 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
+from dryheave.bench_models import FrozenBench
 from dryheave.case_file import CaseFile
 from dryheave.cases import FrozenCase, follow_ups, phase_criteria
 from dryheave.errors import DryheaveError, IntegrityError, NotFoundError
-from dryheave.experiment_models import FrozenExperiment
 from dryheave.feedback_loop import (
     DONE_CHECK_EVENT,
     DONE_CHECK_INTENT_EVENT,
@@ -641,11 +641,11 @@ def run_refs(store: ObjectStore, execution: ExecutionJournal, attempt_id: str) -
     if state is None:
         raise NotFoundError(f"Run has no attempt {attempt_id}.")
     try:
-        experiment = store.read_payload(
-            execution.journal.metadata.experiment_id, FrozenExperiment, kind=ObjectKind.EXPERIMENT
+        bench = store.read_payload(
+            execution.journal.metadata.bench_id, FrozenBench, kind=ObjectKind.BENCH
         )
         case_id = next(
-            (trial.case_id for trial in experiment.trials if trial.trial_id == state.trial_id),
+            (trial.case_id for trial in bench.trials if trial.trial_id == state.trial_id),
             None,
         )
     except DryheaveError:

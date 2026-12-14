@@ -338,7 +338,7 @@ when it still names that voice, its `voice/NAME` alias, and nothing else. The
 response reports `alias_removed`; an alias moved to another voice is kept. An unknown name is an explicit error and a
 stale revision is a conflict, as with every other catalog mutation. The frozen
 voice object stays in the store: cases that reference its `voice_id` still load,
-and every experiment that froze it keeps its original behavior. The response
+and every bench that froze it keeps its original behavior. The response
 repeats that voice ID so the retained object stays identifiable. Deleting frees
 the name, so a later voice may reuse it — a report must therefore say which voice
 it describes, since the name alone no longer identifies one voice.
@@ -404,8 +404,8 @@ check" when the folder no longer matches; otherwise the frozen case records the
 check as `red_green_id`. Inside a workspace, `case validate`, `case red-green` and
 `case freeze` also take the folder name under `cases/`.
 
-After freezing, pilot the case with `bench`, review it with `transcript` and
-`view`, iterate, then benchmark with `--budget-from`; the README walks through each
+After freezing, run a baseline for the case with `bench`, review it with `transcript` and
+`view`, iterate, then benchmark with `--budget-from-baseline`; the README walks through each
 command.
 
 Verifier copies use the same command/environment rules as grading. They do
@@ -430,11 +430,13 @@ the sensitive selection, for a case, a run or a record on its own:
 dryheave export RED_GREEN_ID --include-sensitive red-green-evidence --output red-green.tar --json
 dryheave --store imported-store import red-green.tar --json
 dryheave --store imported-store case red-green --show RED_GREEN_ID --json
-``` Then use profile/experiment commands and
+```
+
+Then use profile/bench commands and
 `dryheave-results` to compare repeated runs. Repetitions reuse frozen
 IDs with fresh agent workspaces. Retries preserve earlier attempts. New voices,
-source selections or task content need new frozen inputs and a new experiment;
-old experiments retain their original behavior.
+source selections or task content need new frozen inputs and a new bench;
+old benches retain their original behavior.
 
 ## Freeze profiles and adaptive simulated user
 
@@ -445,22 +447,19 @@ Sonnet-low configuration comparison, select explicit provider model IDs:
 dryheave profile create haiku --agent claude --model claude-haiku-4-5-20251001
 dryheave profile derive haiku --model claude-sonnet-4-6 --effort low --name sonnet-low
 dryheave profile diff haiku sonnet-low --json
-dryheave experiment setup comparison --case CASE_ID \
-  --profile haiku=haiku --profile sonnet-low=sonnet-low \
-  --simulated-user claude --simulated-user-model claude-haiku-4-5-20251001 \
-  --simulated-user-max-calls 3 --simulated-user-call-seconds 30 --simulated-user-total-seconds 90 \
-  --design-approval
+dryheave advanced bench-spec create comparison.json --name comparison --json
 dryheave run comparison --grade --json
 ```
 
 These model IDs are explicit example choices, not auto-discovered current defaults.
-`experiment setup` freezes no judge or done-check judge, so it
-accepts only a case whose facts all have verifiers. `run` ignores pilots: it has no
-`--budget-from` or budget flags, uses the default budget (60 turns, 40 simulated user
+Write `comparison.json` by hand; the draft shape is in
+`src/dryheave/resources/examples/real-workflow.md` and `docs/tech/runner.md`. A draft
+carries a judge only if it sets `scoring.judge`; without one it accepts only a case whose
+facts all have verifiers. `run` ignores baselines: it has no
+`--budget-from-baseline` or budget flags, uses the default budget (60 turns, 40 simulated user
 replies, 20 done checks) capped by the simulated user's frozen call and time limits, and
-delivers the case's follow-ups only with `--follow-ups`; done checks run either way. To match a bench pilot's setup, pass
-`--simulated-user-max-calls 40 --simulated-user-call-seconds 180 --simulated-user-total-seconds 3600`
-and run `dryheave run comparison --follow-ups --grade --json`. Add only explicitly selected `--config`, `--instruction`,
+delivers the case's follow-ups only with `--follow-ups`; done checks run either way. To match a bench baseline's setup, give the draft's simulated user 40 calls,
+180 seconds per call and 3600 seconds total, and run `dryheave run comparison --follow-ups --grade --json`. Add only explicitly selected `--config`, `--instruction`,
 `--skill` and `--plugin` inputs to profile creation. Both profiles retain the same
 selected bytes and runtime references. Haiku has no effort flag; deriving back
 from Sonnet needs `--model claude-haiku-4-5-20251001 --clear-effort`.
@@ -470,8 +469,9 @@ Claude setup requires the runtime reference `CLAUDE_CODE_OAUTH_TOKEN`; no helper
 reads its value. Agents use their native TUI and stop on native trust/auth/
 permission dialogs. The simulated user uses print mode with built-in tools disabled,
 strict empty MCP config and bounded separately owned runtime. Managed settings
-remain a recorded fidelity limit. `--design-approval` authorizes ordinary
-in-scope design conversation only; without it the policy is user-knows-only.
+remain a recorded fidelity limit. The draft's simulated user `conversation_policy`
+`"design-approval"` authorizes ordinary in-scope design conversation only; the default
+policy is `"user-knows-only"`.
 Voice writing style never authorizes actions. `--bare` and permission bypasses
 are not supported.
 
@@ -479,13 +479,13 @@ For Codex 0.154.0, use `profile create terra-low --agent codex --model
 gpt-5.6-terra --effort low`, then derive only `--effort high`. New profiles disable
 plugins and bundled skills; selected config still loads. Selecting plugins needs
 `--plugins selected-plugins` and records unresolved discovery/sync limitations.
-`experiment setup ... --simulated-user codex` uses a versioned trusted-native adapter,
-not a tool-free role. `--simulated-user none` explicitly freezes zero replies.
+A draft simulated user of kind `codex` uses a versioned trusted-native adapter,
+not a tool-free role. A simulated user with zero calls explicitly freezes zero replies.
 Legacy JSON spec commands remain supported.
 
 New native runs resolve transport from `run --tui-test`, workspace `tui_test`,
 then PATH. `run --grade` starts grading only after complete capture and owned
-cleanup; it can run the experiment's frozen judge. Capture-only `run` remains
+cleanup; it can run the bench's frozen judge. Capture-only `run` remains
 available. A failure retains the announced run ID and evidence; use
 `run --resume RUN_ID` or `grade RUN_ID` separately. Viewing never starts models.
 

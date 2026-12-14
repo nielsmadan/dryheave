@@ -134,6 +134,4 @@ def test_evidence_requires_visibility_and_immutable_session_id() -> None:
 
 def test_checkpoint_sequence_requires_hash() -> None:
     with pytest.raises(ValidationError, match="event hash"):
-        RunCheckpoint(
-            run_id="a" * 32, experiment_id="b" * 64, sequence=1, event_hash=None, state={}
-        )
+        RunCheckpoint(run_id="a" * 32, bench_id="b" * 64, sequence=1, event_hash=None, state={})

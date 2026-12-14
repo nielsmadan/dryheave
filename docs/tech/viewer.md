@@ -112,7 +112,7 @@ are serialised against the response ceiling as they are encoded and refused with
 `response_too_large` before a whole oversized body exists.
 
 Red/green lookup follows each frozen case's `red_green_id`; it never scans the
-object store. The run route lists the record of every case in the run's experiment
+object store. The run route lists the record of every case in the run's bench
 and names in `unreadable_cases` any case whose payload could not be read; the case
 route lists the case's own record, or none for a case frozen without one. Each row
 is verified against its frozen case within a per-request verification budget and

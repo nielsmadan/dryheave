@@ -19,7 +19,7 @@ export function runFields(row) {
   return [
     row.run_id,
     row.mode,
-    row.experiment_id,
+    row.bench_id,
     row.error,
     row.truncated ? "truncated" : "complete",
   ];

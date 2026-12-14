@@ -66,7 +66,7 @@ class ObjectKind(StrEnum):
     VOICE = "voice"
     CASE = "case"
     PROFILE = "profile"
-    EXPERIMENT = "experiment"
+    BENCH = "bench"
     SIMULATED_USER = "simulated-user"
     SCORING = "scoring"
     RESULT = "result"
@@ -202,7 +202,7 @@ class TokenUsage(StrictModel):
 class RunMetadata(StrictModel):
     schema_version: Literal[1] = 1
     run_id: RunId
-    experiment_id: ObjectId
+    bench_id: ObjectId
     created_at: AwareDatetime
 
 
@@ -220,7 +220,7 @@ class JournalEvent(StrictModel):
 class RunCheckpoint(StrictModel):
     schema_version: Literal[1] = 1
     run_id: RunId
-    experiment_id: ObjectId
+    bench_id: ObjectId
     sequence: NonnegativeInt
     event_hash: ObjectId | None
     state: dict[str, JsonValue]

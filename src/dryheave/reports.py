@@ -7,14 +7,14 @@ from typing import Literal
 
 from pydantic import JsonValue
 
-from dryheave.errors import DryheaveError, InputError
-from dryheave.experiment_models import (
-    FrozenExperiment,
+from dryheave.bench_models import (
+    FrozenBench,
     ScoringConfig,
     TrialSpec,
     done_check_judge_recipe,
 )
-from dryheave.experiments import inspect_experiment, load_role
+from dryheave.benches import inspect_bench, load_role
+from dryheave.errors import DryheaveError, InputError
 from dryheave.fact_metrics import fact_group
 from dryheave.feedback_loop import follow_ups_enabled
 from dryheave.grading_inputs import load_grading_inputs, role_metrics, saved_judge_calls
@@ -26,11 +26,11 @@ from dryheave.profiles import load_profile
 from dryheave.report_models import (
     AttemptReport,
     AttemptTopline,
+    BaselineVariant,
     Comparison,
     Counting,
     CriterionSummary,
     Distribution,
-    FloorVariant,
     GroupMetrics,
     GroupTopline,
     MetricSummary,
@@ -420,15 +420,15 @@ def report_run(
     *,
     journal_limit: int | None = None,
     execution: ExecutionJournal | None = None,
-    floor: bool = True,
+    baseline: bool = True,
 ) -> RunReport:
     if not re.fullmatch(r"[0-9a-f]{32}", reference):
         return with_derived(store.load(reference, RunReport, kind=ObjectKind.PORTABLE_REPORT))
     if execution is None:
         execution = ExecutionJournal(RunStore(store.root).inspect(reference, limit=journal_limit))
     journal = execution.journal
-    experiment, input_error = inspect_experiment(store, journal.metadata.experiment_id)
-    trials = {item.trial_id: item for item in experiment.trials} if experiment else {}
+    bench, input_error = inspect_bench(store, journal.metadata.bench_id)
+    trials = {item.trial_id: item for item in bench.trials} if bench else {}
     rows = []
     for state in execution.attempts.values():
         result = load_grading(store, state.grading_id) if state.grading_id else None
@@ -457,12 +457,12 @@ def report_run(
                 quarantine_id=state.quarantine_id,
                 pairing_id=_pair_identity(
                     trials.get(state.trial_id) or result,
-                    experiment.simulated_user_id
-                    if experiment
+                    bench.simulated_user_id
+                    if bench
                     else result.simulated_user_id
                     if result
                     else None,
-                    experiment.scoring_id if experiment else result.scoring_id if result else None,
+                    bench.scoring_id if bench else result.scoring_id if result else None,
                     execution.options.mode if execution.options else None,
                 ),
                 result=result,
@@ -479,27 +479,28 @@ def report_run(
             )
         )
     attempted = {item.trial_id for item in rows}
-    scheduled = dict(Counter(item.variant for item in trials.values())) if experiment else None
+    scheduled = dict(Counter(item.variant for item in trials.values())) if bench else None
     return with_derived(
         RunReport(
             run_id=reference,
-            experiment_id=journal.metadata.experiment_id,
+            created_at=journal.metadata.created_at,
+            bench_id=journal.metadata.bench_id,
             compatibility_id=digest(
                 canonical_json(
                     {
-                        "cases": ",".join(sorted(experiment.case_ids)),
-                        "simulated_user": experiment.simulated_user_id,
-                        "scoring": experiment.scoring_id,
-                        "seed": experiment.seed,
-                        "repetitions": experiment.repetitions,
+                        "cases": ",".join(sorted(bench.case_ids)),
+                        "simulated_user": bench.simulated_user_id,
+                        "scoring": bench.scoring_id,
+                        "seed": bench.seed,
+                        "repetitions": bench.repetitions,
                         "mode": execution.options.mode if execution.options else None,
                     }
                 )
             )
-            if experiment
+            if bench
             else None,
             durable_sequence=journal.sequence,
-            scheduled_trials=len(trials) if experiment else None,
+            scheduled_trials=len(trials) if bench else None,
             unstarted_trials=tuple(item for item in trials if item not in attempted),
             input_error=input_error,
             attempts=tuple(rows),
@@ -507,46 +508,46 @@ def report_run(
                 tuple(rows), scheduled, execution.options.mode if execution.options else "pending"
             ),
             budget=execution.options.budget if execution.options else None,
-            floor=_floor(store, experiment, execution) if floor else None,
+            baseline=_baseline(store, bench, execution) if baseline else None,
         )
     )
 
 
-def identities(experiment: FrozenExperiment, follow_ups: bool) -> tuple[object, ...]:
+def identities(bench: FrozenBench, follow_ups: bool) -> tuple[object, ...]:
     return (
-        sorted(experiment.case_ids),
-        experiment.simulated_user_id,
-        experiment.scoring_id,
+        sorted(bench.case_ids),
+        bench.simulated_user_id,
+        bench.scoring_id,
         follow_ups,
     )
 
 
-def _floor(
-    store: ObjectStore, experiment: FrozenExperiment | None, execution: ExecutionJournal
-) -> FloorVariant | None:
+def _baseline(
+    store: ObjectStore, bench: FrozenBench | None, execution: ExecutionJournal
+) -> BaselineVariant | None:
     options = execution.options
-    if experiment is None or options is None or options.pilot_run is None:
+    if bench is None or options is None or options.baseline_run is None:
         return None
     try:
-        pilot = ExecutionJournal(RunStore(store.root).inspect(options.pilot_run))
+        baseline = ExecutionJournal(RunStore(store.root).inspect(options.baseline_run))
     except (DryheaveError, OSError):
         return None
-    pilot_experiment, _ = inspect_experiment(store, pilot.journal.metadata.experiment_id)
+    baseline_bench, _ = inspect_bench(store, baseline.journal.metadata.bench_id)
     if (
-        pilot_experiment is None
-        or pilot.options is None
-        or identities(pilot_experiment, follow_ups_enabled(pilot.options))
-        != identities(experiment, follow_ups_enabled(options))
+        baseline_bench is None
+        or baseline.options is None
+        or identities(baseline_bench, follow_ups_enabled(baseline.options))
+        != identities(bench, follow_ups_enabled(options))
     ):
         return None
-    report = report_run(store, options.pilot_run, execution=pilot, floor=False)
+    report = report_run(store, options.baseline_run, execution=baseline, baseline=False)
     group = next(iter(report.groups), None)
     if group is None or len(report.groups) != 1:
         return None
-    return FloorVariant(
+    return BaselineVariant(
         run_id=report.run_id,
         label=f"{group.variant} (n={group.attempts})",
-        budget=pilot.options.budget,
+        budget=baseline.options.budget,
         group=group,
     )
 
@@ -582,31 +583,31 @@ def _variant_setup(store: ObjectStore, profile_id: str) -> tuple[ModelSetup, str
     )
 
 
-def _experiment_setup(store: ObjectStore, run_id: str, experiment_id: str) -> RunSetup:
-    experiment, error = inspect_experiment(store, experiment_id)
-    if experiment is None:
-        return RunSetup(run_id=run_id, issues=(f"Experiment {experiment_id}: {error}",))
+def _bench_setup(store: ObjectStore, run_id: str, bench_id: str) -> RunSetup:
+    bench, error = inspect_bench(store, bench_id)
+    if bench is None:
+        return RunSetup(run_id=run_id, issues=(f"Bench {bench_id}: {error}",))
     issues: list[str] = []
     try:
         simulated_user = _recipe_setup(
-            load_role(store, experiment.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER)
-        ).model_copy(update={"identity": experiment.simulated_user_id})
+            load_role(store, bench.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER)
+        ).model_copy(update={"identity": bench.simulated_user_id})
     except DryheaveError as failure:
         simulated_user = ModelSetup(status="unavailable")
-        issues.append(f"Simulated user {experiment.simulated_user_id}: {failure}")
+        issues.append(f"Simulated user {bench.simulated_user_id}: {failure}")
     try:
-        scoring = load_role(store, experiment.scoring_id, ScoringConfig, ObjectKind.SCORING)
+        scoring = load_role(store, bench.scoring_id, ScoringConfig, ObjectKind.SCORING)
     except DryheaveError as failure:
         scoring = None
-        issues.append(f"Scoring {experiment.scoring_id}: {failure}")
+        issues.append(f"Scoring {bench.scoring_id}: {failure}")
     variants = {}
-    for variant in experiment.variants:
+    for variant in bench.variants:
         variants[variant.name], issue = _variant_setup(store, variant.profile_id)
         if issue:
             issues.append(issue)
     return RunSetup(
         run_id=run_id,
-        case_ids=experiment.case_ids,
+        case_ids=bench.case_ids,
         variants=variants,
         simulated_user=simulated_user,
         judge=_recipe_setup(scoring.judge) if scoring else ModelSetup(status="unavailable"),
@@ -633,12 +634,10 @@ def _price_versions(report: RunReport) -> tuple[str, ...]:
 def run_setups(store: ObjectStore, reports: Sequence[RunReport]) -> tuple[RunSetup, ...]:
     shared: dict[str, RunSetup] = {}
     for report in reports:
-        if report.experiment_id not in shared:
-            shared[report.experiment_id] = _experiment_setup(
-                store, report.run_id, report.experiment_id
-            )
+        if report.bench_id not in shared:
+            shared[report.bench_id] = _bench_setup(store, report.run_id, report.bench_id)
     return tuple(
-        shared[report.experiment_id].model_copy(
+        shared[report.bench_id].model_copy(
             update={"run_id": report.run_id, "price_versions": _price_versions(report)}
         )
         for report in reports

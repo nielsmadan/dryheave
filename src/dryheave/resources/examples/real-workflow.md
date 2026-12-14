@@ -56,11 +56,11 @@ verifier output. Freezing refuses a case without a current red/green check; corr
 criterion by editing the folder and checking it again.
 Verifier copies do not execute case setup; required tools/environment references
 must already be available.
-After freezing, pilot the case with `dryheave bench NAME --variant pilot=MODEL
+After freezing, run a baseline for the case with `dryheave bench NAME --variant baseline=MODEL
 --judge MODEL --repetitions 1`, review it with `dryheave transcript RUN_ID`, iterate,
-then benchmark with `--budget-from RUN_ID`; the README walkthrough lists each step.
+then benchmark with `--budget-from-baseline RUN_ID`; the README walkthrough lists each step.
 Frozen cases/profiles are reusable across repetitions; changed inputs need a new
-experiment and retries retain earlier evidence.
+bench and retries retain earlier evidence.
 
 For an existing owned skill installation, `skills update --target .agents/skills`
 updates intact owned bytes and installs missing bundled skills. Edited/foreign
@@ -245,7 +245,7 @@ For Codex, replaced or removed skill-source paths remain frozen in
 installed copy cannot compete with the selected replacement. Inspect that list
 and the profile diff; unrelated ambient skill sources remain a fidelity limit.
 
-Save `experiment.json` using the real case ID and actual profile IDs returned
+Save `bench-spec.json` using the real case ID and actual profile IDs returned
 above. The simulated user is a separately authorized role with its own model calls:
 
 ```json
@@ -274,8 +274,8 @@ falls back to dryheave's built-in table (recorded on each estimate as its
 price_version).
 
 ```sh
-dryheave --store bench-store experiment validate experiment.json --json
-dryheave --store bench-store experiment create experiment.json --name comparison --json
+dryheave --store bench-store advanced bench-spec validate bench-spec.json --json
+dryheave --store bench-store advanced bench-spec create bench-spec.json --name comparison --json
 dryheave --store bench-store run comparison --mode native \
   --tui-test /absolute/path/to/tui-test --runtime-root rt --json
 dryheave --store bench-store run --status RUN_ID --json
@@ -297,7 +297,7 @@ attempts and all-attempt spending. `known_spend_by_currency` is an observed
 subtotal; `unknown_cost_records` and `partial_cost_attempts` prevent treating it as
 a complete total. Agent, simulated user and judge roles remain separate. Missing
 telemetry is unknown, and reasoning is an output subset. Two repetitions are an
-initial check, not statistical significance or an isolated causal experiment:
+initial check, not statistical significance or an isolated causal bench:
 browser/device/network/model-service state can differ even with frozen inputs.
 
 ```sh

@@ -4,15 +4,15 @@ from uuid import uuid4
 import pytest
 
 from conftest import HOST
+from dryheave.benches import create_bench
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.base import TransportError
 from dryheave.drivers.fake import FakeEventSource
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import InputError
-from dryheave.experiments import create_experiment
 from dryheave.fixture_agent import FixtureTerminal
 from dryheave.models import AgentKind
-from dryheave.runner import load_capture, run_experiment
+from dryheave.runner import load_capture, run_bench
 from dryheave.runner_models import RunOptions
 
 
@@ -63,8 +63,8 @@ def test_native_wiring_builds_log_source_before_launch_and_preserves_plan(
     monkeypatch.setattr("dryheave.runner_attempt.TuiTestTerminal", Terminal)
     monkeypatch.setattr("dryheave.runner_attempt.NativeLogSource", logs)
     runtime = Path(".cache") / ("n" + uuid4().hex[:3])
-    identifier = create_experiment(store, benchmark)
-    result = run_experiment(
+    identifier = create_bench(store, benchmark)
+    result = run_bench(
         store,
         identifier,
         options=RunOptions(
@@ -123,9 +123,9 @@ def test_lost_launch_acknowledgement_requires_terminal_reconciliation(
 
     monkeypatch.setattr("dryheave.runner_attempt.TuiTestTerminal", Terminal)
     monkeypatch.setattr("dryheave.runner_attempt.NativeLogSource", lambda *args, **kwargs: source)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, benchmark.model_copy(update={"repetitions": 2})),
+        create_bench(store, benchmark.model_copy(update={"repetitions": 2})),
         options=RunOptions(
             mode="native",
             runtime_root=str(Path(".cache") / ("l" + uuid4().hex[:3])),
@@ -143,13 +143,13 @@ def test_lost_launch_acknowledgement_requires_terminal_reconciliation(
     assert captured.cleanup.terminal_closed is terminal_closed
     if terminal_closed:
         assert captured.workspace.complete
-        assert run_experiment(store, resume=result.run_id, host=HOST) == result
+        assert run_bench(store, resume=result.run_id, host=HOST) == result
     else:
         assert captured.cleanup.errors == ("terminal_close_failed",)
         assert captured.workspace.complete is False
         assert captured.evidence_omissions == ("cleanup_unresolved",)
         with pytest.raises(InputError, match="reconciliation before another agent launch"):
-            run_experiment(store, resume=result.run_id, host=HOST)
+            run_bench(store, resume=result.run_id, host=HOST)
 
 
 @pytest.mark.integration
@@ -181,8 +181,8 @@ def test_terminal_owner_publishes_pending_identities_before_each_simulated_user_
     monkeypatch.setattr("dryheave.runner_attempt.TuiTestTerminal", Terminal)
     monkeypatch.setattr("dryheave.runner_attempt.NativeLogSource", lambda *a, **k: source)
     monkeypatch.setattr("dryheave.runner_attempt.invoke_role", recording_invoke_role)
-    identifier = create_experiment(store, benchmark)
-    result = run_experiment(
+    identifier = create_bench(store, benchmark)
+    result = run_bench(
         store,
         identifier,
         options=RunOptions(

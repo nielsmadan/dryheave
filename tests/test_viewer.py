@@ -15,15 +15,15 @@ from conftest import (
     with_follow_ups,
 )
 from dryheave import journals, storage, viewer
+from dryheave.benches import create_bench
 from dryheave.bundles import export_bundle, import_bundle
 from dryheave.cases import case_blob_names, load_frozen_case
 from dryheave.errors import InputError, LimitError, NotFoundError
-from dryheave.experiments import create_experiment
 from dryheave.grading import grade_run
 from dryheave.models import ObjectKind
 from dryheave.red_green import freeze_case, load_red_green, run_red_green
 from dryheave.result_models import Grading, GradingEvidence
-from dryheave.runner import run_experiment
+from dryheave.runner import run_bench
 from dryheave.runner_models import CapturedAttempt, QuarantinedCapture, RunOptions
 from dryheave.serialization import digest
 from dryheave.storage import ObjectStore
@@ -52,15 +52,15 @@ def test_empty_store_lists_no_runs_and_rejects_bad_pages(store):
 
 @pytest.mark.integration
 def test_listing_paginates_and_corrupt_rows_degrade(store, graded_benchmark):
-    first = run_experiment(
+    first = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    second = run_experiment(
+    second = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -71,14 +71,14 @@ def test_listing_paginates_and_corrupt_rows_degrade(store, graded_benchmark):
     rows = {row.run_id: row for row in service.runs().runs}
     healthy = rows[first.run_id]
     assert healthy.error is None
-    assert healthy.experiment_id == first.experiment_id
+    assert healthy.bench_id == first.bench_id
     assert healthy.attempts == 1
     assert healthy.finished == 0
     assert healthy.mode == "offline-fixture"
     assert healthy.durable_sequence > 0
     corrupt = rows[second.run_id]
     assert corrupt.error == "integrity_error"
-    assert corrupt.experiment_id is None
+    assert corrupt.bench_id is None
     assert str(store.root) not in corrupt.error
 
 
@@ -339,9 +339,9 @@ def checked_benchmark(store, graded_benchmark, tmp_path, name="graded", files=No
 
 def checked_run(store, graded_benchmark, tmp_path):
     benchmark, case_id, red_green_id = checked_benchmark(store, graded_benchmark, tmp_path)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -387,7 +387,7 @@ def test_red_green_rows_report_verification_state(store, graded_benchmark, tmp_p
 
 
 @pytest.mark.integration
-def test_red_green_records_report_unreadable_experiment_and_case_inputs(
+def test_red_green_records_report_unreadable_bench_and_case_inputs(
     store, graded_benchmark, tmp_path
 ):
     summary, case_id, _ = checked_run(store, graded_benchmark, tmp_path)
@@ -397,7 +397,7 @@ def test_red_green_records_report_unreadable_experiment_and_case_inputs(
     assert result.unreadable_cases == (case_id,)
     assert result.red_green == {case_id: ()}
     journal = store.root / "runs" / summary.run_id
-    (store.root / "objects" / summary.experiment_id / "manifest.json").write_bytes(b"tampered")
+    (store.root / "objects" / summary.bench_id / "manifest.json").write_bytes(b"tampered")
     assert journal.exists()
     result = ViewerService(store).red_green(summary.run_id)
     assert result.input_error is not None
@@ -457,12 +457,12 @@ def test_quarantined_captures_and_unexpected_kinds_are_reported_distinctly(store
     foreign = _portable(
         store,
         report,
-        attempt.model_copy(update={"capture_id": None, "quarantine_id": report.experiment_id}),
+        attempt.model_copy(update={"capture_id": None, "quarantine_id": report.bench_id}),
     )
     unexpected = service.dialogue("report", foreign, attempt.attempt_id)
     assert unexpected.status == "invalid"
     assert unexpected.reason_code == "integrity_error"
-    assert unexpected.quarantine_id == report.experiment_id
+    assert unexpected.quarantine_id == report.bench_id
     assert str(store.root) not in unexpected.reason
 
 
@@ -548,7 +548,7 @@ def test_listing_bounds_the_journal_bytes_it_reads(store, graded_run, monkeypatc
     assert bounded.truncated is True
     assert bounded.durable_sequence is None
     assert bounded.observed_events < exact.observed_events
-    assert bounded.experiment_id == graded_run.experiment_id
+    assert bounded.bench_id == graded_run.bench_id
     assert bounded.error is None
 
 
@@ -622,16 +622,16 @@ def test_detail_routes_bound_the_journal_bytes_they_read(store, graded_run):
 def test_listing_charges_every_row_for_the_prefix_bytes_it_read(
     store, graded_benchmark, monkeypatch
 ):
-    experiment = create_experiment(store, graded_benchmark)
-    first = run_experiment(
+    bench = create_bench(store, graded_benchmark)
+    first = run_bench(
         store,
-        experiment,
+        bench,
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    second = run_experiment(
+    second = run_bench(
         store,
-        experiment,
+        bench,
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -659,16 +659,16 @@ def test_listing_charges_every_row_for_the_prefix_bytes_it_read(
 def test_listing_never_reads_with_a_negative_allowance_once_the_budget_is_spent(
     store, graded_benchmark, monkeypatch
 ):
-    experiment = create_experiment(store, graded_benchmark)
-    first = run_experiment(
+    bench = create_bench(store, graded_benchmark)
+    first = run_bench(
         store,
-        experiment,
+        bench,
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
-    second = run_experiment(
+    second = run_bench(
         store,
-        experiment,
+        bench,
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -696,8 +696,8 @@ def test_listing_and_detail_routes_agree_on_the_run_metadata_limit(store, graded
     service = ViewerService(store)
     row = next(row for row in service.runs().runs if row.run_id == graded_run.run_id)
     assert row.error is None
-    assert row.experiment_id == graded_run.experiment_id
-    assert service.progress(graded_run.run_id).experiment_id == graded_run.experiment_id
+    assert row.bench_id == graded_run.bench_id
+    assert service.progress(graded_run.run_id).bench_id == graded_run.bench_id
 
 
 @pytest.mark.integration
@@ -742,9 +742,9 @@ def test_red_green_read_budget_is_shared_by_every_case_in_one_request(
         _served_bytes(store, first, first_check), _served_bytes(store, second, second_check)
     )
     benchmark = graded_benchmark.model_copy(update={"cases": (first, second)})
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -830,11 +830,11 @@ def test_case_red_green_records_are_reachable_without_a_run(store, graded_benchm
 def test_alias_index_is_served_as_human_labels_for_immutable_ids(store, graded_run):
     service = ViewerService(store)
     before = service.labels().labels
-    assert graded_run.experiment_id not in before
-    store.set_alias("nightly", graded_run.experiment_id)
-    store.set_alias("baseline", graded_run.experiment_id)
+    assert graded_run.bench_id not in before
+    store.set_alias("nightly", graded_run.bench_id)
+    store.set_alias("baseline", graded_run.bench_id)
     labels = service.labels().labels
-    assert labels[graded_run.experiment_id] == ("baseline", "nightly")
+    assert labels[graded_run.bench_id] == ("baseline", "nightly")
     assert list(labels) == sorted(labels)
     assert all(re.fullmatch(r"[0-9a-f]{64}", identifier) for identifier in labels)
     assert graded_run.run_id not in labels
@@ -844,7 +844,7 @@ def test_alias_index_is_served_as_human_labels_for_immutable_ids(store, graded_r
 @pytest.mark.integration
 def test_case_route_serves_the_frozen_case_as_data(store, graded_benchmark, tmp_path):
     benchmark, case_id = judged_case_benchmark(store, graded_benchmark, tmp_path)
-    create_experiment(store, benchmark)
+    create_bench(store, benchmark)
     service = ViewerService(store)
     view = service.case(case_id)
     assert view.case_id == case_id
@@ -891,9 +891,9 @@ def test_case_route_serves_the_frozen_case_as_data(store, graded_benchmark, tmp_
 @pytest.mark.integration
 def test_judge_reasoning_is_served_for_the_current_grading(store, graded_benchmark, tmp_path):
     benchmark, _ = judged_case_benchmark(store, graded_benchmark, tmp_path)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -928,9 +928,9 @@ def test_regraded_judge_reasoning_ignores_the_superseded_grading(store, graded_b
     from dryheave.grading import regrade_run
 
     benchmark, case_id = judged_case_benchmark(store, graded_benchmark, tmp_path)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

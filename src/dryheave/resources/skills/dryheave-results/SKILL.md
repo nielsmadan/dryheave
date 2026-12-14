@@ -7,22 +7,22 @@ description: Grade, report and compare saved Dryheave runs with retained cheat-c
 
 ## Instructions
 
-0. A benchmark from `dryheave-case` is `dryheave bench NAME --variant NAME=MODEL ... --judge MODEL --budget-from PILOT_RUN`,
+0. A benchmark from `dryheave-case` is `dryheave bench NAME --variant NAME=MODEL ... --judge MODEL --budget-from-baseline BASELINE_RUN`,
    which runs, grades and writes `reports/RUN_ID.json` and `.html` in a workspace.
-   Its `data.results` summarizes each variant's attempts, and the passed pilot
-   appears as a floor variant labelled `pilot (n=1)` with its larger budget; it
+   Its `data.results` summarizes each variant's attempts, and the passed baseline
+   appears as a baseline row labelled `baseline (n=1)` with its larger budget; it
    shows the unaided score a weak model reached and is not a benchmark repetition.
-   It is shown only when the pilot's case, simulated user, scoring and follow-up setting match.
+   It is shown only when the baseline's case, simulated user, scoring and follow-up setting match.
    Read a single attempt with `dryheave transcript RUN_ID --attempt ATTEMPT_ID`
    (the conversation the agent saw, what happened behind the scenes, the gaps left),
    or the Review card in the viewer's Attempt detail. In `ask` mode offer to commit
    the reported `commit_paths` of `bench`/`report` with `bench: RUN_ID` or
    `report: RUN_ID`; in `auto` report `commit.state`; in `off` say nothing.
-1. Inspect saved inputs with `dryheave --store STORE experiment inspect EXPERIMENT_ID --json`.
+1. Inspect saved inputs with `dryheave --store STORE advanced bench-spec show BENCH_ID --json`.
    Frozen case/profile/simulated user/scoring IDs determine the comparison. An alias
    move cannot change historical runs. Repetitions require fresh workspaces.
 2. For an authorized new trial, run
-   `dryheave --store STORE run EXPERIMENT_ID --mode native --tui-test TUI_TEST_PATH --runtime-root SHORT_ROOT --json`.
+   `dryheave --store STORE run BENCH_ID --mode native --tui-test TUI_TEST_PATH --runtime-root SHORT_ROOT --json`.
    Inspect `doctor` and profile preflight first; native agent calls can spend money.
    Explicit `--mode offline-fixture` requires saved synthetic fixture turns and
    never measures a real model. Keep execution modes separate.

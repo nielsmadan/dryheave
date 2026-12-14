@@ -4,9 +4,11 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from dryheave.authoring_catalog import (
-    AuthoringCatalog,
+from dryheave.errors import ConflictError, InputError, LockBusyError, PathError
+from dryheave.filesystem import directory_fd
+from dryheave.log_catalog import (
     ExcludedUserEvent,
+    LogCatalog,
     SessionEvidence,
     TriageDecision,
     TriageEvidence,
@@ -16,8 +18,6 @@ from dryheave.authoring_catalog import (
     read_catalog,
     save_catalog,
 )
-from dryheave.errors import ConflictError, InputError, LockBusyError, PathError
-from dryheave.filesystem import directory_fd
 
 
 def test_revision_conflict_and_lock_preserve_catalog(tmp_path):
@@ -53,14 +53,14 @@ def test_persisted_catalog_rejects_invalid_schema_without_overwrite(tmp_path, pa
 
 
 def test_catalog_rejects_symlink_and_atomic_failure_preserves_revision(tmp_path, monkeypatch):
-    save_catalog(tmp_path, AuthoringCatalog())
+    save_catalog(tmp_path, LogCatalog())
     original = (tmp_path / "catalog.json").read_bytes()
 
     def fail(*_args, **_kwargs):
         raise OSError("injected publication failure")
 
     with monkeypatch.context() as context:
-        context.setattr("dryheave.authoring_catalog.atomic_write", fail)
+        context.setattr("dryheave.log_catalog.atomic_write", fail)
         with pytest.raises(OSError, match="publication"), edit_catalog(tmp_path, 1) as catalog:
             save_catalog(tmp_path, catalog)
     assert (tmp_path / "catalog.json").read_bytes() == original

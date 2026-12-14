@@ -211,8 +211,8 @@ TOPLINE_LEGEND = (
     f"first done check's result (✓ passed, ✗ failed, ? unavailable, {DASH} no done check); "
     "nudge rounds count rounds in which the user pointed out unmet criteria; follow-ups "
     f"shows delivered over declared follow-ups, off when follow-ups are off, or {DASH} without done checks. Variant rows "
-    "average the attempts below them; retried attempts are left out. A floor row is the "
-    "pilot run the budget was derived from."
+    "average the attempts below them; retried attempts are left out. A baseline row is the "
+    "baseline run the budget was derived from."
 )
 
 
@@ -353,12 +353,12 @@ def _variant_row(label: str, topline: GroupTopline, run_cell: str) -> str:
     )
 
 
-def _floor_row(report: RunReport, run_column: bool) -> list[str]:
-    floor = report.floor
-    if floor is None or floor.group.topline is None:
+def _baseline_row(report: RunReport, run_column: bool) -> list[str]:
+    baseline = report.baseline
+    if baseline is None or baseline.group.topline is None:
         return []
-    label = f"{floor.label} · floor · budget {_budget_text(floor.budget)}"
-    return [_variant_row(label, floor.group.topline, "<td></td>" if run_column else "")]
+    label = f"{baseline.label} · baseline · budget {_budget_text(baseline.budget)}"
+    return [_variant_row(label, baseline.group.topline, "<td></td>" if run_column else "")]
 
 
 def _group_rows(report: RunReport, setup: RunSetup | None, run_column: bool) -> list[str]:
@@ -404,7 +404,7 @@ def _group_rows(report: RunReport, setup: RunSetup | None, run_column: bool) -> 
             + "</tr>"
             for attempt_id, item in members
         )
-    return [*rows, *_floor_row(report, run_column)]
+    return [*rows, *_baseline_row(report, run_column)]
 
 
 def _topline_section(entries: Sequence[tuple[RunReport, RunSetup | None]]) -> str:
@@ -538,17 +538,17 @@ def _setups_section(setups: Sequence[RunSetup]) -> str:
 def _report_header(report: RunReport) -> str:
     rows = [
         ("Run", report.run_id),
-        ("Experiment", report.experiment_id),
+        ("Bench", report.bench_id),
         ("Compatibility", report.compatibility_id or "none"),
         ("Durable sequence", _fmt_count(report.durable_sequence)),
         ("Scheduled trials", _fmt_count(report.scheduled_trials)),
         ("Retained attempts", _fmt_count(len(report.attempts))),
         ("Budget", _budget_text(report.budget) if report.budget else UNKNOWN),
         (
-            "Floor",
-            f"{report.floor.label} from run {report.floor.run_id}, budget "
-            f"{_budget_text(report.floor.budget)}"
-            if report.floor
+            "Baseline",
+            f"{report.baseline.label} from run {report.baseline.run_id}, budget "
+            f"{_budget_text(report.baseline.budget)}"
+            if report.baseline
             else "none",
         ),
         ("Portable report", "yes" if report.portable else "no"),

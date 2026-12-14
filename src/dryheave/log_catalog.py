@@ -312,7 +312,7 @@ class VoiceRecord(StrictModel):
     triage: TriageEvidence | None = None
 
 
-class AuthoringCatalog(StrictModel):
+class LogCatalog(StrictModel):
     schema_version: Literal[1] = 1
     revision: int = Field(default=0, ge=0)
     selections: dict[Name, Selection] = Field(default_factory=dict, max_length=200)
@@ -335,21 +335,21 @@ class AuthoringCatalog(StrictModel):
         return self
 
 
-def read_catalog(root: Path) -> AuthoringCatalog:
+def read_catalog(root: Path) -> LogCatalog:
     try:
-        return parse_model(read_bytes(root / "catalog.json", limit=CATALOG_LIMIT), AuthoringCatalog)
+        return parse_model(read_bytes(root / "catalog.json", limit=CATALOG_LIMIT), LogCatalog)
     except FileNotFoundError:
-        return AuthoringCatalog()
+        return LogCatalog()
 
 
 @contextmanager
-def edit_catalog(root: Path, expected_revision: int) -> Iterator[AuthoringCatalog]:
+def edit_catalog(root: Path, expected_revision: int) -> Iterator[LogCatalog]:
     with directory_fd(root) as descriptor:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise LockBusyError(
-                "Authoring catalog is being edited; retry after inspecting its revision."
+                "Log catalog is being edited; retry after inspecting its revision."
             ) from error
         try:
             catalog = read_catalog(root)
@@ -362,10 +362,10 @@ def edit_catalog(root: Path, expected_revision: int) -> Iterator[AuthoringCatalo
             fcntl.flock(descriptor, fcntl.LOCK_UN)
 
 
-def save_catalog(root: Path, catalog: AuthoringCatalog) -> AuthoringCatalog:
+def save_catalog(root: Path, catalog: LogCatalog) -> LogCatalog:
     updated = parse_model(
         canonical_json(catalog.model_copy(update={"revision": catalog.revision + 1})),
-        AuthoringCatalog,
+        LogCatalog,
     )
     content = canonical_json(updated) + b"\n"
     if len(content) > CATALOG_LIMIT:
@@ -374,7 +374,7 @@ def save_catalog(root: Path, catalog: AuthoringCatalog) -> AuthoringCatalog:
     return updated
 
 
-def selection_for(catalog: AuthoringCatalog, reference: str) -> Selection:
+def selection_for(catalog: LogCatalog, reference: str) -> Selection:
     item = next(
         (item for item in catalog.selections.values() if reference in {item.name, item.identifier}),
         None,
@@ -384,7 +384,7 @@ def selection_for(catalog: AuthoringCatalog, reference: str) -> Selection:
     return item
 
 
-def voice_for(catalog: AuthoringCatalog, reference: str) -> VoiceRecord:
+def voice_for(catalog: LogCatalog, reference: str) -> VoiceRecord:
     item = next(
         (item for item in catalog.voices.values() if reference in {item.name, item.voice_id}),
         None,
@@ -394,11 +394,11 @@ def voice_for(catalog: AuthoringCatalog, reference: str) -> VoiceRecord:
     return item
 
 
-def voice_ids(catalog: AuthoringCatalog) -> dict[str, str]:
+def voice_ids(catalog: LogCatalog) -> dict[str, str]:
     return {name: record.voice_id for name, record in catalog.voices.items()}
 
 
-def request_for(catalog: AuthoringCatalog, reference: str) -> ProblemRequest:
+def request_for(catalog: LogCatalog, reference: str) -> ProblemRequest:
     item = next(
         (item for item in catalog.requests.values() if reference in {item.name, item.identifier}),
         None,

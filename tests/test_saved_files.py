@@ -65,11 +65,11 @@ def test_special_files_and_external_links_never_opened(store, benchmark, tmp_pat
 def test_links_to_workspace_root_preserve_bytes_and_remain_grade_counted(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
-    from dryheave.experiments import create_experiment
+    from dryheave.benches import create_bench
     from dryheave.fixture_agent import FixtureTerminal
     from dryheave.grading import grade_run
     from dryheave.integrity import load_grading
-    from dryheave.runner import load_capture, run_experiment
+    from dryheave.runner import load_capture, run_bench
     from dryheave.runner_models import RunOptions
 
     close = FixtureTerminal.close
@@ -88,9 +88,9 @@ def test_links_to_workspace_root_preserve_bytes_and_remain_grade_counted(
         return close(terminal)
 
     monkeypatch.setattr(FixtureTerminal, "close", add_root_links)
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

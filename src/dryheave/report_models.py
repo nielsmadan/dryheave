@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import AwareDatetime, Field, SerializerFunctionWrapHandler, model_serializer
 
 from dryheave.models import Name, ObjectId, RunId, StrictModel
 from dryheave.result_models import (
@@ -190,7 +190,7 @@ class GroupMetrics(StrictModel):
         return value
 
 
-class FloorVariant(StrictModel):
+class BaselineVariant(StrictModel):
     run_id: RunId
     label: str = Field(min_length=1, max_length=200)
     budget: RunBudget
@@ -201,7 +201,8 @@ class RunReport(StrictModel):
     schema_version: Literal[2] = 2
     kind: Literal["run-report"] = "run-report"
     run_id: RunId
-    experiment_id: ObjectId
+    created_at: AwareDatetime
+    bench_id: ObjectId
     compatibility_id: ObjectId | None = None
     durable_sequence: int
     scheduled_trials: int | None
@@ -210,7 +211,7 @@ class RunReport(StrictModel):
     attempts: tuple[AttemptReport, ...]
     groups: tuple[GroupMetrics, ...]
     budget: RunBudget | None = None
-    floor: FloorVariant | None = None
+    baseline: BaselineVariant | None = None
     portable: bool = False
     omissions: tuple[str, ...] = ()
     limitations: tuple[str, ...] = (

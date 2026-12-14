@@ -53,7 +53,7 @@ a fresh output directory. Build a distributable wheel/sdist with `uv build`.
 Start a dedicated workspace with `dryheave init ./bench2`. It prints a short summary
 and the next steps: enter the workspace, start Claude Code, Codex or your coding agent
 there and run the `dryheave-voice-profile` skill. Workspace discovery also works from nested directories.
-Setup creates private authoring/store/runtime directories under `.dryheave/`, a git
+Setup creates private logs/store/running directories under `.dryheave/`, a git
 repository and `.gitignore`, installs the operator skills into `.agents/skills`
 (Codex) and `.claude/skills` (Claude Code) and, unless commits are `off`, makes the
 repository's first commit, without scanning agent homes or making model calls.
@@ -86,7 +86,7 @@ This runs the whole process in a fresh workspace. A case is a task plus the
 requirements the user knew they wanted, written as criteria grouped into ordered
 phases. A run measures how much of the problem the agent solves on its own against
 how much the simulated user has to point out. Placeholders in capitals are yours to
-fill in. Steps 1 to 3 make no model calls. Checking judged criteria, the pilot and
+fill in. Steps 1 to 3 make no model calls. Checking judged criteria, the baseline and
 the benchmark call models: they need `CLAUDE_CODE_OAUTH_TOKEN` (the simulated user and
 judge are Claude), tui-test for the native agent, and Codex authentication for
 `codex:` variants; `bench` names what is missing before it spends anything.
@@ -170,16 +170,16 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
    dryheave case freeze cases/my-case --json
    ```
 
-5. Pilot on a weak model. A pilot is a normal `bench` run with one variant named
-   `pilot`, one repetition and the generous default budget (60 turns, 40 simulated user
+5. Baseline on a weak model. A baseline is a normal `bench` run with one variant named
+   `baseline`, one repetition and the generous default budget (60 turns, 40 simulated user
    replies, 20 done checks). Haiku 4.5 is the default suggestion; for a hard case
-   pilot on `pilot=claude-sonnet-4-6@low`, so a failure points at the case rather
+   baseline on `baseline=claude-sonnet-4-6@low`, so a failure points at the case rather
    than at a model that cannot do the task. Use the simulated user (`--simulated-user`) and
    judge you will benchmark with (and the same `--done-check-judge`, `--no-follow-ups` and `--max-done-checks`
    settings, if you use them).
 
    ```sh
-   dryheave bench my-case --variant pilot=claude-haiku-4-5 --judge claude-sonnet-4-6@low --repetitions 1 --json
+   dryheave bench my-case --variant baseline=claude-haiku-4-5 --judge claude-sonnet-4-6@low --repetitions 1 --json
    ```
 
 6. Review what happened. `transcript` prints the three lanes (the conversation the
@@ -192,15 +192,15 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
    dryheave view RUN_ID --open
    ```
 
-7. Iterate. A pilot that did not pass can be iterated on or re-piloted on a stronger
-   model. Voice wording is tested without a new run; a misjudged criterion is fixed in
+7. Iterate. A baseline that did not pass can be iterated on or re-run on a stronger
+   model as a new baseline. Voice wording is tested without a new run; a misjudged criterion is fixed in
    its `pass_if`, then the done check is replayed or the run re-graded; a wrong or
-   missing criterion is edited, re-checked and re-frozen before piloting again. Any
+   missing criterion is edited, re-checked and re-frozen before running the baseline again. Any
    change to the case, including a fixed `pass_if`, makes a new case ID, so the benchmark then needs a
-   fresh pilot on it; replay and re-grade only show whether that is worth doing.
+   fresh baseline on it; replay and re-grade only show whether that is worth doing.
    Adopting a replayed voice means setting the draft's `voice` to `me-2`
    (`dryheave voice inspect me-2 --json` shows its `id`), then checking,
-   freezing and piloting again.
+   freezing and running the baseline again.
 
    ```sh
    dryheave replay RUN_ID --attempt ATTEMPT_ID --all-simulated-user --voice me-2
@@ -208,14 +208,14 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
    dryheave grade RUN_ID --regrade --case NEW_CASE_ID
    ```
 
-8. Freeze and benchmark. The case that passed the pilot is the one to benchmark.
-   `--budget-from` derives ceil(used x 1.5) + 5 turns, simulated user replies and
-   done checks from the passed pilot, prints them first, and adds the pilot to the
-   summary as a floor variant (`pilot (n=1)`). Use the same case, simulated user, judge,
-   done-check judge and follow-up setting as the pilot. `bench` writes `reports/RUN_ID.json` and `.html`.
+8. Freeze and benchmark. The case that passed the baseline is the one to benchmark.
+   `--budget-from-baseline` derives ceil(used x 1.5) + 5 turns, simulated user replies and
+   done checks from the passed baseline, prints them first, and adds the baseline to the
+   summary as a baseline row (`baseline (n=1)`). Use the same case, simulated user, judge,
+   done-check judge and follow-up setting as the baseline. `bench` writes `reports/run-DATE-ID6.json` and `.html`.
 
    ```sh
-   dryheave bench my-case --variant base=claude-sonnet-4-6@low --variant changed=claude-sonnet-4-6@high --judge claude-sonnet-4-6@low --budget-from RUN_ID
+   dryheave bench my-case --variant base=claude-sonnet-4-6@low --variant changed=claude-sonnet-4-6@high --judge claude-sonnet-4-6@low --budget-from-baseline RUN_ID
    dryheave report RUN_ID
    dryheave view RUN_ID --open
    ```
@@ -247,12 +247,12 @@ Follow the packaged [real workflow](src/dryheave/resources/examples/real-workflo
    Both freeze explicitly selected native config, instruction,
    skill and plugin bytes. `profile derive/diff` records one model, skill or
    workflow change while historical inputs remain immutable.
-3. `experiment setup NAME --case CASE --profile base=PROFILE --simulated-user
-   claude --simulated-user-model MODEL` pins a bounded adaptive role without
-   a JSON draft. Legacy `experiment validate/create` retains scoring/spec control.
+3. `advanced bench-spec create DRAFT.json --name NAME` freezes a JSON draft with its
+   cases, profile variants and a bounded adaptive simulated user (`advanced bench-spec
+   validate` checks it first, `show` prints it).
    `run NAME --grade` captures and grades fresh workspaces after owned cleanup
    (done checks and nudges run by default; add `--follow-ups` for the case's
-   follow-ups or `--max-done-checks 0` for a first-shot run; `run` takes no pilot);
+   follow-ups or `--max-done-checks 0` for a first-shot run; `run` takes no baseline);
    `run --resume` reconciles durable
    progress, and explicit retries preserve all earlier attempts.
 4. `grade` cheat-checks stopped outputs and runs hidden verifiers and optional judges.
@@ -294,8 +294,8 @@ MODEL[@EFFORT]]` runs that by default. `--no-follow-ups` skips the follow-ups wh
 and nudges still run; `--max-done-checks 0` runs no done check at all, so the
 simulated user's done ends the attempt, for a first-shot comparison.
 `--done-check-judge MODEL[@EFFORT]` runs the done-checks with a separate model instead
-of the judge's. `bench` resumes an unfinished earlier run of the same experiment,
-and the experiment includes the built-in price table, so after an update that
+of the judge's. `bench` resumes an unfinished earlier run of the same bench,
+and the bench includes the built-in price table, so after an update that
 changes that table the same command starts and pays for a new run, while the
 earlier run stays reportable. Its JSON result's `live_config` maps each agent
 with a live snapshot in the run, `claude` and `codex`, to the manifest recorded
@@ -389,7 +389,7 @@ inspects credentials or launches models; native prompts are never auto-approved.
 
 ```sh
 dryheave doctor --agent codex --tui-test /path/to/tui-test --runtime-root rt --json
-dryheave --store bench-store run EXPERIMENT_ID --mode native \
+dryheave --store bench-store run BENCH_ID --mode native \
   --tui-test /path/to/tui-test --runtime-root rt --json
 dryheave --store bench-store grade RUN_ID --json
 dryheave --store bench-store compare RUN_ID RUN_ID \
@@ -478,7 +478,7 @@ explicit `--store`, then the nearest `dryheave.toml` workspace, then
 Help/version remain plain text. Runs announce their ID on stderr at reservation.
 
 Objects are canonical SHA-256 manifests and content-addressed blobs. Aliases point
-to immutable IDs; moving one cannot change a frozen experiment. `store inspect`,
+to immutable IDs; moving one cannot change a frozen bench. `store inspect`,
 `store verify` and `store alias` expose these contracts. Hashes detect accidental
 changes; they are not signatures or access control. Stores and even curated
 exported inputs can contain sensitive task text and should be reviewed before sharing.

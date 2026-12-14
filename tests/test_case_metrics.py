@@ -287,17 +287,17 @@ def test_metrics_that_overflow_their_watched_files_report_no_values(tmp_path):
 
 @pytest.mark.integration
 def test_metrics_script_that_changes_its_hidden_input_reports_no_values(store, graded_benchmark):
-    from dryheave.experiments import create_experiment
+    from dryheave.benches import create_bench
     from dryheave.grading import grade_run
     from dryheave.integrity import load_grading
-    from dryheave.runner import run_experiment
+    from dryheave.runner import run_bench
     from dryheave.runner_models import RunOptions
     from test_grading import measured_benchmark
 
     program = (WRITE_ONE_METRIC + 'open(__file__, "a").write("# changed\\n")\n').encode()
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, measured_benchmark(store, graded_benchmark, program)),
+        create_bench(store, measured_benchmark(store, graded_benchmark, program)),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

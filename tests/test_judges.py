@@ -4,14 +4,14 @@ import sys
 import pytest
 
 from conftest import HOST, citing_nothing, replace_criteria, with_rubrics
+from dryheave.bench_models import PriceRate, PriceTable, ScoringConfig
+from dryheave.benches import create_bench
 from dryheave.cases import Rubric
-from dryheave.experiment_models import PriceRate, PriceTable, ScoringConfig
-from dryheave.experiments import create_experiment
 from dryheave.grading import grade_run
 from dryheave.integrity import load_grading
 from dryheave.models import CommandSpec
 from dryheave.role_models import RoleRecipe
-from dryheave.runner import run_experiment
+from dryheave.runner import run_bench
 from dryheave.runner_models import RunOptions
 
 
@@ -42,9 +42,9 @@ def test_deterministic_criterion_named_judge_has_separate_artifacts(
             command=CommandSpec(argv=(sys.executable, str(script))),
         )
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(
+        create_bench(
             store,
             citing_nothing(
                 graded_benchmark.model_copy(update={"cases": (changed,), "scoring": scoring})
@@ -128,9 +128,9 @@ def test_partial_judge_response_retains_valid_judgment_and_spend(store, graded_b
         ),
     )
     benchmark = graded_benchmark.model_copy(update={"cases": (changed,), "scoring": scoring})
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -235,9 +235,9 @@ def test_unfinished_grading_and_export_reconstruct_durable_judge_spend(
     from dryheave.role_models import RoleCall
     from dryheave.storage import ObjectStore
 
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark),
+        create_bench(store, graded_benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -305,9 +305,9 @@ def test_judge_is_not_called_when_the_agent_accepted_no_prompt(store, graded_ben
     benchmark = graded_benchmark.model_copy(
         update={"cases": (changed,), "scoring": scoring, "fixture": fixture}
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -556,9 +556,9 @@ def test_offline_grading_judges_rubrics_with_the_transcript(store, graded_benchm
             "scoring": json_judge(tmp_path, response),
         }
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -606,9 +606,9 @@ def test_judge_projection_truncates_actions_of_a_fixture_capture(store, graded_b
             "scoring": json_judge(tmp_path, {"judgments": []}),
         }
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -657,9 +657,9 @@ def test_resumed_grading_never_repeats_a_journaled_judge_call(
             "scoring": json_judge(tmp_path, {"judgments": []}),
         }
     )
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

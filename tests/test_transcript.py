@@ -15,15 +15,15 @@ from conftest import (
     with_follow_ups,
     with_section,
 )
+from dryheave.benches import create_bench
 from dryheave.cases import load_frozen_case
 from dryheave.cli import main
-from dryheave.experiments import create_experiment
 from dryheave.journals import RunStore
 from dryheave.judges import DoneCheck, FactJudgment, NudgeEvent
 from dryheave.models import JournalEvent, ObjectKind
 from dryheave.result_models import CriterionResult, Grading
 from dryheave.role_models import RoleCall, SimulatedUserDecision
-from dryheave.runner import run_experiment
+from dryheave.runner import run_bench
 from dryheave.runner_models import (
     FeedbackEvent,
     FeedbackProgress,
@@ -471,9 +471,9 @@ def test_a_real_nudge_round_shows_the_nudged_criterion_and_the_nudge(
     store, graded_benchmark, tmp_path
 ):
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
-    result = run_experiment(
+    result = run_bench(
         store,
-        create_experiment(store, broken_then_fixed(draft)),
+        create_bench(store, broken_then_fixed(draft)),
         options=RunOptions(mode="offline-fixture", follow_ups=True),
         host=HOST,
     )

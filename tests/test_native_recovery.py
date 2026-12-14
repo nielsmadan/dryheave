@@ -8,15 +8,15 @@ import psutil
 import pytest
 
 from conftest import HOST, put_changed, with_section
+from dryheave.benches import create_bench, load_bench
 from dryheave.drivers.models import CleanupReport, LaunchObservation, ProcessIdentity
 from dryheave.errors import DryheaveError, InputError, LockBusyError
-from dryheave.experiments import create_experiment, load_experiment
 from dryheave.grading import grade_run
 from dryheave.integrity import load_grading
 from dryheave.journals import RunStore
 from dryheave.models import CommandSpec, TrialStage
 from dryheave.native_recovery import reconcile_execution
-from dryheave.runner import run_experiment, run_status
+from dryheave.runner import run_bench, run_status
 from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
 
@@ -68,13 +68,13 @@ def _writer(root):
         process.wait(timeout=3)
 
 
-def _reserve(store, experiment_id, *, mode="offline-fixture"):
-    experiment = load_experiment(store, experiment_id)
-    run_id = RunStore(store.root).create(experiment_id)
+def _reserve(store, bench_id, *, mode="offline-fixture"):
+    bench = load_bench(store, bench_id)
+    run_id = RunStore(store.root).create(bench_id)
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
         execution.configure(RunOptions(mode=mode))
-        state = execution.reserve(experiment.trials[0].trial_id)
+        state = execution.reserve(bench.trials[0].trial_id)
         execution.save(state.model_copy(update={"stage": TrialStage.PREPARING}))
     return run_id, state.attempt_id
 
@@ -103,8 +103,8 @@ def _record_agent(execution, attempt_id, identity):
 def test_corrupt_inputs_do_not_prevent_recorded_writer_cleanup(
     store, benchmark, tmp_path, monkeypatch, operation
 ):
-    experiment_id = create_experiment(store, benchmark)
-    run_id, attempt_id = _reserve(store, experiment_id, mode="native")
+    bench_id = create_bench(store, benchmark)
+    run_id, attempt_id = _reserve(store, bench_id, mode="native")
     with _writer(tmp_path) as (writer, identity):
         with RunStore(store.root).open(run_id) as journal:
             execution = ExecutionJournal(journal)
@@ -119,7 +119,7 @@ def test_corrupt_inputs_do_not_prevent_recorded_writer_cleanup(
         )
         if operation == "resume":
             with pytest.raises(DryheaveError):
-                run_experiment(store, resume=run_id, host=HOST)
+                run_bench(store, resume=run_id, host=HOST)
             writer.wait(timeout=3)
             assert not _alive(identity)
             status = run_status(store, run_id)
@@ -145,8 +145,8 @@ def test_new_run_reconciles_older_recorded_writer_before_execution(
 ):
     from dryheave.runner_attempt import TrialExecution
 
-    experiment_id = create_experiment(store, benchmark)
-    old_run, attempt_id = _reserve(store, experiment_id, mode="native")
+    bench_id = create_bench(store, benchmark)
+    old_run, attempt_id = _reserve(store, bench_id, mode="native")
     execute = TrialExecution.execute
     with _writer(tmp_path) as (writer, identity):
         with RunStore(store.root).open(old_run) as journal:
@@ -160,9 +160,9 @@ def test_new_run_reconciles_older_recorded_writer_before_execution(
             return execute(execution, inherited, manifests)
 
         monkeypatch.setattr(TrialExecution, "execute", verify_stopped)
-        result = run_experiment(
+        result = run_bench(
             store,
-            experiment_id,
+            bench_id,
             options=RunOptions(mode="offline-fixture"),
             host=HOST,
         )
@@ -173,17 +173,17 @@ def test_new_run_reconciles_older_recorded_writer_before_execution(
 
 
 def test_other_run_lock_contention_refuses_launch_without_deadlock(store, benchmark, monkeypatch):
-    experiment_id = create_experiment(store, benchmark)
-    older, _ = _reserve(store, experiment_id)
+    bench_id = create_bench(store, benchmark)
+    older, _ = _reserve(store, bench_id)
     monkeypatch.setattr(
         "dryheave.runner.TrialExecution.execute",
         lambda *_args: pytest.fail("Busy ownership must not permit a launch."),
     )
     started = time.monotonic()
     with RunStore(store.root).open(older), pytest.raises(LockBusyError):
-        run_experiment(
+        run_bench(
             store,
-            experiment_id,
+            bench_id,
             options=RunOptions(mode="offline-fixture"),
             host=HOST,
         )
@@ -192,8 +192,8 @@ def test_other_run_lock_contention_refuses_launch_without_deadlock(store, benchm
 
 
 def test_other_unknown_native_launch_remains_a_blocker(store, benchmark, monkeypatch):
-    experiment_id = create_experiment(store, benchmark)
-    older, attempt_id = _reserve(store, experiment_id, mode="native")
+    bench_id = create_bench(store, benchmark)
+    older, attempt_id = _reserve(store, bench_id, mode="native")
     with RunStore(store.root).open(older) as journal:
         execution = ExecutionJournal(journal)
         state = execution.attempts[attempt_id]
@@ -205,9 +205,9 @@ def test_other_unknown_native_launch_remains_a_blocker(store, benchmark, monkeyp
         lambda *_args: pytest.fail("Unknown launch ownership must remain blocked."),
     )
     with pytest.raises(InputError, match="reconciliation before another agent launch"):
-        run_experiment(
+        run_bench(
             store,
-            experiment_id,
+            bench_id,
             options=RunOptions(mode="offline-fixture"),
             host=HOST,
         )
@@ -221,8 +221,8 @@ def test_other_unknown_native_launch_remains_a_blocker(store, benchmark, monkeyp
 def test_new_owned_process_invalidates_successful_cleanup_in_memory_and_replay(
     store, benchmark, tmp_path
 ):
-    experiment_id = create_experiment(store, benchmark)
-    run_id, attempt_id = _reserve(store, experiment_id)
+    bench_id = create_bench(store, benchmark)
+    run_id, attempt_id = _reserve(store, bench_id)
     with _writer(tmp_path) as (writer, identity):
         with RunStore(store.root).open(run_id) as journal:
             execution = ExecutionJournal(journal)
@@ -272,8 +272,8 @@ def test_setup_descendant_is_durable_before_cleanup_and_survives_parent_exit(
         ),
     )
     frozen = put_changed(store, case_id, lambda case: with_section(case, "start", setup=setup))
-    experiment_id = create_experiment(store, benchmark.model_copy(update={"cases": (frozen,)}))
-    run_id = RunStore(store.root).create(experiment_id)
+    bench_id = create_bench(store, benchmark.model_copy(update={"cases": (frozen,)}))
+    run_id = RunStore(store.root).create(bench_id)
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
         execution.configure(RunOptions(mode="offline-fixture"))
@@ -318,7 +318,7 @@ def test_setup_descendant_is_durable_before_cleanup_and_survives_parent_exit(
         process.send_signal(signal.SIGKILL)
         process.communicate(timeout=3)
         assert process.returncode == -signal.SIGKILL
-        result = run_experiment(store, resume=run_id, host=HOST)
+        result = run_bench(store, resume=run_id, host=HOST)
         assert result.attempts[0].capture_id
         assert not _alive(child_identity)
         assert result.attempts[0].stop_reason == "interrupted"
@@ -337,8 +337,8 @@ def test_setup_descendant_is_durable_before_cleanup_and_survives_parent_exit(
 def test_reconciliation_stops_every_recorded_identity_across_batches(
     store, benchmark, tmp_path, legacy
 ):
-    experiment_id = create_experiment(store, benchmark)
-    run_id, attempt_id = _reserve(store, experiment_id)
+    bench_id = create_bench(store, benchmark)
+    run_id, attempt_id = _reserve(store, bench_id)
     (tmp_path / "first").mkdir()
     (tmp_path / "second").mkdir()
     with (
@@ -389,8 +389,8 @@ def _journal_inspection_intent(execution, state, private):
 
 
 def test_crash_mid_done_check_recovery_removes_the_scratch_directory(store, benchmark):
-    experiment_id = create_experiment(store, benchmark)
-    run_id, attempt_id = _reserve(store, experiment_id)
+    bench_id = create_bench(store, benchmark)
+    run_id, attempt_id = _reserve(store, bench_id)
     private = store.root / "scratch" / "inspection-crash"
     (private / "judge" / "call-1").mkdir(parents=True)
     (private / "judge" / "call-1" / "000001-cleanup.json").write_text(
@@ -407,8 +407,8 @@ def test_crash_mid_done_check_recovery_removes_the_scratch_directory(store, benc
 def test_done_check_scratch_with_a_live_recorded_writer_blocks_until_that_writer_stops(
     store, benchmark
 ):
-    experiment_id = create_experiment(store, benchmark)
-    run_id, attempt_id = _reserve(store, experiment_id)
+    bench_id = create_bench(store, benchmark)
+    run_id, attempt_id = _reserve(store, bench_id)
     private = store.root / "scratch" / "inspection-crash"
     (private / "judge" / "call-1").mkdir(parents=True)
     writer = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
@@ -442,8 +442,8 @@ def test_recovery_reconciles_a_leftover_role_runtime_under_roles(store, benchmar
     from dryheave.drivers.artifacts import ArtifactWriter
     from dryheave.role_runtime import prepare_runtime
 
-    experiment_id = create_experiment(store, benchmark)
-    run_id, attempt_id = _reserve(store, experiment_id)
+    bench_id = create_bench(store, benchmark)
+    run_id, attempt_id = _reserve(store, bench_id)
     reference = tmp_path / "unread-credential"
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)

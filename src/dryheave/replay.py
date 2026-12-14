@@ -11,14 +11,14 @@ from uuid import uuid4
 from pydantic import Field
 
 from dryheave.attempt_layout import SIMULATED_USER
+from dryheave.bench_models import ScoringConfig, done_check_judge_recipe
+from dryheave.benches import load_bench, load_role
 from dryheave.case_file import CaseFile
 from dryheave.cases import phase_criteria
 from dryheave.done_checks import DONE_CHECKS_DIR
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import CancelledError, InputError, NotFoundError
-from dryheave.experiment_models import ScoringConfig, done_check_judge_recipe
-from dryheave.experiments import load_experiment, load_role
 from dryheave.filesystem import atomic_write, read_bytes
 from dryheave.journals import RunStore
 from dryheave.judges import (
@@ -311,7 +311,7 @@ def _prepare(stored: StoredCall, roles: ReplayRoles, overrides: ReplayOverrides)
             ),
         )
     if roles.done_check_judge is None:
-        raise InputError("The experiment has no done-check judge to replay this call with.")
+        raise InputError("The bench has no done-check judge to replay this call with.")
     judged = parse_model(content, FactJudgeInput)
     recipe = fact_judge_recipe(roles.done_check_judge, len(judged.criteria))
     return PreparedCall(
@@ -370,13 +370,13 @@ def _output_directory(store: ObjectStore, out: Path) -> Path:
 
 
 def _roles(store: ObjectStore, execution: ExecutionJournal) -> ReplayRoles:
-    experiment = load_experiment(store, execution.journal.metadata.experiment_id)
+    bench = load_bench(store, execution.journal.metadata.bench_id)
     return ReplayRoles(
         simulated_user=load_role(
-            store, experiment.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
+            store, bench.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
         ),
         done_check_judge=done_check_judge_recipe(
-            load_role(store, experiment.scoring_id, ScoringConfig, ObjectKind.SCORING)
+            load_role(store, bench.scoring_id, ScoringConfig, ObjectKind.SCORING)
         ),
     )
 

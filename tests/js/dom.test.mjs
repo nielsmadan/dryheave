@@ -134,17 +134,17 @@ test("block keeps content as preformatted text and renders nothing for null", ()
 
 test("idChip shows the label, any names and the full id, and titles the whole chip", () => {
   const value = "a".repeat(64);
-  const chip = idChip("experiment", value, ["nightly", "baseline"]);
+  const chip = idChip("bench", value, ["nightly", "baseline"]);
   assert.equal(chip.className, "chip");
   assert.deepEqual(
     chip.children.map((child) => [child.className, child.textContent]),
     [
-      ["chip-label", "experiment"],
+      ["chip-label", "bench"],
       ["chip-name", "nightly, baseline"],
       ["chip-id", value],
     ],
   );
-  assert.equal(chip.getAttribute("title"), `experiment: ${value} (label nightly, baseline)`);
+  assert.equal(chip.getAttribute("title"), `bench: ${value} (label nightly, baseline)`);
 });
 
 test("idChip omits the name span when the store records none", () => {

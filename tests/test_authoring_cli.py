@@ -160,7 +160,7 @@ def test_case_cli_freeze_and_inspect(
     frozen = json.loads(capsys.readouterr().out)["data"]
     identifier = frozen["id"]
     assert "alias" not in frozen
-    assert frozen["next"] == "Use the case in an experiment and pilot it before benchmark spend."
+    assert frozen["next"] == "Use the case in a bench and run a baseline before benchmark spend."
     assert main([*common, "store", "alias", "list"]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["aliases"] == {
         "red-green/case": checked["id"],
@@ -433,7 +433,7 @@ def test_case_draft_and_freeze_use_the_cases_folder_and_commit_in_auto_mode(
         "workspace: initialize",
     ]
     assert frozen["alias"] == "mine"
-    assert frozen["next"] == "Use the case in an experiment and pilot it before benchmark spend."
+    assert frozen["next"] == "Use the case in a bench and run a baseline before benchmark spend."
     assert run(capsys, "store", "alias", "list")["aliases"] == {
         "mine": frozen["id"],
         "red-green/mine": checked["id"],
@@ -464,8 +464,8 @@ def test_case_draft_uses_the_workspace_voice_and_freeze_resolves_it_by_name(
     monkeypatch,
     capsys,
 ) -> None:
-    from dryheave.authoring_catalog import (
-        AuthoringCatalog,
+    from dryheave.log_catalog import (
+        LogCatalog,
         Selection,
         VoiceRecord,
         save_catalog,
@@ -484,8 +484,8 @@ def test_case_draft_uses_the_workspace_voice_and_freeze_resolves_it_by_name(
     assert "Supply --voice NAME" in json.loads(capsys.readouterr().err)["error"]["message"]
     selection = Selection(name="mine", session_ids=(session_id,))
     record = VoiceRecord(name="niels", voice_id=voice)
-    catalog = AuthoringCatalog(selections={"mine": selection}, voices={"niels": record})
-    save_catalog(workspace / ".dryheave/authoring", catalog)
+    catalog = LogCatalog(selections={"mine": selection}, voices={"niels": record})
+    save_catalog(workspace / ".dryheave/logs", catalog)
     folder = Path(run(capsys, *arguments)["path"])
     assert 'voice = "niels"' in (folder / "case.toml").read_text()
     fill_case(folder)

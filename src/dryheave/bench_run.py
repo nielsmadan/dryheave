@@ -12,6 +12,12 @@ from uuid import uuid4
 from pydantic import JsonValue, ValidationError
 
 from dryheave.attempt_layout import AGENT_HOME, TERMINAL, WORKSPACE
+from dryheave.bench_models import (
+    BenchSpec,
+    ScoringConfig,
+    VariantSpec,
+)
+from dryheave.benches import load_bench
 from dryheave.cases import load_frozen_case, needs_judge
 from dryheave.codex_policy import CODEX_SANDBOX_ARGUMENTS
 from dryheave.drivers.artifacts import ArtifactWriter
@@ -23,12 +29,6 @@ from dryheave.drivers.models import DriverLimits, Observation, Screen
 from dryheave.drivers.session import DriverSession, normalize_input
 from dryheave.drivers.tui_test import TuiTestTerminal
 from dryheave.errors import InputError
-from dryheave.experiment_models import (
-    ExperimentDraft,
-    ScoringConfig,
-    VariantSpec,
-)
-from dryheave.experiments import load_experiment
 from dryheave.fact_metrics import derived_budget
 from dryheave.feedback_loop import done_check_records, follow_ups_enabled, slash_steps
 from dryheave.journals import RunStore
@@ -203,8 +203,8 @@ def bench_draft(  # noqa: PLR0913
     done_check_judge: RoleRecipe | None = None,
     repetitions: int,
     seed: int,
-) -> ExperimentDraft:
-    return ExperimentDraft(
+) -> BenchSpec:
+    return BenchSpec(
         name=f"Bench {case_id[:12]}: " + " vs ".join(profiles),
         cases=(case_id,),
         variants=tuple(
@@ -244,8 +244,8 @@ def check_case(store: ObjectStore, reference: str, *, judged: bool) -> str:
     return case_id
 
 
-def bench_follow_ups(store: ObjectStore, experiment_id: str, options: RunOptions) -> FollowUpPlan:
-    return selected_follow_up_plan(store, load_experiment(store, experiment_id), options)
+def bench_follow_ups(store: ObjectStore, bench_id: str, options: RunOptions) -> FollowUpPlan:
+    return selected_follow_up_plan(store, load_bench(store, bench_id), options)
 
 
 def slash_commands(plan: FollowUpPlan) -> tuple[str, ...]:
@@ -407,18 +407,18 @@ class PreviousRun:
 
 def resumable_run(
     store: ObjectStore,
-    experiment_id: str,
+    bench_id: str,
     *,
     follow_ups: bool,
     budget: RunBudget,
-    pilot_run: str | None = None,
+    baseline_run: str | None = None,
 ) -> PreviousRun | None:
     runs = RunStore(store.root)
     matching = sorted(
         (
             metadata
             for metadata in map(runs.read_metadata, runs.list_runs())
-            if metadata.experiment_id == experiment_id
+            if metadata.bench_id == bench_id
         ),
         key=lambda metadata: metadata.created_at,
     )
@@ -427,8 +427,8 @@ def resumable_run(
             (metadata, options)
             for metadata in reversed(matching)
             if (options := ExecutionJournal(runs.inspect(metadata.run_id)).options) is None
-            or (options.follow_ups, options.budget, options.pilot_run)
-            == (follow_ups, budget, pilot_run)
+            or (options.follow_ups, options.budget, options.baseline_run)
+            == (follow_ups, budget, baseline_run)
         ),
         None,
     )
@@ -521,19 +521,19 @@ def summarize(report: RunReport, stop_reasons: Mapping[str, str | None]) -> dict
         }
         for name in sorted({attempt.variant or "unknown" for attempt in report.attempts})
     }
-    floor = report.floor
-    if floor is not None:
-        summary[floor.label] = {
-            "floor": True,
-            "run_id": floor.run_id,
-            "budget": floor.budget.model_dump(mode="json"),
-            "measures": floor.group.model_dump(mode="json", exclude={"variant"}),
+    baseline = report.baseline
+    if baseline is not None:
+        summary[baseline.label] = {
+            "baseline": True,
+            "run_id": baseline.run_id,
+            "budget": baseline.budget.model_dump(mode="json"),
+            "measures": baseline.group.model_dump(mode="json", exclude={"variant"}),
         }
     return summary
 
 
 @dataclass(frozen=True)
-class PilotBudget:
+class BaselineBudget:
     run_id: str
     turns: int
     user_replies: int
@@ -543,7 +543,7 @@ class PilotBudget:
     def describe(self) -> str:
         budget = self.budget
         return (
-            f"budget from pilot {self.run_id}: it used {self.turns} turns, "
+            f"budget from baseline {self.run_id}: it used {self.turns} turns, "
             f"{self.user_replies} simulated user replies and {self.done_checks} done checks; "
             f"this run allows {budget.max_turns} turns, {budget.max_user_replies} simulated user "
             f"replies and {budget.max_done_checks} done checks"
@@ -553,7 +553,7 @@ class PilotBudget:
 def _used(store: ObjectStore, run_id: str, attempt: AttemptReport) -> tuple[int, int, int]:
     result = attempt.result
     if result is None or attempt.capture_id is None:
-        raise InputError(f"Pilot run {run_id} has no graded capture to derive a budget from.")
+        raise InputError(f"Baseline run {run_id} has no graded capture to derive a budget from.")
     capture = load_capture(store, attempt.capture_id)
     events = RunStore(store.root).inspect(run_id).events
     return (
@@ -563,37 +563,37 @@ def _used(store: ObjectStore, run_id: str, attempt: AttemptReport) -> tuple[int,
     )
 
 
-def pilot_budget(store: ObjectStore, run_id: str) -> PilotBudget:
-    report = report_run(store, run_id, floor=False)
+def baseline_budget(store: ObjectStore, run_id: str) -> BaselineBudget:
+    report = report_run(store, run_id, baseline=False)
     if len(report.attempts) != 1:
         raise InputError(
-            f"--budget-from needs a pilot run with exactly one attempt; run {run_id} has "
-            f"{len(report.attempts)}. Pilot with one variant and --repetitions 1."
+            f"--budget-from-baseline needs a baseline run with exactly one attempt; run {run_id} has "
+            f"{len(report.attempts)}. Baseline with one variant and --repetitions 1."
         )
     attempt = report.attempts[0]
     result = attempt.result
     if result is None or result.phase != "finished":
         raise InputError(
-            f"Pilot run {run_id} has no finished grading; run `dryheave grade {run_id}` "
-            "first, then pass it to --budget-from."
+            f"Baseline run {run_id} has no finished grading; run `dryheave grade {run_id}` "
+            "first, then pass it to --budget-from-baseline."
         )
     if result.outcome != "pass":
         raise InputError(
-            f"Pilot run {run_id} did not pass (outcome {result.outcome} "
+            f"Baseline run {run_id} did not pass (outcome {result.outcome} "
             f"({result.outcome_reason})), so its usage cannot size a budget. "
-            "Iterate on the case, or re-pilot on a stronger model (for example "
-            "--variant pilot=claude-sonnet-4-6@low) and pass that run to --budget-from."
+            "Iterate on the case, or re-run the baseline on a stronger model (for example "
+            "--variant baseline=claude-sonnet-4-6@low) and pass that run to --budget-from-baseline."
         )
     if attempt_counting(attempt) != "counted":
         reasons = tuple(dict.fromkeys((*attempt.current_exclusions, *result.not_counted_reasons)))
         named = ", ".join(reasons) or "an unresolved cheat-check finding"
         raise InputError(
-            f"Pilot run {run_id} passed but is excluded ({named}), so its usage cannot size a "
+            f"Baseline run {run_id} passed but is excluded ({named}), so its usage cannot size a "
             f"budget. Read it with `dryheave report {run_id}`, resolve a finding with "
-            "`dryheave review`, or re-pilot."
+            "`dryheave review`, or re-run the baseline."
         )
     turns, replies, checks = _used(store, run_id, attempt)
-    return PilotBudget(
+    return BaselineBudget(
         run_id=run_id,
         turns=turns,
         user_replies=replies,
@@ -602,17 +602,17 @@ def pilot_budget(store: ObjectStore, run_id: str) -> PilotBudget:
     )
 
 
-def check_pilot_matches(
-    store: ObjectStore, run_id: str, experiment_id: str, *, follow_ups: bool
+def check_baseline_matches(
+    store: ObjectStore, run_id: str, bench_id: str, *, follow_ups: bool
 ) -> None:
-    pilot = ExecutionJournal(RunStore(store.root).inspect(run_id))
-    pilot_experiment = load_experiment(store, pilot.journal.metadata.experiment_id)
-    if pilot.options is None or identities(
-        pilot_experiment, follow_ups_enabled(pilot.options)
-    ) != identities(load_experiment(store, experiment_id), follow_ups):
+    baseline = ExecutionJournal(RunStore(store.root).inspect(run_id))
+    baseline_bench = load_bench(store, baseline.journal.metadata.bench_id)
+    if baseline.options is None or identities(
+        baseline_bench, follow_ups_enabled(baseline.options)
+    ) != identities(load_bench(store, bench_id), follow_ups):
         raise InputError(
-            f"Pilot run {run_id} used a different case, simulated user, scoring or follow-up "
-            "setting than this benchmark, so it cannot size or floor it. Pilot with the same "
+            f"Baseline run {run_id} used a different case, simulated user, scoring or follow-up "
+            "setting than this benchmark, so it cannot size it. Run the baseline with the same "
             "case, --simulated-user, --judge and --done-check-judge settings, and "
             "--no-follow-ups on both or neither."
         )

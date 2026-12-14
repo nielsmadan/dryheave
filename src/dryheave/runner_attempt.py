@@ -22,6 +22,13 @@ from dryheave.attempt_layout import (
     SIMULATED_USER,
     TERMINAL,
 )
+from dryheave.bench_models import (
+    FrozenBench,
+    ScoringConfig,
+    TrialSpec,
+    done_check_judge_recipe,
+)
+from dryheave.benches import load_role
 from dryheave.cases import (
     FollowUpStep,
     SavedFilesLimits,
@@ -59,13 +66,6 @@ from dryheave.drivers.session import (
 )
 from dryheave.drivers.tui_test import TuiTestTerminal
 from dryheave.errors import DryheaveError, InputError
-from dryheave.experiment_models import (
-    FrozenExperiment,
-    ScoringConfig,
-    TrialSpec,
-    done_check_judge_recipe,
-)
-from dryheave.experiments import load_role
 from dryheave.feedback_loop import (
     DONE_CHECK_EVENT,
     DONE_CHECK_INTENT_EVENT,
@@ -233,14 +233,14 @@ class TrialExecution:
         self,
         store: ObjectStore,
         journal: ExecutionJournal,
-        experiment: FrozenExperiment,
+        bench: FrozenBench,
         trial: TrialSpec,
         state: AttemptState,
         cancelled: Event,
     ) -> None:
         if journal.options is None:
             raise InputError("Run execution options are missing.")
-        self.store, self.journal, self.experiment, self.trial = store, journal, experiment, trial
+        self.store, self.journal, self.bench, self.trial = store, journal, bench, trial
         self.state, self.cancelled, self.options = state, cancelled, journal.options
         self.root = journal.attempt_root(state)
         self.workspace = Path(state.workspace)
@@ -248,11 +248,11 @@ class TrialExecution:
         self.content = self.case.frozen.case
         self.voice = load_frozen_voice(store, self.case.frozen.voice_id)
         self.recipe = load_role(
-            store, experiment.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
+            store, bench.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
         )
         self.done_check_judge = (
             done_check_judge_recipe(
-                load_role(store, experiment.scoring_id, ScoringConfig, ObjectKind.SCORING)
+                load_role(store, bench.scoring_id, ScoringConfig, ObjectKind.SCORING)
             )
             if done_checks_enabled(self.options)
             else None
@@ -368,7 +368,7 @@ class TrialExecution:
         if self.options.mode == "offline-fixture":
             source = FakeEventSource([])
             return DriverSession(
-                FixtureTerminal(self.experiment.fixture, source, self.state.launch_plan.agent),
+                FixtureTerminal(self.bench.fixture, source, self.state.launch_plan.agent),
                 source,
                 artifacts,
                 agent=self.state.launch_plan.agent,
@@ -452,7 +452,7 @@ class TrialExecution:
             self.update(stop_reason=self._stop_reason(self.observation))
             return
         prompt: str = self.content.start.opening_prompt
-        policy: SubmissionPolicy = self.experiment.initial_input_policy
+        policy: SubmissionPolicy = self.bench.initial_input_policy
         while True:
             if self.cancelled.is_set() or time.monotonic() >= self.deadline:
                 self.update(stop_reason="cancelled" if self.cancelled.is_set() else "timeout")
@@ -1187,14 +1187,14 @@ class TrialExecution:
         blobs.update(evidence)
         captured = CapturedAttempt(
             run_id=self.journal.journal.metadata.run_id,
-            experiment_id=self.journal.journal.metadata.experiment_id,
+            bench_id=self.journal.journal.metadata.bench_id,
             trial_id=self.trial.trial_id,
             attempt_id=self.state.attempt_id,
             case_id=self.trial.case_id,
             profile_id=self.trial.profile_id,
             voice_id=self.case.frozen.voice_id,
-            simulated_user_id=self.experiment.simulated_user_id,
-            scoring_id=self.experiment.scoring_id,
+            simulated_user_id=self.bench.simulated_user_id,
+            scoring_id=self.bench.scoring_id,
             mode=self.options.mode,
             created_at=self.state.created_at,
             captured_at=datetime.now(UTC),
@@ -1224,7 +1224,7 @@ class TrialExecution:
         )
         try:
             identifier = self.store.put(
-                ObjectKind.CAPTURE, captured, files=blobs, references=(captured.experiment_id,)
+                ObjectKind.CAPTURE, captured, files=blobs, references=(captured.bench_id,)
             )
         except DryheaveError as error:
             identifier = self.store.put(

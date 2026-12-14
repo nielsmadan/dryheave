@@ -5,11 +5,11 @@ from uuid import uuid4
 
 from pydantic import JsonValue
 
-from dryheave.authoring_catalog import read_catalog, voice_ids
 from dryheave.cases import load_frozen_case
 from dryheave.commands import CommandRegistry
 from dryheave.errors import InputError
 from dryheave.journals import RunStore
+from dryheave.log_catalog import read_catalog, voice_ids
 from dryheave.replay import ReplayOverrides, render_replay, replay_attempt
 from dryheave.runner_state import ExecutionJournal
 from dryheave.storage import ObjectStore
@@ -38,7 +38,7 @@ def _transcript(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonV
 
 
 def _voice(store: ObjectStore, workspace: Workspace | None, reference: str) -> str:
-    voices = voice_ids(read_catalog(workspace.path("authoring"))) if workspace else {}
+    voices = voice_ids(read_catalog(workspace.path("logs"))) if workspace else {}
     return resolve_voice_id(store, reference, voices)
 
 

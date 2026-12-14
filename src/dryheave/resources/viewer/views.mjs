@@ -80,9 +80,9 @@ export function runList(rows, selectedId, labels) {
         }),
       ],
     );
-    const names = labelNames(labels, row.experiment_id);
+    const names = labelNames(labels, row.bench_id);
     if (names.length > 0) {
-      button.append(el("span", { className: "run-name", text: `experiment ${names.join(", ")}` }));
+      button.append(el("span", { className: "run-name", text: `bench ${names.join(", ")}` }));
     }
     if (row.truncated) {
       button.append(badge("truncated prefix", "warn"));
@@ -168,7 +168,7 @@ export function overview(report, labels) {
     section("Report", [
       el("p", { className: "chips" }, [
         chip("run", report.run_id),
-        chip("experiment", report.experiment_id),
+        chip("bench", report.bench_id),
         chip("compatibility", report.compatibility_id),
       ]),
       definitions([
@@ -487,14 +487,14 @@ function budgetText(budget) {
   return `${budget.max_turns} turns, ${budget.max_user_replies} simulated user replies, ${budget.max_done_checks} done checks`;
 }
 
-function floorRow(floor) {
-  const topline = floor?.group?.topline;
+function baselineRow(baseline) {
+  const topline = baseline?.group?.topline;
   if (!topline) {
     return [];
   }
   return [
     el("tr", { className: "variant" }, [
-      toplineCell(`${floor.label} · floor · budget ${budgetText(floor.budget)}`),
+      toplineCell(`${baseline.label} · baseline · budget ${budgetText(baseline.budget)}`),
       groupOutcomeCell(topline.passes ?? 0, topline.graded ?? 0),
       unaidedScoreCell(topline.unaided_score),
       turnsCell(topline.turns),
@@ -557,7 +557,7 @@ function toplineTable(report) {
       ),
     ];
   });
-  rows.push(...floorRow(report.floor));
+  rows.push(...baselineRow(report.baseline));
   return el("div", { className: "scroller" }, [
     el("table", { className: "topline" }, [
       el("caption", { text: "Per variant and attempt, agent only." }),
@@ -1261,7 +1261,7 @@ export function progressView(progress, labels) {
     section("Live progress", [
       el("p", { className: "chips" }, [
         idChip("run", progress.run_id, labelNames(labels, progress.run_id)),
-        idChip("experiment", progress.experiment_id, labelNames(labels, progress.experiment_id)),
+        idChip("bench", progress.bench_id, labelNames(labels, progress.bench_id)),
       ]),
       definitions([
         ["Created at", formatTimestamp(progress.created_at)],
@@ -1311,7 +1311,7 @@ export function redGreenView(view, entries, labels) {
   const unreadable = view.unreadable_cases ?? [];
   const children = [
     note("Each frozen case names the red/green check it was frozen with."),
-    view.input_error ? note(`Experiment input error: ${view.input_error}`, "note bad") : null,
+    view.input_error ? note(`Bench input error: ${view.input_error}`, "note bad") : null,
     unreadable.length > 0
       ? note(`Unreadable frozen case(s): ${unreadable.join(", ")}`, "note bad")
       : null,

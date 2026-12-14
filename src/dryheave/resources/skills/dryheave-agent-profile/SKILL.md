@@ -38,27 +38,30 @@ description: Prepare named Dryheave Codex or Claude agent profiles and controlle
    and fresh config roots do not prove host or discovery isolation. Preserve
    these limitations. Neither voice style nor benchmark authoring authorizes
    trust/authentication/permission dialogs.
-6. Use `experiment setup NAME --case CASE --profile base=BASE --profile
-   changed=VARIANT --simulated-user claude --simulated-user-model FULL_MODEL_ID`.
-   Omit simulated user effort for Haiku; otherwise select a supported effort
-   explicitly. Default budgets are three replies, 30 seconds per call and 90
-   seconds total, separately from the agent. Freeze one simulated user for both
-   agents. `--design-approval` grants only ordinary in-scope conversational
-   approval; user-knows-only is the default, and voice style grants no authority.
+6. Freeze the comparison from a JSON draft with `advanced bench-spec create DRAFT.json
+   --name NAME` (`advanced bench-spec validate` first): the case, a `base` and a `changed`
+   variant naming the profiles, and a claude simulated user with its full model ID.
+   The draft shape is in `src/dryheave/resources/examples/real-workflow.md` and
+   `docs/tech/runner.md`. Omit simulated user effort for Haiku; otherwise select a
+   supported effort explicitly. Write the simulated user `budget` in the draft (the
+   example uses three replies, 30 seconds per call and 90 seconds total), separately
+   from the agent. Freeze one simulated user for both agents. Its `conversation_policy`
+   `"design-approval"` grants only ordinary in-scope conversational approval;
+   `"user-knows-only"` is the default, and voice style grants no authority.
    Claude simulated user uses tool-disabled print mode; native agents remain TUI.
    Codex simulated user is trusted-native, not tool-free.
-7. Use cases frozen after a passing red/green check (`dryheave-case`). `experiment setup` freezes no
-   judge or done-check judge, so it accepts only cases whose facts all have verifiers;
-   compare live configurations on a case with judged facts through `bench` variants
-   instead (`dryheave-case`). `run` does not use a pilot: it has no `--budget-from`,
-   no budget flags and no pilot floor, runs the default budget (60 turns, 40 simulated user
+7. Use cases frozen after a passing red/green check (`dryheave-case`). a bench draft carries a
+   judge only if it sets `scoring.judge`, so without one it
+   accepts only cases whose facts all have verifiers; compare live configurations on a case with judged facts through `bench` variants
+   instead (`dryheave-case`). `run` does not use a baseline: it has no `--budget-from-baseline`,
+   no budget flags and no baseline, runs the default budget (60 turns, 40 simulated user
    replies, 20 done checks) capped by the simulated user's frozen `--simulated-user-max-calls`
    (default 3) and `--simulated-user-total-seconds` (default 90), and skips the case's
-   follow-up prompts unless `--follow-ups` is passed; done checks run either way. To come close to what a bench pilot ran, set up
-   with `--simulated-user-max-calls 40 --simulated-user-call-seconds 180 --simulated-user-total-seconds 3600`,
+   follow-up prompts unless `--follow-ups` is passed; done checks run either way. To come close to what a bench baseline ran, set the draft's simulated user
+   to 40 calls, 180 seconds per call and 3600 seconds total,
    then report
    `dryheave run NAME --follow-ups --grade --json`; say that its budget is not derived
-   from a pilot. Execution remains a separate explicit user action; setup makes no
+   from a baseline. Execution remains a separate explicit user action; setup makes no
    model calls.
    If `doctor` reports tui-test missing or unsupported, give the user its action
    command to run; `init` on a terminal also offers the install. Record a tui-test
@@ -71,7 +74,7 @@ description: Prepare named Dryheave Codex or Claude agent profiles and controlle
 
 For “compare this task with Terra low and high”, capture the selected native
 configuration once, derive only the effort change, inspect the diff, and pin the
-two profiles with the same red/green-checked case and simulated user into an experiment.
+two profiles with the same red/green-checked case and simulated user into a bench.
 Return its name and IDs, fidelity limits and the supported run command.
 
 ## Troubleshooting

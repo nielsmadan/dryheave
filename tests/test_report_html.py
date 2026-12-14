@@ -55,7 +55,7 @@ def _grading(**overrides: object) -> Grading:
     )
     base = Grading(
         run_id="a" * 32,
-        experiment_id="a" * 64,
+        bench_id="a" * 64,
         trial_id="trial-1",
         attempt_id="attempt-1",
         capture_id=None,
@@ -215,7 +215,8 @@ def _build_report(verdict: str = "met") -> RunReport:
     return with_derived(
         RunReport(
             run_id="a" * 32,
-            experiment_id="a" * 64,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
             durable_sequence=1,
             scheduled_trials=1,
             unstarted_trials=(),
@@ -324,7 +325,8 @@ def test_render_report_html_escapes_hostile_values_across_interpolation_paths() 
     attempts = (attempt,)
     report = RunReport(
         run_id="a" * 32,
-        experiment_id="a" * 64,
+        created_at=datetime(2026, 12, 12, tzinfo=UTC),
+        bench_id="a" * 64,
         durable_sequence=1,
         scheduled_trials=1,
         unstarted_trials=(),
@@ -394,7 +396,8 @@ def test_render_report_html_contains_each_variant_column_and_fact_row() -> None:
     report = with_derived(
         RunReport(
             run_id="a" * 32,
-            experiment_id="a" * 64,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
             durable_sequence=2,
             scheduled_trials=2,
             unstarted_trials=(),
@@ -468,7 +471,8 @@ def test_render_report_html_opens_with_an_agent_summary_of_outcome_and_unaided_s
     report = with_derived(
         RunReport(
             run_id="a" * 32,
-            experiment_id="a" * 64,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
             durable_sequence=1,
             scheduled_trials=1,
             unstarted_trials=(),
@@ -545,7 +549,8 @@ def test_render_report_html_renders_feedback_topline_cells_and_the_per_attempt_c
     report = with_derived(
         RunReport(
             run_id="a" * 32,
-            experiment_id="a" * 64,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
             durable_sequence=1,
             scheduled_trials=1,
             unstarted_trials=(),
@@ -571,7 +576,8 @@ def _variant_report(run_id: str, attempt_id: str, variant: str = "sonnet-low") -
     return with_derived(
         RunReport(
             run_id=run_id,
-            experiment_id="a" * 64,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
             durable_sequence=1,
             scheduled_trials=1,
             unstarted_trials=(),
@@ -669,11 +675,11 @@ def test_render_report_html_says_runs_match_only_when_every_compared_setting_is_
         [
             (
                 _variant_report(OLD_RUN, "a-old"),
-                RunSetup(run_id=OLD_RUN, issues=("Experiment a: missing",)),
+                RunSetup(run_id=OLD_RUN, issues=("Bench a: missing",)),
             ),
             (
                 _variant_report(NEW_RUN, "a-new"),
-                RunSetup(run_id=NEW_RUN, issues=("Experiment b: missing",)),
+                RunSetup(run_id=NEW_RUN, issues=("Bench b: missing",)),
             ),
         ],
         {},
@@ -683,7 +689,7 @@ def test_render_report_html_says_runs_match_only_when_every_compared_setting_is_
         "frozen settings are unavailable."
     ) in unavailable
     assert "Every run used the same" not in unavailable
-    assert f"<li>Run {OLD_RUN}: Experiment a: missing</li>" in unavailable
+    assert f"<li>Run {OLD_RUN}: Bench a: missing</li>" in unavailable
 
 
 def test_render_report_html_names_roles_without_a_model() -> None:
@@ -753,26 +759,26 @@ def test_render_report_html_shows_each_runs_own_reasoning_for_a_shared_attempt_i
     assert "after the regrade" in new_section
 
 
-def test_render_report_html_shows_the_pilot_floor_row_with_its_budget() -> None:
-    from dryheave.report_models import FloorVariant
+def test_render_report_html_shows_the_baseline_row_with_its_budget() -> None:
+    from dryheave.report_models import BaselineVariant
     from dryheave.runner_models import RunBudget
 
-    pilot = _variant_report(OLD_RUN, "a-pilot", variant="pilot")
+    baseline = _variant_report(OLD_RUN, "a-baseline", variant="baseline")
     report = _variant_report(NEW_RUN, "a-new").model_copy(
         update={
             "budget": RunBudget(max_turns=11, max_user_replies=8, max_done_checks=8),
-            "floor": FloorVariant(
+            "baseline": BaselineVariant(
                 run_id=OLD_RUN,
-                label="pilot (n=1)",
+                label="baseline (n=1)",
                 budget=RunBudget(),
-                group=pilot.groups[0],
+                group=baseline.groups[0],
             ),
         }
     )
     html = render_report_html([(report, None)], {})
     summary = html[html.index("<h2>Summary</h2>") : html.index("<h2>Report</h2>")]
     assert (
-        '<td class="label">pilot (n=1) · floor · budget 60 turns, 40 simulated user replies, '
+        '<td class="label">baseline (n=1) · baseline · budget 60 turns, 40 simulated user replies, '
         "20 done checks</td>"
     ) in summary
     assert "<dd>11 turns, 8 simulated user replies, 8 done checks</dd>" in html

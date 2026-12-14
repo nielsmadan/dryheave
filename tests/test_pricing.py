@@ -1,7 +1,7 @@
 from dryheave.pricing import builtin_price_table
 
 
-def test_builtin_price_table_covers_models_used_in_the_juggler_experiment() -> None:
+def test_builtin_price_table_covers_models_used_in_the_juggler_bench() -> None:
     table = builtin_price_table()
     assert table.version == "list-2026-10-16"
     models = {rate.model for rate in table.rates}

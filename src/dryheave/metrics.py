@@ -3,9 +3,9 @@ from collections.abc import Iterable
 
 from pydantic import JsonValue
 
+from dryheave.bench_models import PriceRate, PriceTable, TokenRates
 from dryheave.drivers.models import NativeEvent, NativeUsage
 from dryheave.errors import DryheaveError
-from dryheave.experiment_models import PriceRate, PriceTable, TokenRates
 from dryheave.models import TokenUsage
 from dryheave.result_models import RoleMetrics, UsageCharge
 from dryheave.role_models import RoleCall, RoleRecipe

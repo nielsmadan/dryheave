@@ -16,11 +16,11 @@ import pytest
 
 from conftest import HOST, HOSTILE, case_folder, judged_case_benchmark
 from dryheave import journals, viewer_http
+from dryheave.benches import create_bench
 from dryheave.constants import VERSION
 from dryheave.errors import ConflictError
-from dryheave.experiments import create_experiment
 from dryheave.red_green import freeze_case, run_red_green
-from dryheave.runner import run_experiment
+from dryheave.runner import run_bench
 from dryheave.runner_models import RunOptions
 from dryheave.storage import ObjectStore
 from dryheave.viewer import ViewerService
@@ -138,15 +138,15 @@ def test_labels_route_serves_the_alias_index_for_immutable_ids(served, store):
     server, graded_run = served
     response, body = _get(server, "/api/labels")
     assert response.status == 200
-    assert graded_run.experiment_id not in json.loads(body)["labels"]
-    store.set_alias("nightly", graded_run.experiment_id)
+    assert graded_run.bench_id not in json.loads(body)["labels"]
+    store.set_alias("nightly", graded_run.bench_id)
     response, body = _get(server, "/api/labels")
     assert response.status == 200
-    assert json.loads(body)["labels"][graded_run.experiment_id] == ["nightly"]
-    store.set_alias("red-green/greeting", graded_run.experiment_id)
+    assert json.loads(body)["labels"][graded_run.bench_id] == ["nightly"]
+    store.set_alias("red-green/greeting", graded_run.bench_id)
     response, body = _get(server, "/api/labels")
     assert response.status == 200
-    assert json.loads(body)["labels"][graded_run.experiment_id] == ["nightly", "red-green/greeting"]
+    assert json.loads(body)["labels"][graded_run.bench_id] == ["nightly", "red-green/greeting"]
     response, body = _get(server, "/api/labels/extra")
     assert response.status == 404
     assert json.loads(body)["error"]["code"] == "not_found"
@@ -476,7 +476,7 @@ def test_case_route_serves_the_frozen_case_and_404s_for_unknown_ids(
     store, graded_benchmark, tmp_path
 ):
     benchmark, case_id = judged_case_benchmark(store, graded_benchmark, tmp_path)
-    create_experiment(store, benchmark)
+    create_bench(store, benchmark)
     server = ViewerServer(ViewerService(store))
     server.start()
     try:
@@ -547,9 +547,9 @@ def test_red_green_routes_serve_run_and_case_scopes(store, graded_benchmark, tmp
     folder = case_folder(store, graded_benchmark.cases[0], tmp_path / "cases" / "graded")
     red_green_id = run_red_green(store, folder, {})
     case_id = freeze_case(store, folder, {}, name="graded")
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, graded_benchmark.model_copy(update={"cases": (case_id,)})),
+        create_bench(store, graded_benchmark.model_copy(update={"cases": (case_id,)})),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

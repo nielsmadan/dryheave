@@ -130,9 +130,9 @@ def ignore_entries(workspace: Workspace) -> tuple[str, ...]:
     configured = (
         f"/{value.rstrip('/')}/"
         for value in (
-            workspace.config.authoring,
+            workspace.config.logs,
             workspace.config.store,
-            workspace.config.runtime,
+            workspace.config.running,
         )
         if not Path(value).is_absolute() and not value.startswith(".dryheave/")
     )

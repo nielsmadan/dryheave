@@ -142,7 +142,7 @@ def compact_run(store: ObjectStore, run_id: str) -> Compaction:
 def prune_checks(
     store: ObjectStore, now: float, minimum_age: float = CHECK_MINIMUM_AGE_SECONDS
 ) -> tuple[str, ...]:
-    root = store.root / "checks"
+    root = store.root / "failed-launches"
     if not root.is_dir():
         return ()
     stale = sorted(

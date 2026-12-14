@@ -104,7 +104,7 @@ class FixtureTurn(StrictModel):
         return self
 
 
-class ExperimentDraft(StrictModel):
+class BenchSpec(StrictModel):
     schema_version: Literal[1] = 1
     name: str = Field(min_length=1, max_length=200)
     cases: tuple[str, ...] = Field(min_length=1, max_length=100)
@@ -119,7 +119,7 @@ class ExperimentDraft(StrictModel):
     @model_validator(mode="after")
     def bounded_matrix(self) -> Self:
         if len(self.cases) * len(self.variants) * self.repetitions > MAX_TRIALS:
-            raise ValueError("experiment exceeds 10000 trials")
+            raise ValueError("bench exceeds 10000 trials")
         if len(set(self.cases)) != len(self.cases):
             raise ValueError("case references must be distinct")
         if len({variant.name for variant in self.variants}) != len(self.variants):
@@ -136,7 +136,7 @@ class TrialSpec(StrictModel):
     seed: int = Field(ge=0)
 
 
-class FrozenExperiment(StrictModel):
+class FrozenBench(StrictModel):
     schema_version: Literal[1] = 1
     name: str = Field(min_length=1, max_length=200)
     case_ids: tuple[ObjectId, ...] = Field(min_length=1, max_length=100)

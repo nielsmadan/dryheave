@@ -70,18 +70,18 @@ running out of budget with work undone is the agent's result. Withholding a verd
 stops the agent did not cause. The exact classification is in
 [results](results.md#final-grading-and-outcome).
 
-## Budgets and the pilot
+## Budgets and the baseline
 
 Budgets are run options, not case fields: a case describes the work, a run decides
 how long to let an agent try. The defaults (60 turns, 40 simulated user replies, 20
-done checks) are generous because a pilot is a normal `bench` run with one variant
-named `pilot`, one repetition, done checks and follow-ups; there is no pilot flag. The
-default pilot model is deliberately weak; for hard cases a stronger one is better.
-`bench --budget-from PILOT_RUN` derives ceil(used x 1.5) + 5 per figure from a
-passed pilot only, clamped to the field maxima, and records the pilot. The simulated user
+done checks) are generous because a baseline is a normal `bench` run with one variant
+named `baseline`, one repetition, done checks and follow-ups; there is no baseline flag. The
+default baseline model is deliberately weak; for hard cases a stronger one is better.
+`bench --budget-from-baseline BASELINE_RUN` derives ceil(used x 1.5) + 5 per figure from a
+passed baseline only, clamped to the field maxima, and records the baseline. The simulated user
 recipe is frozen with a fixed 100-call ceiling so the reply budget never changes the
-experiment ID; that is what lets a pilot and its benchmark share identities and lets
-the report show the pilot as a floor variant (`pilot (n=1)`, with its larger budget).
+bench ID; that is what lets a baseline and its benchmark share identities and lets
+the report show the baseline as a baseline row (`baseline (n=1)`, with its larger budget).
 
 ## Reviewing and replaying
 
@@ -90,7 +90,7 @@ journal by one pure builder shared by the viewer and `dryheave transcript`; noth
 extra is journaled for display. `replay` re-sends only stored simulated user and done-check judge
 requests, takes no run lock, writes only to its own output directory (plus the shared native lock file) and refuses
 before sending when a stored request is missing. It exists to test wording changes
-(`--voice`, a revised `pass_if`) against recorded pilots instead of paying for
+(`--voice`, a revised `pass_if`) against recorded baselines instead of paying for
 new runs.
 
 ## Workspace git and the store marker

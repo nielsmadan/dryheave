@@ -6,22 +6,22 @@ import time
 import pytest
 
 from conftest import HOST
+from dryheave.benches import create_bench
 from dryheave.cli import main
 from dryheave.compaction import WORKING_DIRECTORIES, compact_run, prune_checks
 from dryheave.errors import InputError, LockBusyError
-from dryheave.experiments import create_experiment
 from dryheave.grading import grade_run, regrade_run
 from dryheave.journals import RunStore
 from dryheave.reports import report_run
-from dryheave.runner import run_experiment
+from dryheave.runner import run_bench
 from dryheave.runner_models import RunOptions
 from dryheave.viewer import ViewerService
 
 
 def offline_run(store, benchmark):
-    return run_experiment(
+    return run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     ).run_id
@@ -209,7 +209,7 @@ def test_store_compact_writes_the_report_before_compacting(store, graded_benchma
 
 def test_prune_checks_removes_only_check_evidence_older_than_the_cutoff(store):
     now = time.time()
-    old, recent = store.root / "checks" / "old", store.root / "checks" / "recent"
+    old, recent = store.root / "failed-launches" / "old", store.root / "failed-launches" / "recent"
     for path, age in ((old, 7200), (recent, 60)):
         (path / "live-config").mkdir(parents=True)
         os.utime(path, (now - age, now - age))

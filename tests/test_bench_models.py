@@ -3,7 +3,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from dryheave.experiment_models import (
+from dryheave.bench_models import (
     LongPromptRates,
     PriceRate,
     PriceTable,

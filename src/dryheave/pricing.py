@@ -1,7 +1,7 @@
 from functools import lru_cache
 from importlib.resources import files
 
-from dryheave.experiment_models import PriceTable
+from dryheave.bench_models import PriceTable
 from dryheave.serialization import parse_model
 
 BUILTIN_PRICE_TABLE_VERSION = "list-2026-10-16"

@@ -3,9 +3,9 @@ import sys
 import pytest
 
 from conftest import add_criteria, put_changed, with_rubrics
+from dryheave.bench_models import ScoringConfig, VariantSpec
+from dryheave.benches import create_bench, load_bench, references, validate_bench_spec
 from dryheave.errors import InputError
-from dryheave.experiment_models import ScoringConfig, VariantSpec
-from dryheave.experiments import create_experiment, load_experiment, references, validate_experiment
 from dryheave.models import CommandSpec, ObjectKind
 from dryheave.profile_models import DeriveSpec
 from dryheave.profiles import derive_profile, load_profile
@@ -23,27 +23,27 @@ def test_frozen_aliases_variants_and_pair_seed(store, benchmark):
             ),
         }
     )
-    pinned = validate_experiment(store, draft)
+    pinned = validate_bench_spec(store, draft)
     assert len(pinned.cases[0]) == 64
-    identifier = create_experiment(store, draft)
-    frozen = load_experiment(store, identifier)
+    identifier = create_bench(store, draft)
+    frozen = load_bench(store, identifier)
     assert len(frozen.trials) == 4
     assert load_profile(store, frozen.variants[1].profile_id).recipe.model == "different-model"
     assert len({trial.seed for trial in frozen.trials}) == 2
     changed = derive_profile(store, "agent", DeriveSpec(recipe_changes={"model": "later"}))
     store.set_alias("agent", changed, replace=True)
-    assert load_experiment(store, identifier) == frozen
-    assert create_experiment(store, pinned) == identifier
+    assert load_bench(store, identifier) == frozen
+    assert create_bench(store, pinned) == identifier
 
 
-def test_frozen_experiment_id_is_pinned(store):
-    from dryheave.experiment_models import FrozenExperiment, FrozenVariant, TrialSpec
+def test_frozen_bench_id_is_pinned(store):
+    from dryheave.bench_models import FrozenBench, FrozenVariant, TrialSpec
 
     case_id = "a" * 64
     profile_id = "b" * 64
     simulated_user_id = "c" * 64
     scoring_id = "d" * 64
-    frozen = FrozenExperiment(
+    frozen = FrozenBench(
         name="Pinned",
         case_ids=(case_id,),
         variants=(FrozenVariant(name="base", profile_id=profile_id),),
@@ -62,14 +62,14 @@ def test_frozen_experiment_id_is_pinned(store):
             ),
         ),
     )
-    identifier = store.put(ObjectKind.EXPERIMENT, frozen)
-    assert identifier == "c23f256a74f1e6f141eccbdc73f6dbb89c91cf2f2b833d413ce908bc67985695"
+    identifier = store.put(ObjectKind.BENCH, frozen)
+    assert identifier == "269b8037e7552cf398d16cc4b5476ccf0a5759a9ad03af14297c5cd5a7e0572f"
 
 
 def test_matrix_validation_rejects_alias_duplicates_and_unknown_facts(store, benchmark):
     store.set_alias("same-task", store.resolve("task"))
     with pytest.raises(InputError, match="same case"):
-        validate_experiment(store, benchmark.model_copy(update={"cases": ("task", "same-task")}))
+        validate_bench_spec(store, benchmark.model_copy(update={"cases": ("task", "same-task")}))
     bad = benchmark.simulated_user.script[0].decision.model_copy(
         update={"criterion_ids": ("secret",)}
     )
@@ -79,19 +79,19 @@ def test_matrix_validation_rejects_alias_duplicates_and_unknown_facts(store, ben
         }
     )
     with pytest.raises(InputError, match="outside"):
-        validate_experiment(store, benchmark.model_copy(update={"simulated_user": script}))
+        validate_bench_spec(store, benchmark.model_copy(update={"simulated_user": script}))
 
 
 def test_domain_load_rejects_manually_inconsistent_expansion(store, benchmark):
-    identifier = create_experiment(store, benchmark)
-    frozen = load_experiment(store, identifier)
+    identifier = create_bench(store, benchmark)
+    frozen = load_bench(store, identifier)
     bad = store.put(
-        ObjectKind.EXPERIMENT,
+        ObjectKind.BENCH,
         frozen.model_copy(update={"seed": 99}),
         references=store.get(identifier).references,
     )
     with pytest.raises(InputError, match="expansion"):
-        load_experiment(store, bad)
+        load_bench(store, bad)
 
 
 def test_role_literal_credentials_are_rejected_without_echo(store, benchmark):
@@ -104,7 +104,7 @@ def test_role_literal_credentials_are_rejected_without_echo(store, benchmark):
         command=CommandSpec(argv=("simulated-user", "--api-key", "synthetic-credential")),
     )
     with pytest.raises(InputError, match="runtime reference") as error:
-        validate_experiment(store, benchmark.model_copy(update={"simulated_user": recipe}))
+        validate_bench_spec(store, benchmark.model_copy(update={"simulated_user": recipe}))
     assert "synthetic-credential" not in str(error.value)
 
 
@@ -115,7 +115,7 @@ def test_done_check_judge_recipe_gets_the_same_validation_as_the_judge(store, be
         command=CommandSpec(argv=("simulated-user", "--api-key", "synthetic-credential")),
     )
     with pytest.raises(InputError, match="runtime reference") as error:
-        validate_experiment(
+        validate_bench_spec(
             store,
             benchmark.model_copy(
                 update={"scoring": ScoringConfig(done_check_judge=secret_bearing)}
@@ -125,7 +125,7 @@ def test_done_check_judge_recipe_gets_the_same_validation_as_the_judge(store, be
     scripted = benchmark.model_copy(
         update={"scoring": ScoringConfig(done_check_judge=RoleRecipe())}
     )
-    for operation in (validate_experiment, create_experiment):
+    for operation in (validate_bench_spec, create_bench):
         with pytest.raises(InputError, match="done-check judge"):
             operation(store, scripted)
 
@@ -139,8 +139,8 @@ def test_frozen_done_check_judge_revalidated_on_load(store, benchmark):
     draft = benchmark.model_copy(
         update={"scoring": ScoringConfig(judge=usable, done_check_judge=usable)}
     )
-    identifier = create_experiment(store, draft)
-    frozen = load_experiment(store, identifier)
+    identifier = create_bench(store, draft)
+    frozen = load_bench(store, identifier)
     frozen = frozen.model_copy(
         update={
             "scoring_id": store.put(
@@ -149,9 +149,9 @@ def test_frozen_done_check_judge_revalidated_on_load(store, benchmark):
             )
         }
     )
-    invalid = store.put(ObjectKind.EXPERIMENT, frozen, references=references(frozen))
+    invalid = store.put(ObjectKind.BENCH, frozen, references=references(frozen))
     with pytest.raises(InputError, match="done-check judge"):
-        load_experiment(store, invalid)
+        load_bench(store, invalid)
 
 
 @pytest.mark.parametrize(
@@ -202,15 +202,15 @@ def test_judge_usability_is_checked_in_drafts_and_frozen_loads(
         update={"cases": (case_id,), "scoring": ScoringConfig(judge=judge)}
     )
     if valid:
-        validate_experiment(store, draft)
-        assert load_experiment(store, create_experiment(store, draft)).case_ids == (case_id,)
+        validate_bench_spec(store, draft)
+        assert load_bench(store, create_bench(store, draft)).case_ids == (case_id,)
         return
-    for operation in (validate_experiment, create_experiment):
+    for operation in (validate_bench_spec, create_bench):
         with pytest.raises(InputError, match="judge"):
             operation(store, draft)
     usable_draft = draft.model_copy(update={"scoring": ScoringConfig(judge=usable)})
-    frozen = load_experiment(store, create_experiment(store, usable_draft))
+    frozen = load_bench(store, create_bench(store, usable_draft))
     frozen = frozen.model_copy(update={"scoring_id": store.put(ObjectKind.SCORING, draft.scoring)})
-    invalid = store.put(ObjectKind.EXPERIMENT, frozen, references=references(frozen))
+    invalid = store.put(ObjectKind.BENCH, frozen, references=references(frozen))
     with pytest.raises(InputError, match="judge"):
-        load_experiment(store, invalid)
+        load_bench(store, invalid)

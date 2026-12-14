@@ -1,13 +1,13 @@
 import pytest
 
 from conftest import HOST
+from dryheave.bench_models import LongPromptRates, PriceRate, PriceTable
+from dryheave.benches import create_bench
 from dryheave.drivers.models import NativeEvent, NativeUsage, UsageObservation
-from dryheave.experiment_models import LongPromptRates, PriceRate, PriceTable
-from dryheave.experiments import create_experiment
 from dryheave.metrics import agent_metrics, call_metrics
 from dryheave.models import CommandSpec, TokenUsage
 from dryheave.role_models import RoleCall, RoleRecipe
-from dryheave.runner import load_capture, run_experiment
+from dryheave.runner import load_capture, run_bench
 from dryheave.runner_models import RunOptions
 
 
@@ -53,9 +53,9 @@ def native(identity, number, *, accounting="cumulative", session="root", line=1)
 
 @pytest.mark.integration
 def test_cumulative_deltas_resets_and_descendant_model_attribution(store, benchmark):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -98,9 +98,9 @@ def test_cumulative_deltas_resets_and_descendant_model_attribution(store, benchm
 
 @pytest.mark.integration
 def test_response_dedupe_supersedes_cumulative_and_does_not_invent_unknown_cost(store, benchmark):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -375,9 +375,9 @@ def test_role_calls_of_a_tiered_model_stay_unpriced():
     [("response", (1001 * 5.0 + 1001 * 10.0) / 1e6), ("cumulative", None)],
 )
 def test_agent_metrics_tiers_only_single_response_records(store, benchmark, accounting, expected):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )
@@ -402,9 +402,9 @@ def test_agent_metrics_tiers_only_single_response_records(store, benchmark, acco
 
 @pytest.mark.integration
 def test_agent_metrics_derives_the_1h_split_from_raw_usage_evidence_when_missing(store, benchmark):
-    summary = run_experiment(
+    summary = run_bench(
         store,
-        create_experiment(store, benchmark),
+        create_bench(store, benchmark),
         options=RunOptions(mode="offline-fixture"),
         host=HOST,
     )

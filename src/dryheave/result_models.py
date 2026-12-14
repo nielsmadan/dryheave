@@ -212,7 +212,7 @@ class Grading(StrictModel):
     schema_version: Literal[2] = 2
     kind: Literal["grading"] = "grading"
     run_id: RunId
-    experiment_id: ObjectId
+    bench_id: ObjectId
     trial_id: Name
     attempt_id: Name
     capture_id: ObjectId | None

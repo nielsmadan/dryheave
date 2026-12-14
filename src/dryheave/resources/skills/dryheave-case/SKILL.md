@@ -1,14 +1,14 @@
 ---
 name: dryheave-case
-description: Curate Dryheave cases as phased facts, run their red/green check, freeze them, pilot them on a weak model, review and iterate for the benchmark. Use when asked to prepare a benchmark case, turn an imported session into a reusable task, pilot or review a case, or freeze an agent configuration for comparison.
+description: Curate Dryheave cases as phased facts, run their red/green check, freeze them, baseline them on a weak model, review and iterate for the benchmark. Use when asked to prepare a benchmark case, turn an imported session into a reusable task, baseline or review a case, or freeze an agent configuration for comparison.
 ---
 
-# Prepare, pilot and freeze a case
+# Prepare, baseline and freeze a case
 
 A case is a task plus the requirements the user knew they wanted. Requirements are
 `[[phase.criterion]]` entries grouped into ordered `[[phase]]` tables. A run measures how much of the problem
 the agent solves on its own against how much the simulated user has to point out.
-The process is: draft facts, red/green check, freeze, pilot, review, iterate, benchmark.
+The process is: draft facts, red/green check, freeze, baseline, review, iterate, benchmark.
 Work in an initialized workspace; commands find the store themselves.
 
 ## Instructions
@@ -109,62 +109,62 @@ Work in an initialized workspace; commands find the store themselves.
     new case ID (replacing an earlier target) and reports it as `data.alias`; the
     commands take `NAME`. If freeze fails with `Froze case CASE_ID, but the alias ...
     was not set`, the case is frozen but the alias is not. When it says `NAME`
-    already points at another kind of object (a profile or experiment alias), rename
+    already points at another kind of object (a profile or bench alias), rename
     the case folder or move that alias first, as the message says; never `--replace`
     it. Only when the alias write itself failed (an I/O error), run the
     `dryheave store alias set NAME CASE_ID --replace` command it names. Offer the
     checkpoint (in `auto` mode usually `nothing_to_commit`, since the check already
     committed the folder).
-11. Pilot. Ask the user which model to pilot on. Suggest Claude Haiku 4.5 with no
+11. Baseline. Ask the user which model to baseline on. Suggest Claude Haiku 4.5 with no
     effort, because a weak model leaves the simulated user real work to do and shows
     whether the facts and wording hold up. For a hard case suggest a stronger one
     such as Sonnet at low effort: Haiku may fail for lack of capability, which says
-    nothing about the case. A pilot is a normal bench run with one variant named
-    `pilot` and one repetition, using the generous default budget:
-    `dryheave bench NAME --variant pilot=claude-haiku-4-5 --judge JUDGE_MODEL --simulated-user SIMULATED_USER_MODEL --repetitions 1 --json`
-    (for Sonnet, `--variant pilot=claude-sonnet-4-6@low`). Remember the `--judge`,
+    nothing about the case. A baseline is a normal bench run with one variant named
+    `baseline` and one repetition, using the generous default budget:
+    `dryheave bench NAME --variant baseline=claude-haiku-4-5 --judge JUDGE_MODEL --simulated-user SIMULATED_USER_MODEL --repetitions 1 --json`
+    (for Sonnet, `--variant baseline=claude-sonnet-4-6@low`). Remember the `--judge`,
     `--simulated-user`, `--done-check-judge` and `--no-follow-ups` settings you chose: the benchmark
     must use the same ones. This spends
     money and needs the credential bench reports as missing; tell the user before
-    running. Save `data.run_id` as PILOT_RUN. Offer the checkpoint for `bench`.
-12. Review the pilot. Read `data.results.pilot.attempts[]` for `outcome`,
+    running. Save `data.run_id` as BASELINE_RUN. Offer the checkpoint for `bench`.
+12. Review the baseline. Read `data.results.baseline.attempts[]` for `outcome`,
     `outcome_reason`, `unaided_score`, `nudge_rounds` and `stop_reason`, and the
-    per-fact `facts` tallies. Then read `dryheave transcript PILOT_RUN` (three lanes:
+    per-fact `facts` tallies. Then read `dryheave transcript BASELINE_RUN` (three lanes:
     the conversation the agent saw, what happened behind the scenes, and the gaps
-    left at the end) or `dryheave view PILOT_RUN --open` and the Review card in
+    left at the end) or `dryheave view BASELINE_RUN --open` and the Review card in
     Attempt detail. Check that the simulated user's wording sounds like the user, that
     each fact's verdict matches what you can see in the transcript, and that the
     gaps list holds nothing a missing fact should cover.
-13. Iterate without paying for a whole new pilot where a replay is enough:
+13. Iterate without paying for a whole new baseline where a replay is enough:
     - Voice wording is off: edit the voice, create it under a new name, then
-      `dryheave replay PILOT_RUN --attempt ATTEMPT_ID --all-simulated-user --voice NEW_NAME`
+      `dryheave replay BASELINE_RUN --attempt ATTEMPT_ID --all-simulated-user --voice NEW_NAME`
       shows the old reply beside the new one. `--call c-ID` replays one call. To
       adopt the new voice, set the draft's `voice` to NEW_NAME
-      (`dryheave voice inspect NEW_NAME --json` shows its `id`), then red/green check, freeze and pilot
+      (`dryheave voice inspect NEW_NAME --json` shows its `id`), then red/green check, freeze and baseline
       again.
     - A fact is wrong, missing or mis-phased: edit the draft, validate, red/green check,
-      freeze (which moves the alias), then pilot again.
+      freeze (which moves the alias), then baseline again.
     - The done-check judge misjudged a fact: fix that fact's `check`, red/green check and freeze
-      the new case, then `dryheave replay PILOT_RUN --attempt ATTEMPT_ID --call j-ID --case NEW_CASE_ID`
+      the new case, then `dryheave replay BASELINE_RUN --attempt ATTEMPT_ID --call j-ID --case NEW_CASE_ID`
       re-sends that done check with the new check. Re-grade the final verdicts with
-      `dryheave grade PILOT_RUN --regrade --case NEW_CASE_ID` when the final grading had it
+      `dryheave grade BASELINE_RUN --regrade --case NEW_CASE_ID` when the final grading had it
       wrong.
     Any change to the case makes a new case ID, so the benchmark then needs a fresh
-    pilot on the new case (step 11); replay and re-grade only tell you whether that
+    baseline on the new case (step 11); replay and re-grade only tell you whether that
     is worth doing.
     Replay output goes to `replays/<id>` and is never committed.
-14. A pilot that did not pass (`outcome` `fail` or `indeterminate`): say which, with
+14. A baseline that did not pass (`outcome` `fail` or `indeterminate`): say which, with
     its `outcome_reason`, and offer two ways forward. Iterate on the case (step 13)
-    when the review shows a wrong fact, check or voice; or pilot again on a stronger
+    when the review shows a wrong fact, check or voice; or run the baseline again on a stronger
     model when the facts look right and the agent simply could not do the task.
-    `--budget-from` accepts only a passed pilot.
-15. Freeze: the case that passed the pilot is the one to benchmark; do not edit it
+    `--budget-from-baseline` accepts only a passed baseline.
+15. Freeze: the case that passed the baseline is the one to benchmark; do not edit it
     afterwards (a different case, simulated user, judge, done-check judge or follow-up setting no
-    longer matches the pilot). Benchmark with the pilot as the budget source and floor:
-    `dryheave bench NAME --variant base=MODEL --variant changed=MODEL --judge JUDGE_MODEL --simulated-user SIMULATED_USER_MODEL --budget-from PILOT_RUN --json`.
+    longer matches the baseline). Benchmark with the baseline as the budget source and baseline:
+    `dryheave bench NAME --variant base=MODEL --variant changed=MODEL --judge JUDGE_MODEL --simulated-user SIMULATED_USER_MODEL --budget-from-baseline BASELINE_RUN --json`.
     It derives ceil(used x 1.5) + 5 turns, simulated user replies and done checks from the
-    pilot, prints the budget before starting, and shows the pilot in the summary as a
-    floor variant. Do not pass `--max-turns`, `--max-user-replies` or
+    baseline, prints the budget before starting, and shows the baseline in the summary as a
+    baseline row. Do not pass `--max-turns`, `--max-user-replies` or
     `--max-done-checks` with it. Continue with `dryheave-results`.
 16. For profiles, copy the public examples with `dryheave example write --target FRESH_DIRECTORY`
     and follow its `real-workflow.md` to select actual config, instructions and skill
@@ -194,7 +194,7 @@ Commands that write authored files (`voice create`, `case draft`, `case freeze`,
 For “benchmark whether asking first helps”, curate a task with an unspecified
 punctuation fact: a `requirement` fact with `disclosure: on_request` and a verifier
 for punctuation and empty-name behavior, in one phase. Retain a solution patch for
-red/green check. Pilot on Haiku, read the transcript to see whether the agent asked
+red/green check. Baseline on Haiku, read the transcript to see whether the agent asked
 before the simulated user had to volunteer it, then benchmark a baseline and a variant
 whose instructions replace only the clarification policy.
 
@@ -219,8 +219,8 @@ project's conventions, and add one metrics script reporting `tests_passed`.
   `--judge MODEL[@EFFORT]` rather than adding placeholder verifiers.
 - `bench` refuses a case with judge-graded facts or rubrics when no `--judge` was
   given: pass `--judge MODEL[@EFFORT]`.
-- `bench --budget-from` refuses a pilot that did not pass, has more than one
-  attempt, or used a different case, simulated user, judge, done-check judge or follow-up setting: pilot
+- `bench --budget-from-baseline` refuses a baseline that did not pass, has more than one
+  attempt, or used a different case, simulated user, judge, done-check judge or follow-up setting: baseline
   again with the exact options the benchmark will use.
 - Preflight reports ambient sources or auth/permission uncertainty: retain those
   fidelity limits. `--strict` refuses them; it cannot prove full host isolation.

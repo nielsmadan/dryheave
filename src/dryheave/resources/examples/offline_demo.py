@@ -258,7 +258,7 @@ class Demo:
         )
         return baseline, changed
 
-    def experiment(self, case: str, profiles: tuple[str, str]) -> str:
+    def bench(self, case: str, profiles: tuple[str, str]) -> str:
         draft = {
             "name": "Synthetic offline model-label comparison",
             "cases": [case],
@@ -311,19 +311,19 @@ class Demo:
                 }
             },
         }
-        path = self.output / "experiment.json"
+        path = self.output / "bench-spec.json"
         write_json(path, draft)
-        self.run("experiment", "validate", str(path))
-        identifier = self.run("experiment", "create", str(path), "--name", "synthetic-example")[
-            "id"
-        ]
+        self.run("advanced", "bench-spec", "validate", str(path))
+        identifier = self.run(
+            "advanced", "bench-spec", "create", str(path), "--name", "synthetic-example"
+        )["id"]
         if not isinstance(identifier, str):
-            raise ValueError("Experiment creation did not return an object ID.")
-        self.run("experiment", "inspect", identifier)
+            raise ValueError("Bench creation did not return an object ID.")
+        self.run("advanced", "bench-spec", "show", identifier)
         return identifier
 
-    def execute(self, experiment: str) -> dict[str, Any]:
-        run = self.run("run", experiment, "--mode", "offline-fixture")
+    def execute(self, bench: str) -> dict[str, Any]:
+        run = self.run("run", bench, "--mode", "offline-fixture")
         run_id = run["run_id"]
         self.run("run", "--status", run_id)
         for capture in run["pending_grading"]:
@@ -375,8 +375,8 @@ class Demo:
         repo, starting, future = self.prepare_source()
         ids = self.curate(repo, starting)
         profiles = self.profiles()
-        experiment = self.experiment(ids["case_id"], profiles)
-        results = self.execute(experiment)
+        bench = self.bench(ids["case_id"], profiles)
+        results = self.execute(bench)
         if self.git(repo, "rev-parse", "HEAD") != future or self.git(repo, "status", "--porcelain"):
             raise ValueError("Synthetic source repository changed after preparation.")
         summary = {
@@ -393,7 +393,7 @@ class Demo:
             "source_preserved": True,
             **ids,
             "profile_ids": list(profiles),
-            "experiment_id": experiment,
+            "bench_id": bench,
             **results,
             "inputs": {
                 name: str(self.output / name)
@@ -402,7 +402,7 @@ class Demo:
                     "voice.json",
                     "capture.json",
                     "derive.json",
-                    "experiment.json",
+                    "bench-spec.json",
                     "solution.patch",
                 )
             },

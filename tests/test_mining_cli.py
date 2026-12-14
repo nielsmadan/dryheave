@@ -214,7 +214,7 @@ def test_selected_log_public_cli_voice_decision_validate_freeze(
     assert "commit_paths" not in validated
     aliases = invoke(capsys, "store", "alias", "list")["aliases"]
     assert invoke(capsys, "case", "inspect", frozen["id"])["case"]["red_green_id"] == checked
-    assert frozen["next"] == "Use the case in an experiment and pilot it before benchmark spend."
+    assert frozen["next"] == "Use the case in a bench and run a baseline before benchmark spend."
     if draft_directory == "cases/greeting":
         assert frozen["alias"] == "greeting"
         assert aliases == {
@@ -248,7 +248,7 @@ def test_cli_errors_preserve_catalog_and_existing_files(authoring_workspace, cap
     assert "require --agent" in json.loads(capsys.readouterr().err)["error"]["message"]
     selected = invoke(capsys, "collect", "select", "chosen", str(fixture), "--agent", "codex")
     session_id = selected["selection"]["session_ids"][0]
-    path = workspace / ".dryheave/authoring/catalog.json"
+    path = workspace / ".dryheave/logs/catalog.json"
     before = path.read_bytes()
     assert main(["collect", "select", "chosen", "--session", session_id, "--json"]) == 1
     assert "immutable" in json.loads(capsys.readouterr().err)["error"]["message"]

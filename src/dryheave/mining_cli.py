@@ -5,8 +5,12 @@ from uuid import uuid4
 
 from pydantic import JsonValue
 
-from dryheave.authoring_catalog import (
-    AuthoringCatalog,
+from dryheave.case_file import CaseFile, case_root, read_case_folder
+from dryheave.commands import CommandRegistry
+from dryheave.errors import ConflictError
+from dryheave.filesystem import atomic_write, read_bytes
+from dryheave.log_catalog import (
+    LogCatalog,
     ProblemDecision,
     ProblemRequest,
     TriageEvidence,
@@ -16,10 +20,6 @@ from dryheave.authoring_catalog import (
     selection_for,
     voice_for,
 )
-from dryheave.case_file import CaseFile, case_root, read_case_folder
-from dryheave.commands import CommandRegistry
-from dryheave.errors import ConflictError
-from dryheave.filesystem import atomic_write, read_bytes
 from dryheave.logs.base import EvidenceExcerpt, ImportLimits, Session
 from dryheave.logs.service import AGENT_CHOICES
 from dryheave.mining import (
@@ -54,7 +54,7 @@ from dryheave.workspaces import Workspace, initialized_workspace
 
 
 def _root() -> Path:
-    return initialized_workspace().path("authoring")
+    return initialized_workspace().path("logs")
 
 
 def _workspace() -> Workspace:
@@ -202,7 +202,7 @@ def _request_summary(request: ProblemRequest) -> dict[str, JsonValue]:
     }
 
 
-def _request_result(catalog: AuthoringCatalog, reference: str) -> dict[str, JsonValue]:
+def _request_result(catalog: LogCatalog, reference: str) -> dict[str, JsonValue]:
     request = request_for(catalog, reference)
     return {
         "revision": catalog.revision,
@@ -241,7 +241,7 @@ def _problem(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonVal
 
 def _record(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
     workspace = _workspace()
-    root = workspace.path("authoring")
+    root = workspace.path("logs")
     session_id = store.resolve(args.session)
     decision = ProblemDecision(
         name=args.name,
@@ -297,7 +297,7 @@ def red_green_next(case: CaseFile, reference: str) -> str:
     return f"Check red/green before freezing with case red-green {reference}{judge}."
 
 
-FROZEN_NEXT = "Use the case in an experiment and pilot it before benchmark spend."
+FROZEN_NEXT = "Use the case in a bench and run a baseline before benchmark spend."
 
 
 def _problem_next(
@@ -317,7 +317,7 @@ def _validate_problem(args: argparse.Namespace, store: ObjectStore) -> dict[str,
     freeze = args.problem_command == "freeze"
     catalog = validate_problem(
         store,
-        workspace.path("authoring"),
+        workspace.path("logs"),
         args.reference,
         args.name,
         expected_revision=args.expect_revision,
@@ -438,7 +438,7 @@ def _free_voice_path(workspace: Workspace, name: str) -> Path:
 
 def _voice_draft(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
     workspace = _workspace()
-    root = workspace.path("authoring")
+    root = workspace.path("logs")
     catalog = read_catalog(root)
     selection = selection_for(catalog, args.selection)
     name = resolve_voice_name(catalog, args.name)
@@ -475,7 +475,7 @@ def _voice_create(args: argparse.Namespace, store: ObjectStore) -> dict[str, Jso
         identifier = save_voice_without_catalog(store, voice)
         return {"name": voice.name, "id": identifier, "alias": voice_alias(voice.name)}
     workspace = _workspace()
-    root = workspace.path("authoring")
+    root = workspace.path("logs")
     catalog = create_voice(store, root, voice, expected_revision=args.expect_revision)
     name = voice.name
     record = catalog.voices[name]
@@ -506,7 +506,7 @@ def _voice_delete(args: argparse.Namespace, store: ObjectStore) -> dict[str, Jso
         "id": record.voice_id,
         "deleted": True,
         "alias_removed": alias_removed,
-        "next": f"The catalog entry was removed. {alias_note} The frozen voice object {record.voice_id} stays in the store, so every case and experiment that froze it keeps its original behavior. Curate a replacement with voice draft --selection NAME_OR_ID --name NEW_NAME.",
+        "next": f"The catalog entry was removed. {alias_note} The frozen voice object {record.voice_id} stays in the store, so every case and bench that froze it keeps its original behavior. Curate a replacement with voice draft --selection NAME_OR_ID --name NEW_NAME.",
     }
 
 

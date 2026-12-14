@@ -1,10 +1,10 @@
-# Experiments and captured trials
+# Benches and captured trials
 
 The design decisions behind follow-ups, done checks, nudges and dialog
 answering are in docs/decisions/0003-case-workflows.md, amended by
 docs/decisions/0004-feedback-only-inspection.md.
 
-The runner freezes an experiment, executes bounded interactive trials, stops its
+The runner freezes a bench, executes bounded interactive trials, stops its
 known writers and captures evidence. A capture has `grading: "pending"` and
 `agent_completion: "ungraded"`. It contains no cheat check, quality score or
 fabricated verifier result. Grading resumes from that immutable capture.
@@ -52,12 +52,12 @@ The two fixture prompts must equal the frozen case prompt and simulated user ans
 }
 ```
 
-Save it as `.cache/experiment.json`, with the matching reviewed case and aliases:
+Save it as `.cache/bench-spec.json`, with the matching reviewed case and aliases:
 
 ```sh
-uv run dryheave --store .dryheave experiment validate .cache/experiment.json --json
-uv run dryheave --store .dryheave experiment create .cache/experiment.json --name greeting --json
-uv run dryheave --store .dryheave experiment inspect greeting --json
+uv run dryheave --store .dryheave advanced bench-spec validate .cache/bench-spec.json --json
+uv run dryheave --store .dryheave advanced bench-spec create .cache/bench-spec.json --name greeting --json
+uv run dryheave --store .dryheave advanced bench-spec show greeting --json
 uv run dryheave --store .dryheave run greeting --mode offline-fixture --json
 uv run dryheave --store .dryheave run --status RUN_ID --json
 uv run dryheave --store .dryheave capture CAPTURE_ID --json
@@ -72,15 +72,15 @@ remain distinguishable from native runs. Fixture writes are limited to the
 owned workspace and cannot name Git metadata. Empty scripts stop when exhausted.
 
 `validate` is read-only. `create` resolves aliases once and publishes immutable
-simulated user, scoring and experiment objects. Optional variant `model`, `effort`
+simulated user, scoring and bench objects. Optional variant `model`, `effort`
 and `workflow` fields derive a new profile from its pinned parent. No-op overrides
 are errors. Cases, variant names and repetitions define at most 10,000 trials.
 SHA-256 ordering of the frozen seed and trial identity is deterministic; paired
 variants share a case/repetition seed. Moving an alias cannot change saved trials.
-Validation, creation and frozen experiment loading reject any scripted judge recipe.
+Validation, creation and frozen bench loading reject any scripted judge recipe.
 Cases with judged criteria (criteria without a verifier) need a JSON-command, Codex or
 Claude judge with `budget.max_calls` greater than zero before execution can begin.
-Quality rubric criteria never gate: `experiment create` and `run` accept them
+Quality rubric criteria never gate: `advanced bench-spec create` and `run` accept them
 without a judge and grading records them `not_run`, while `bench` and
 `grade --regrade` refuse a case with rubric criteria or judged criteria and no judge.
 
@@ -243,7 +243,7 @@ Done checks and nudges run whenever `RunOptions.budget.max_done_checks` is above
 dropped from the frozen options when false) adds the case's follow-ups on top
 (`follow_ups_enabled`, which also needs done checks). `run --follow-ups` sets it for
 a plain `run`; `bench` and `baseline` set it by default and `bench --no-follow-ups`
-turns it off, so the launch check also skips probing slash follow-ups (bench.py).
+turns it off, so the launch check also skips probing slash follow-ups (bench_run.py).
 Without follow-ups the reached phases still come from the done checks.
 `max_done_checks: 0` (`bench --max-done-checks 0` or `run --max-done-checks 0`)
 turns the whole loop off: no done check, nudge or follow-up runs, no done-check
@@ -254,26 +254,26 @@ the attempt with `simulated_user_stop`.
 `max_turns` (60) caps accepted agent turns, `max_user_replies` (40) caps simulated user
 calls and `max_done_checks` (20, 0 to 1000) caps done checks. `bench --max-turns`,
 `--max-user-replies` and `--max-done-checks` set them; a plain `run` uses the
-defaults except for `run --max-done-checks`. `bench --budget-from PILOT_RUN` instead derives each figure as
-ceil(used × 1.5) + 5 (capped at the field's maximum) from the pilot's single attempt,
-refuses unless that attempt passed, prints the derivation, and records the pilot in
-`RunOptions.pilot_run`; it cannot be combined with the three flags. Exhausting one ends the attempt with `turn_budget`, `simulated_user_budget` or
+defaults except for `run --max-done-checks`. `bench --budget-from-baseline BASELINE_RUN` instead derives each figure as
+ceil(used × 1.5) + 5 (capped at the field's maximum) from the baseline's single attempt,
+refuses unless that attempt passed, prints the derivation, and records the baseline in
+`RunOptions.baseline_run`; it cannot be combined with the three flags. Exhausting one ends the attempt with `turn_budget`, `simulated_user_budget` or
 `done_check_budget`; the simulated user recipe's own call and time limits still end it
 with `role_budget`. `bench` freezes its simulated user recipe with a fixed ceiling
-of 100 calls, so the reply budget is not part of the experiment ID. Neither the
-follow-up setting nor the budget is part of the experiment ID: `bench` resumes or
-reports only an earlier run of the same experiment whose frozen `RunOptions.follow_ups`
+of 100 calls, so the reply budget is not part of the bench ID. Neither the
+follow-up setting nor the budget is part of the bench ID: `bench` resumes or
+reports only an earlier run of the same bench whose frozen `RunOptions.follow_ups`
 and `RunOptions.budget` both match this invocation.
 
 `bench --done-check-judge MODEL[@EFFORT]` sets `ScoringConfig.done_check_judge`; without it,
 done checks fall back to the judge, and a done-check judge is needed only when
-`max_done_checks` is above 0. Experiment creation already refuses judged
+`max_done_checks` is above 0. Bench creation already refuses judged
 criteria when there is no judge. A run with follow-ups on is refused before
 launch when a slash follow-up targets an agent other than Claude or Codex on its
 live config. A new run is also refused, before it is reserved, when a Codex variant's
 slash follow-up names a skill with no `skills/<name>/SKILL.md` (or bundled
 `skills/.system/<name>/SKILL.md`) in the live Codex config. Once
-`_prepare_live_config` returns the run's manifests, `run_experiment` repeats that
+`_prepare_live_config` returns the run's manifests, `run_bench` repeats that
 check against the Codex snapshot manifest's `skills` (`require_snapshot_skills`);
 this check is authoritative and also covers resumed runs. Every one of these checks,
 and `bench`'s launch check against its check snapshot, takes each variant's
@@ -478,8 +478,8 @@ Enter was sent, or at startup, still stop as before.
 
 ## Durable recovery and grading integration
 
-`run_experiment`, `run_status` and `load_capture` in `runner.py` are reusable
-services. `experiments.py` supplies validate/create/load/expand services. Runner
+`run_bench`, `run_status` and `load_capture` in `runner.py` are reusable
+services. `benches.py` supplies validate/create/load/expand services. Runner
 state is in `runner_models.py`, and `ExecutionJournal` in `runner_state.py` owns
 transitions through reserved → preparing → launching → interacting → stopping →
 captured. It always replays durable events, including events ahead of a checkpoint.
@@ -508,7 +508,7 @@ interaction coverage is explicitly partial. A terminal launch whose ownership
 was never observed remains an unresolved cleanup failure; automatic continuation
 is refused. Explicit `--retry TRIAL_ID` creates another retained attempt and never
 erases the prior attempt's possible spending. Unstarted trials can continue after
-reconciliation. Resume pins execution options and rejects a conflicting experiment.
+reconciliation. Resume pins execution options and rejects a conflicting bench.
 
 Fresh `ownership-reconciled` events determine whether later execution is safe.
 They preserve historical capture cleanup failures and grading exclusions; they

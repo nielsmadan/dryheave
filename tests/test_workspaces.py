@@ -43,14 +43,14 @@ def cli(cwd, *arguments):
     )
 
 
-def test_init_is_private_idempotent_and_preserves_authoring_data(tmp_path, short_runtime):
+def test_init_is_private_idempotent_and_preserves_logs_data(tmp_path, short_runtime):
     root = tmp_path / "workspace"
     first = initialize_workspace(root, runtime_root=short_runtime)
     assert first.root == root
     assert first.path("skills") == root / ".agents/skills"
-    (first.path("authoring") / "draft.json").write_bytes(b"retained draft")
+    (first.path("logs") / "draft.json").write_bytes(b"retained draft")
     files = [root / CONFIG_FILE, root / WORKSPACE_OWNER_FILE]
-    for role in ("authoring", "store", "runtime"):
+    for role in ("logs", "store", "running"):
         directory = first.path(role)
         assert directory.stat().st_mode & 0o777 == 0o700
         files.append(directory / DIRECTORY_OWNER_FILE)
@@ -58,7 +58,7 @@ def test_init_is_private_idempotent_and_preserves_authoring_data(tmp_path, short
     assert all(path.stat().st_mode & 0o777 == 0o600 for path in files)
     assert initialize_workspace(root) == first
     assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in files} == before
-    assert (first.path("authoring") / "draft.json").read_bytes() == b"retained draft"
+    assert (first.path("logs") / "draft.json").read_bytes() == b"retained draft"
     assert initialized_workspace(root) == first
 
 
@@ -198,7 +198,7 @@ def test_interrupted_init_resumes_owned_directories_and_original_options(
             initialize_workspace(tmp_path, runtime_root=short_runtime)
     owner = (tmp_path / WORKSPACE_OWNER_FILE).read_bytes()
     recovered = initialize_workspace(tmp_path)
-    assert recovered.path("runtime") == short_runtime
+    assert recovered.path("running") == short_runtime
     assert (tmp_path / WORKSPACE_OWNER_FILE).read_bytes() == owner
     assert initialized_workspace(tmp_path) == recovered
 
@@ -228,11 +228,11 @@ def test_init_rejects_symlinks_and_preserves_targets(tmp_path, short_runtime, pa
     elif part == "ownership":
         original = root / WORKSPACE_OWNER_FILE
     elif part == "marker":
-        original = workspace.path("authoring") / DIRECTORY_OWNER_FILE
+        original = workspace.path("logs") / DIRECTORY_OWNER_FILE
     elif part == "ancestor":
         original = root / ".dryheave"
     else:
-        original = workspace.path("authoring")
+        original = workspace.path("logs")
     saved = tmp_path / "saved"
     original.rename(saved)
     original.symlink_to(saved, target_is_directory=saved.is_dir())
@@ -274,8 +274,8 @@ def test_config_rejects_unsafe_paths(value):
     [
         'store = "/"',
         'store = "."',
-        'store = "same"\nauthoring = "same"',
-        'store = "parent"\nauthoring = "parent/child"',
+        'store = "same"\nlogs = "same"',
+        'store = "parent"\nlogs = "parent/child"',
     ],
 )
 def test_config_rejects_overlapping_or_root_directories(tmp_path, content):
@@ -369,6 +369,7 @@ def test_an_older_workspace_config_names_the_paths_to_remove(tmp_path, version):
         tmp_path / ".dryheave-workspace.json",
         tmp_path / "data/store",
         tmp_path / ".dryheave/authoring",
+        tmp_path / ".dryheave/rt",
     ):
         assert str(path) in message
     assert "commit 33ad50d" in message
@@ -393,3 +394,22 @@ def test_authored_folders_sit_at_the_workspace_top_level(tmp_path, short_runtime
     assert workspace.cases_dir == tmp_path / "cases"
     assert workspace.reports_dir == tmp_path / "reports"
     assert workspace.replays_dir == tmp_path / "replays"
+
+
+def test_default_workspace_folders_sit_under_dot_dryheave(tmp_path, short_runtime):
+    workspace = initialize_workspace(tmp_path, runtime_root=short_runtime)
+    assert workspace.path("logs") == tmp_path / ".dryheave/logs"
+    assert workspace.path("store") == tmp_path / ".dryheave/store"
+    assert (workspace.path("logs") / DIRECTORY_OWNER_FILE).is_file()
+    assert WorkspaceConfig().running == ".dryheave/running"
+
+
+@pytest.mark.parametrize(("length", "accepted"), [(41, True), (42, False)])
+def test_default_running_folder_limits_the_workspace_path_to_41_bytes(length, accepted):
+    workspace_path = Path("/" + "w" * (length - 1))
+    running = workspace_path / WorkspaceConfig().running
+    if accepted:
+        validate_runtime_root(running)
+        return
+    with pytest.raises(InputError, match="native limit is 70 bytes"):
+        validate_runtime_root(running)

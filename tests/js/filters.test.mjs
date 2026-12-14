@@ -74,9 +74,9 @@ test("matchesQuery requires every term", () => {
 
 test("filterRuns matches run id, mode and truncation", () => {
   const rows = [
-    { run_id: "a".repeat(32), mode: "native", experiment_id: "e", error: null, truncated: false },
-    { run_id: "b".repeat(32), mode: null, experiment_id: "f", error: null, truncated: true },
-    { run_id: "c".repeat(32), mode: null, experiment_id: "g", error: "integrity_error" },
+    { run_id: "a".repeat(32), mode: "native", bench_id: "e", error: null, truncated: false },
+    { run_id: "b".repeat(32), mode: null, bench_id: "f", error: null, truncated: true },
+    { run_id: "c".repeat(32), mode: null, bench_id: "g", error: "integrity_error" },
   ];
   assert.deepEqual(
     filterRuns(rows, "native").map((row) => row.run_id),

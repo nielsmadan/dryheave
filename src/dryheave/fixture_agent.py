@@ -1,10 +1,10 @@
 from collections.abc import Mapping
 from pathlib import Path
 
+from dryheave.bench_models import FixtureTurn
 from dryheave.drivers.fake import FakeEventSource, FakeTerminal
 from dryheave.drivers.models import LaunchObservation, NativeEvent, Screen
 from dryheave.errors import InputError
-from dryheave.experiment_models import FixtureTurn
 from dryheave.filesystem import atomic_write
 from dryheave.models import AgentKind
 from dryheave.profile_models import LaunchPlan
