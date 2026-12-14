@@ -477,6 +477,20 @@ export function chipTitle(label, value, names) {
 
 export const OUTCOME_MARKS = { pass: "✓", fail: "✗", indeterminate: "?" };
 
+export const REPORT_WORDS = {
+  unmet: "not met",
+  disputed: "conflicting",
+  indeterminate: "no verdict",
+  all_met: "all met",
+  budget_exhausted: "budget exhausted",
+  phase_unreached: "phase not reached",
+  grading_error: "grading error",
+};
+
+export function reportWord(value) {
+  return Object.hasOwn(REPORT_WORDS, value) ? REPORT_WORDS[value] : value;
+}
+
 export const OUTCOME_CLASSES = { pass: "pass", fail: "fail", indeterminate: "" };
 
 export const DONE_CHECK_MARKS = { passed: "✓", failed: "✗", unavailable: "?" };
@@ -484,8 +498,8 @@ export const DONE_CHECK_MARKS = { passed: "✓", failed: "✗", unavailable: "?"
 export const DONE_CHECK_CLASSES = { passed: "pass", failed: "fail", unavailable: "unavailable" };
 
 export const TOPLINE_LEGEND =
-  "Outcome comes from final grading: ✓ every must criterion met, ✗ a must criterion unmet at the end, " +
-  "? indeterminate (disputed, unclear, a phase never reached, or a grading error); variant rows " +
+  "Outcome comes from final grading: ✓ every must criterion met, ✗ a must criterion not met at the end, " +
+  "? no verdict (conflicting, unclear, a phase never reached, or a grading error); variant rows " +
   "count passes, unaided score and nudge rounds over counted attempts. Unaided score is the mean " +
   "credit over the must criteria the " +
   "user did not volunteer: 1 unprompted, 0.75 mentioned by the user in a reply, 0.25 nudged " +
@@ -493,8 +507,8 @@ export const TOPLINE_LEGEND =
   "nudge), 0 missed. Turns, time, tokens and cost are the agent's alone, without the simulated user and the " +
   "judge, and time excludes done checks; tokens include cache reads and writes, and cost is an " +
   "API list-price estimate. Right first time is the first done check's result (✓ passed, ✗ failed, " +
-  "? unavailable, – no done check); nudge rounds count rounds in which the user pointed out unmet " +
-  "criteria; follow-ups shows delivered over declared follow-ups, off when follow-ups are off, or – without done checks. " +
+  "? unavailable, – no done check); nudge rounds count rounds in which the user pointed out " +
+  "criteria not met; follow-ups shows delivered over declared follow-ups, off when follow-ups are off, or – without done checks. " +
   "Variant rows average the attempts below them; retried attempts are left out.";
 
 export function formatDuration(value) {

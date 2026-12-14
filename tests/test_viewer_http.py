@@ -534,7 +534,7 @@ def test_review_route_serves_the_three_lanes(served):
         "rejection": None,
         "done_check_id": None,
         "call_ids": [],
-        "facts": [],
+        "criteria": [],
         "detail": "simulated_user_stop",
     }
     assert lanes["gaps"]["graded"] is True
@@ -545,7 +545,7 @@ def test_review_route_serves_the_three_lanes(served):
 @pytest.mark.integration
 def test_red_green_routes_serve_run_and_case_scopes(store, graded_benchmark, tmp_path):
     folder = case_folder(store, graded_benchmark.cases[0], tmp_path / "cases" / "graded")
-    red_green_id = run_red_green(store, folder, {})
+    red_green_id = run_red_green(store, folder, {}, inherited={})
     case_id = freeze_case(store, folder, {}, name="graded")
     summary = run_bench(
         store,

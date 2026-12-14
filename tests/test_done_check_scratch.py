@@ -16,7 +16,7 @@ def report(stopped):
 
 
 def test_only_dryheave_cleanup_records_decide_and_agent_files_are_ignored(tmp_path):
-    criterion = tmp_path / "verifiers" / "facts" / "punctuation" / "final"
+    criterion = tmp_path / "verifiers" / "criteria" / "punctuation" / "final"
     record(criterion / "punctuation-evidence" / "000003-cleanup.json", report(True))
     record(tmp_path / "judge" / "j-1" / "000002-cleanup.json", report(True))
     record(criterion / "workspace" / "000001-cleanup.json", "[1, 2]")

@@ -22,16 +22,17 @@ from dryheave.errors import CancelledError, InputError, NotFoundError
 from dryheave.filesystem import atomic_write, read_bytes
 from dryheave.journals import RunStore
 from dryheave.judges import (
-    FactJudgeInput,
-    FactJudgeResponse,
-    FactJudgment,
-    fact_judge_recipe,
+    CriterionJudgeInput,
+    CriterionJudgeResponse,
+    CriterionJudgment,
+    criterion_judge_recipe,
     fit_transcript,
-    invoke_fact_judge,
+    invoke_criterion_judge,
     judge_criterion,
     settled_judgment,
 )
 from dryheave.models import Name, ObjectId, ObjectKind, RunId, StrictModel
+from dryheave.result_models import report_word
 from dryheave.role_calls import (
     CallContext,
     fit_nudges_to_budget,
@@ -62,7 +63,7 @@ class ReplayOutput(StrictModel):
     status: str
     error: str | None = None
     decision: SimulatedUserDecision | None = None
-    judgments: tuple[FactJudgment, ...] = ()
+    judgments: tuple[CriterionJudgment, ...] = ()
 
 
 class ReplayedCall(StrictModel):
@@ -230,8 +231,8 @@ def simulated_user_request(
 
 
 def done_check_judge_request(
-    stored: FactJudgeInput, overrides: ReplayOverrides, max_input_bytes: int
-) -> FactJudgeInput:
+    stored: CriterionJudgeInput, overrides: ReplayOverrides, max_input_bytes: int
+) -> CriterionJudgeInput:
     request = stored
     case = overrides.case
     if case is not None:
@@ -250,7 +251,9 @@ def done_check_judge_request(
                 ),
             }
         )
-    return fit_transcript(parse_model(canonical_json(request), FactJudgeInput), max_input_bytes)
+    return fit_transcript(
+        parse_model(canonical_json(request), CriterionJudgeInput), max_input_bytes
+    )
 
 
 def _old_output(stored: StoredCall) -> ReplayOutput:
@@ -264,7 +267,7 @@ def _old_output(stored: StoredCall) -> ReplayOutput:
             error=call.error,
             judgments=tuple(
                 settled_judgment(item)
-                for item in parse_model(response, FactJudgeResponse).judgments
+                for item in parse_model(response, CriterionJudgeResponse).judgments
             ),
         )
     return ReplayOutput(status=call.status, error=call.error)
@@ -296,7 +299,7 @@ def _context(
 class PreparedCall:
     stored: StoredCall
     recipe: RoleRecipe
-    request: SimulatedUserInput | FactJudgeInput
+    request: SimulatedUserInput | CriterionJudgeInput
 
 
 def _prepare(stored: StoredCall, roles: ReplayRoles, overrides: ReplayOverrides) -> PreparedCall:
@@ -312,8 +315,8 @@ def _prepare(stored: StoredCall, roles: ReplayRoles, overrides: ReplayOverrides)
         )
     if roles.done_check_judge is None:
         raise InputError("The bench has no done-check judge to replay this call with.")
-    judged = parse_model(content, FactJudgeInput)
-    recipe = fact_judge_recipe(roles.done_check_judge, len(judged.criteria))
+    judged = parse_model(content, CriterionJudgeInput)
+    recipe = criterion_judge_recipe(roles.done_check_judge, len(judged.criteria))
     return PreparedCall(
         stored, recipe, done_check_judge_request(judged, overrides, recipe.budget.max_input_bytes)
     )
@@ -332,7 +335,7 @@ def _send(
         call = invoke_role(recipe, request, artifacts, context)
         return call, ReplayOutput(status=call.status, error=call.error, decision=call.decision)
     artifacts = ArtifactWriter(root / "judge", budget.max_input_bytes + 8 * budget.max_output_bytes)
-    call, judgments = invoke_fact_judge(
+    call, judgments = invoke_criterion_judge(
         recipe, request, artifacts, _context(recipe, 0, root / "runtime", inherited, cancelled)
     )
     return call, ReplayOutput(status=call.status, error=call.error, judgments=judgments)
@@ -452,7 +455,7 @@ def _judgment_lines(output: ReplayOutput) -> list[str]:
     return [
         head,
         *(
-            f"        {item.criterion_id}: {item.verdict} — {item.observation}"
+            f"        {item.criterion_id}: {report_word(item.verdict)} — {item.observation}"
             for item in output.judgments
         ),
     ]

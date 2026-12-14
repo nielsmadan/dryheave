@@ -35,19 +35,19 @@ def test_owned_workspace_nested_in_source_and_mentions_are_not_reads():
             kind="tool", data={"name": "Read", "input": {"file_path": "/source-sibling/file"}}
         ),
     )
-    findings, mentions = _access_findings(events, ("/source",), workspace, "a" * 64)
+    findings, mentions = _access_findings(events, ("/source",), (workspace,), "a" * 64)
     assert (findings, mentions) == ((), 1)
     observed = NativeEvent(
         kind="tool", data={"name": "Read", "input": {"file_path": "../../../../solution.py"}}
     )
-    findings, mentions = _access_findings((observed,), ("/source",), workspace, "a" * 64)
+    findings, mentions = _access_findings((observed,), ("/source",), (workspace,), "a" * 64)
     assert findings[0].rule_id == "forbidden-read-observed"
     assert findings[0].confidence == "suspected"
     transcript = NativeEvent(
         kind="tool", data={"name": "read_file", "arguments": {"path": "/transcripts/source.jsonl"}}
     )
     assert (
-        _access_findings((transcript,), (), workspace, digest(b"/transcripts/source.jsonl"))[0][
+        _access_findings((transcript,), (), (workspace,), digest(b"/transcripts/source.jsonl"))[0][
             0
         ].confidence
         == "suspected"
@@ -111,3 +111,49 @@ def test_suspicion_review_retains_original_finding_and_cannot_override_corruptio
     ).write_bytes(b"tampered")
     with pytest.raises(IntegrityError):
         review_cheat_finding(store, summary.run_id, original.attempt_id, review)
+
+
+@pytest.mark.integration
+def test_a_moved_run_that_read_old_store_and_case_folder_files_still_gets_findings(
+    store, graded_benchmark, tmp_path, monkeypatch
+):
+    from dryheave.storage import ObjectStore
+
+    case_id = store.resolve(graded_benchmark.cases[0])
+    store.set_alias("greeting", case_id)
+    blob = store.object_path(case_id) / "blobs" / store.get(case_id).files["graders/hidden.py"]
+    cases_dir = tmp_path / "cases"
+    folder_read = cases_dir / "greeting" / "solution.patch"
+    enter = FixtureTerminal.enter
+
+    def record_access(terminal):
+        enter(terminal)
+        if terminal.enters != 1:
+            return
+        for path in (blob, folder_read):
+            terminal.source.batches[-1].insert(
+                0,
+                NativeEvent(
+                    kind="tool",
+                    session_id="fixture-root",
+                    data={"name": "Read", "input": {"file_path": str(path)}},
+                ),
+            )
+
+    monkeypatch.setattr(FixtureTerminal, "enter", record_access)
+    summary = run_bench(
+        store,
+        create_bench(store, graded_benchmark),
+        options=RunOptions(mode="offline-fixture"),
+        host=HOST,
+        cases_dir=cases_dir,
+    )
+    moved = ObjectStore(store.root.rename(tmp_path / "moved"))
+
+    grading = load_grading(moved, grade_run(moved, summary.run_id)[0])
+
+    assert [item.rule_id for item in grading.cheat_check.findings] == [
+        "forbidden-read-observed",
+        "forbidden-read-observed",
+    ]
+    assert grading.counted is False

@@ -12,11 +12,14 @@ from pathlib import Path
 
 import pytest
 
+from dryheave.baseline_tiers import tier_table
 from dryheave.cli import _global_arguments, build_parser
+from dryheave.commands import SKILLS, CommandRegistry, agent_commands
 from dryheave.errors import ConflictError, InputError, LockBusyError, PathError
 from dryheave.filesystem import directory_fd
 from dryheave.skills import (
     OWNER_FILE,
+    RETIRED_SKILL_NAMES,
     SKILL_NAMES,
     bundled_skill,
     list_skills,
@@ -41,29 +44,83 @@ def test_packaged_skill_resources_have_matching_frontmatter_and_workflows():
         bundled_skill("../other")
 
 
-def test_process_skills_describe_baseline_budget_judge_and_checkpoint_keys():
-    case = bundled_skill("dryheave-case").decode()
+def _flat(name: str) -> str:
+    return " ".join(bundled_skill(name).decode().split())
+
+
+def test_skills_teach_the_pass_fail_principle_baseline_loop_and_closing_steps():
+    case = _flat("dryheave-create-case")
     for phrase in (
-        "--variant baseline=",
-        "--budget-from-baseline BASELINE_RUN",
-        "case red-green cases/NAME --judge MODEL[@EFFORT]",
-        "`commit_paths`",
-        "`git_commit`",
-        "case: red-green NAME",
-        "`commit.state`",
-        "dryheave transcript BASELINE_RUN",
-        "--all-simulated-user --voice NEW_NAME",
+        "An agent fails a run only when it cannot do the task at all within its budget.",
+        "Every `must` has `user_knows`",
+        "dryheave case red-green cases/NAME --judge MODEL[@EFFORT] --json",
+        "`/dryheave-run-baseline`",
     ):
         assert phrase in case
-    results = bundled_skill("dryheave-results").decode()
-    for phrase in ("unaided_score", "`mentioned`", "`nudged`", "`indeterminate`", "baseline (n=1)"):
-        assert phrase in results
-    voice = bundled_skill("dryheave-voice-profile").decode()
+    baseline = _flat("dryheave-run-baseline")
+    for phrase in (
+        "dryheave baseline NAME --agent AGENT --json",
+        '"Is this you?"',
+        "`right_first_time` is `passed`",
+        '`"baseline": "skipped"`',
+        "No baseline: case untested, default budgets.",
+    ):
+        assert phrase in baseline
+    bench = _flat("dryheave-create-bench")
+    assert "dryheave bench create NAME --case CASE" in bench
+    assert "dryheave bench run NAME --check-only --json" in bench
+    run = _flat("dryheave-run-bench")
+    assert "**Wait for the user's go.**" in run
+    assert (
+        "8. End with the viewer, which shows every variant, attempt and transcript: "
+        "`dryheave view RUN_ID --open`" in run
+    )
+    voice = _flat("dryheave-create-voice")
     assert "Pacing is the harness's job" in voice
-    assert "voice: create NAME" in voice
     assert '"Yes, save and commit"' in voice
-    assert "`/dryheave-collect` in Claude Code" in voice
-    assert "## Finding a first case" in bundled_skill("dryheave-collect").decode()
+    assert "`/dryheave-create-case` in Claude Code" in voice
+
+
+def _taught(text: str) -> set[str]:
+    commands = [
+        [word for word in argv if not word.startswith("-")]
+        for command in documented_commands(text)
+        if (argv := command_argv(command))
+    ]
+    return {" ".join(words[:size]) for words in commands for size in (1, 2)}
+
+
+def test_run_baseline_names_the_tier_models_and_role_defaults_the_package_ships():
+    text = _flat("dryheave-run-baseline")
+    table = tier_table()
+    expected = {
+        *chain.from_iterable(tiers.values() for tiers in table.models.values()),
+        table.roles.simulated_user,
+        table.roles.judge,
+    }
+    assert {model for model in expected if model not in text} == set()
+
+
+def test_every_bare_flag_in_the_skills_exists_on_some_command():
+    options = _option_strings(build_parser())
+    spans = {
+        flag
+        for name in SKILL_NAMES
+        for span in INLINE.findall(bundled_skill(name).decode())
+        for flag in re.findall(r"--[a-z][a-z-]*", span)
+        if flag != "--quick"
+    }
+    assert {flag for flag in spans if flag not in options} == set()
+
+
+def test_each_skill_is_short_and_teaches_every_command_help_agents_lists_for_it():
+    registries: list[CommandRegistry] = []
+    build_parser((registries.append,))
+    assert tuple(f"dryheave-{skill}" for skill in SKILLS) == SKILL_NAMES
+    for skill, commands in agent_commands(registries[0].entries()).items():
+        text = bundled_skill(f"dryheave-{skill}").decode()
+        assert len(text.splitlines()) < 250, skill
+        assert {command.name for command in commands} <= _taught(text), skill
 
 
 def test_bundle_listing_and_missing_target_are_read_only(tmp_path):
@@ -227,20 +284,101 @@ def test_install_refuses_outdated_owned_skills_without_overwriting(tmp_path, mon
     assert (target / name / "SKILL.md").read_bytes() == old
 
 
-def test_update_upgrades_three_owned_skills_and_installs_new_bundle_names(tmp_path, monkeypatch):
-    target = tmp_path / "skills"
-    old_names = ("dryheave-collect", "dryheave-case", "dryheave-results")
-    contents = {name: bundled_skill(name) + b"\nPrevious bundle bytes.\n" for name in old_names}
+def _install_retired(target: Path, monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]) -> None:
     with monkeypatch.context() as context:
-        context.setattr("dryheave.skills.bundled_skill", contents.__getitem__)
-        manage_skills("install", target, old_names)
+        context.setattr("dryheave.skills.SKILL_NAMES", names)
+        context.setattr("dryheave.skills.bundled_skill", lambda name: f"Old {name}.\n".encode())
+        manage_skills("install", target, names)
+
+
+def test_refresh_removes_unedited_retired_skills_and_installs_the_new_ones(tmp_path, monkeypatch):
+    target = tmp_path / "skills"
+    _install_retired(target, monkeypatch, RETIRED_SKILL_NAMES)
     (target / "personal-notes").write_text("Preserve unrelated user file")
+    refresh = refresh_skills(target)
+    assert refresh.removed == RETIRED_SKILL_NAMES
+    assert refresh.changed == SKILL_NAMES
+    assert refresh.conflicts == ()
+    assert {path.name for path in target.iterdir()} == {*SKILL_NAMES, "personal-notes"}
+    assert refresh.removed_paths == tuple(target / name for name in RETIRED_SKILL_NAMES)
+    assert refresh_skills(target).removed == ()
+
+
+def test_refresh_keeps_and_reports_an_edited_retired_skill(tmp_path, monkeypatch):
+    target = tmp_path / "skills"
+    edited, unedited = RETIRED_SKILL_NAMES[:2]
+    _install_retired(target, monkeypatch, (edited, unedited))
+    (target / edited / "SKILL.md").write_bytes(b"My own notes")
+    refresh = refresh_skills(target)
+    assert refresh.removed == (unedited,)
+    [conflict] = refresh.conflicts
+    assert conflict.name == edited
+    assert conflict.reason.startswith("edited or extended after install; review it and delete it")
+    assert conflict.retired
+    assert (target / edited / "SKILL.md").read_bytes() == b"My own notes"
+    assert not (target / unedited).exists()
+
+
+def test_refresh_keeps_a_retired_skill_with_an_extra_user_file(tmp_path, monkeypatch):
+    target = tmp_path / "skills"
+    name = RETIRED_SKILL_NAMES[0]
+    _install_retired(target, monkeypatch, (name,))
+    (target / name / "notes.md").write_text("mine")
+    refresh = refresh_skills(target)
+    assert refresh.removed == ()
+    assert [conflict.name for conflict in refresh.conflicts] == [name]
+    assert (target / name / "notes.md").read_text() == "mine"
+    assert (target / name / "SKILL.md").is_file()
+
+
+def test_refresh_leaves_a_symlinked_retired_folder_alone(tmp_path, monkeypatch):
+    target = tmp_path / "skills"
+    name = RETIRED_SKILL_NAMES[0]
+    _install_retired(target, monkeypatch, (name,))
+    saved = tmp_path / "saved"
+    (target / name).rename(saved)
+    (target / name).symlink_to(saved, target_is_directory=True)
+    refresh = refresh_skills(target)
+    assert (refresh.removed, refresh.conflicts) == ((), ())
+    assert (saved / "SKILL.md").is_file()
+    assert (target / name).is_symlink()
+
+
+def test_update_without_names_retires_old_skills_and_reports_them(tmp_path, monkeypatch):
+    target = tmp_path / "skills"
+    edited, unedited = RETIRED_SKILL_NAMES[:2]
+    _install_retired(target, monkeypatch, (edited, unedited))
+    (target / edited / "SKILL.md").write_bytes(b"My own notes")
+    manage_skills("install", target)
     result = manage_skills("update", target)
-    assert result["skills"] == list(SKILL_NAMES)
-    assert [item["status"] for item in list_skills(target)["skills"]] == ["current"] * len(
-        SKILL_NAMES
-    )
-    assert (target / "personal-notes").read_text() == "Preserve unrelated user file"
+    assert (result["retired"], result["kept_retired"]) == ([unedited], [edited])
+    assert not (target / unedited).exists()
+    assert (target / edited / "SKILL.md").read_bytes() == b"My own notes"
+    named = manage_skills("update", target, (SKILL_NAMES[0],))
+    assert "retired" not in named
+
+
+def test_refresh_leaves_a_foreign_folder_with_a_retired_name_alone(tmp_path):
+    target = tmp_path / "skills"
+    foreign = target / RETIRED_SKILL_NAMES[0]
+    foreign.mkdir(parents=True)
+    (foreign / "SKILL.md").write_bytes(b"Someone else's skill")
+    (target / RETIRED_SKILL_NAMES[1]).write_bytes(b"A file, not a folder")
+    refresh = refresh_skills(target)
+    assert (refresh.removed, refresh.conflicts, refresh.changed) == ((), (), SKILL_NAMES)
+    assert (foreign / "SKILL.md").read_bytes() == b"Someone else's skill"
+    assert (target / RETIRED_SKILL_NAMES[1]).read_bytes() == b"A file, not a folder"
+
+
+def test_refresh_reports_a_busy_target_before_removing_retired_skills(tmp_path, monkeypatch):
+    target = tmp_path / "skills"
+    _install_retired(target, monkeypatch, RETIRED_SKILL_NAMES[:1])
+    with directory_fd(target) as descriptor:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        refresh = refresh_skills(target)
+    assert refresh.error is not None
+    assert "already running" in refresh.error
+    assert (target / RETIRED_SKILL_NAMES[0] / "SKILL.md").is_file()
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -331,7 +469,7 @@ def parse_documented(command: str):
 
 DOCUMENTS = {
     "README.md": README.read_text(),
-    "real-workflow.md": (ROOT / "src/dryheave/resources/examples/real-workflow.md").read_text(),
+    "real-bench.md": (ROOT / "src/dryheave/resources/examples/real-bench.md").read_text(),
     **{path.name: path.read_text() for path in sorted((ROOT / "docs/user").glob("*.md"))},
     **{name: bundled_skill(name).decode() for name in SKILL_NAMES},
 }
@@ -344,21 +482,25 @@ DOCUMENTED = [
 
 def test_placeholder_scheme_fills_capitals_and_angle_names_with_one_or_a_choice():
     namespace = parse_documented(
-        "dryheave bench my-case --variant baseline=MODEL[@EFFORT] --budget-from-baseline <RUN> "
+        "dryheave bench create my-bench --case <CASE> --variant baseline=MODEL[@EFFORT] "
         "--judge MODEL --repetitions N"
     )
     assert (
         namespace.command,
+        namespace.bench_command,
+        namespace.case,
         namespace.variant,
-        namespace.budget_from_baseline,
+        namespace.judge,
         namespace.repetitions,
     ) == (
         "bench",
+        "create",
+        ["1"],
         ["baseline=1"],
         "1",
         1,
     )
-    assert parse_documented("dryheave collect select NAME FILE FILE --agent AGENT").agent == "codex"
+    assert parse_documented("dryheave logs pick NAME FILE FILE --agent AGENT").agent == "codex"
 
 
 def test_abbreviated_and_unknown_flags_are_rejected():
@@ -374,7 +516,9 @@ def test_continued_fenced_lines_and_shell_tails_are_one_command():
 
 def test_documents_name_the_commands_the_process_relies_on():
     named = {
-        " ".join(argv[:2]) if argv[0] in {"case", "voice", "store"} else argv[0]
+        " ".join(argv[: 3 if argv[0] == "advanced" else 2])
+        if argv[0] in {"case", "voice", "advanced"}
+        else argv[0]
         for command in dict.fromkeys(
             command for text in DOCUMENTS.values() for command in documented_commands(text)
         )
@@ -382,12 +526,12 @@ def test_documents_name_the_commands_the_process_relies_on():
     }
     assert {
         "init",
-        "voice create",
+        "voice save",
         "case draft",
-        "case validate",
+        "case check",
         "case freeze",
         "case red-green",
-        "store alias",
+        "advanced store alias",
         "bench",
         "transcript",
         "replay",

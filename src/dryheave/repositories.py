@@ -535,8 +535,9 @@ def _verify_pack_closure(git: Git, commit: str) -> None:
 
 
 def load_repository(store: ObjectStore, reference: str) -> RepositorySnapshot:
-    snapshot = store.load(reference, RepositorySnapshot, kind=ObjectKind.REPOSITORY)
-    manifest = store.get(reference, kind=ObjectKind.REPOSITORY)
+    snapshot, manifest = store.load_with_manifest(
+        reference, RepositorySnapshot, kind=ObjectKind.REPOSITORY
+    )
     expected = {snapshot.archive_file, snapshot.pack_file}
     if snapshot.patch_file:
         expected.add(snapshot.patch_file)

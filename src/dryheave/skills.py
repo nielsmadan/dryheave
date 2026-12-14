@@ -1,6 +1,8 @@
 import fcntl
 import hashlib
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib.resources import files
 from pathlib import Path
 from typing import Literal
@@ -12,30 +14,22 @@ from dryheave.errors import ConflictError, DryheaveError, InputError, LockBusyEr
 from dryheave.filesystem import atomic_write, directory_fd, directory_names, read_bytes
 from dryheave.models import ObjectId, StrictModel
 from dryheave.serialization import parse_model
-
-SKILL_NAMES = (
-    "dryheave-collect",
-    "dryheave-case",
-    "dryheave-results",
-    "dryheave-voice-profile",
-    "dryheave-generate-problem",
-    "dryheave-agent-profile",
+from dryheave.skill_names import (
+    RETIRED_SKILL_NAMES,
+    SKILL_NAMES,
+    RetiredSkillName,
+    SkillName,
 )
+
 OWNER_FILE = ".dryheave-owned.json"
+RETIRED_KEPT = "edited or extended after install; review it and delete it"
 SKILL_LIMIT = 1024 * 1024
 
 
 class SkillOwnership(StrictModel):
     schema_version: Literal[1]
     owner: Literal["dryheave"]
-    name: Literal[
-        "dryheave-collect",
-        "dryheave-case",
-        "dryheave-results",
-        "dryheave-voice-profile",
-        "dryheave-generate-problem",
-        "dryheave-agent-profile",
-    ]
+    name: SkillName | RetiredSkillName
     version: str = Field(min_length=1, max_length=100)
     files: dict[Literal["SKILL.md"], ObjectId] = Field(min_length=1, max_length=1)
 
@@ -75,7 +69,10 @@ def _status(target: Path, name: str, present: set[str]) -> dict[str, JsonValue]:
     expected = hashlib.sha256(bundled_skill(name)).hexdigest()
     result: dict[str, JsonValue] = {"name": name, "version": VERSION, "sha256": expected}
     if name not in present:
-        return result | {"status": "missing", "action": "Run skills install with this target."}
+        return result | {
+            "status": "missing",
+            "action": "Run dryheave advanced skills install with this target.",
+        }
     try:
         ownership = _owned(target / name, name)
     except (DryheaveError, OSError, ValueError) as error:
@@ -84,7 +81,9 @@ def _status(target: Path, name: str, present: set[str]) -> dict[str, JsonValue]:
     return result | {
         "status": "current" if current else "outdated",
         "installed_version": ownership.version,
-        "action": "No action needed." if current else "Run skills update with this target.",
+        "action": "No action needed."
+        if current
+        else "Run dryheave advanced skills update with this target.",
     }
 
 
@@ -131,14 +130,9 @@ def _remove_skill(target: Path, name: str, descriptor: int) -> None:
     os.fsync(descriptor)
 
 
-def manage_skills(
-    action: Literal["install", "update", "uninstall"], target: Path, names: tuple[str, ...] = ()
-) -> dict[str, JsonValue]:
-    selected = names or SKILL_NAMES
-    if len(set(selected)) != len(selected) or any(name not in SKILL_NAMES for name in selected):
-        raise InputError("Select distinct bundled skill names from skills list.")
-    target = _target(target)
-    with directory_fd(target, create=action == "install") as descriptor:
+@contextmanager
+def _locked(target: Path, *, create: bool = False) -> Iterator[int]:
+    with directory_fd(target, create=create) as descriptor:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
@@ -146,40 +140,63 @@ def manage_skills(
                 f"Skill maintenance is already running; retry after it finishes: {target}"
             ) from error
         try:
-            present = set(os.listdir(descriptor))
-            for name in selected:
-                if action == "uninstall" or name in present:
-                    ownership = _owned(target / name, name)
-                    if action == "install" and (
-                        ownership.version != VERSION
-                        or ownership.files["SKILL.md"]
-                        != hashlib.sha256(bundled_skill(name)).hexdigest()
-                    ):
-                        raise ConflictError(
-                            f"Owned skill is outdated; run skills update: {target / name}"
-                        )
-            for name in selected:
-                if action == "install" and name in present:
-                    continue
-                if action == "uninstall":
-                    _remove_skill(target, name, descriptor)
-                else:
-                    if name not in present:
-                        os.mkdir(name, mode=0o700, dir_fd=descriptor)
-                    _write_skill(target / name, name, replace=action == "update")
+            yield descriptor
         finally:
             fcntl.flock(descriptor, fcntl.LOCK_UN)
-    return {"action": action, "target": str(target), "skills": list(selected), "version": VERSION}
+
+
+def manage_skills(
+    action: Literal["install", "update", "uninstall"], target: Path, names: tuple[str, ...] = ()
+) -> dict[str, JsonValue]:
+    selected = names or SKILL_NAMES
+    if len(set(selected)) != len(selected) or any(name not in SKILL_NAMES for name in selected):
+        raise InputError("Select distinct bundled skill names from advanced skills list.")
+    target = _target(target)
+    retired, kept = retire_skills(target) if action == "update" and not names else ((), ())
+    with _locked(target, create=action == "install") as descriptor:
+        present = set(os.listdir(descriptor))
+        for name in selected:
+            if action == "uninstall" or name in present:
+                ownership = _owned(target / name, name)
+                if action == "install" and (
+                    ownership.version != VERSION
+                    or ownership.files["SKILL.md"]
+                    != hashlib.sha256(bundled_skill(name)).hexdigest()
+                ):
+                    raise ConflictError(
+                        f"Owned skill is outdated; run dryheave advanced skills update: {target / name}"
+                    )
+        for name in selected:
+            if action == "install" and name in present:
+                continue
+            if action == "uninstall":
+                _remove_skill(target, name, descriptor)
+            else:
+                if name not in present:
+                    os.mkdir(name, mode=0o700, dir_fd=descriptor)
+                _write_skill(target / name, name, replace=action == "update")
+    result: dict[str, JsonValue] = {
+        "action": action,
+        "target": str(target),
+        "skills": list(selected),
+        "version": VERSION,
+    }
+    if retired or kept:
+        result["retired"] = list(retired)
+        result["kept_retired"] = [conflict.name for conflict in kept]
+    return result
 
 
 class SkillConflict(StrictModel):
     name: str
     reason: str
+    retired: bool = False
 
 
 class SkillRefresh(StrictModel):
     target: Path
     changed: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
     conflicts: tuple[SkillConflict, ...] = ()
     error: str | None = None
 
@@ -200,6 +217,40 @@ class SkillRefresh(StrictModel):
     def changed_paths(self) -> tuple[Path, ...]:
         return tuple(self.target / name for name in self.changed)
 
+    @property
+    def removed_paths(self) -> tuple[Path, ...]:
+        return tuple(self.target / name for name in self.removed)
+
+
+def _retire(target: Path, name: str, descriptor: int) -> SkillConflict | bool:
+    try:
+        owned = OWNER_FILE in directory_names(target / name)
+    except PathError:
+        owned = False
+    if not owned:
+        return False
+    try:
+        _owned(target / name, name)
+    except (DryheaveError, OSError, ValueError) as error:
+        return SkillConflict(name=name, reason=f"{RETIRED_KEPT}: {error}", retired=True)
+    _remove_skill(target, name, descriptor)
+    return True
+
+
+def retire_skills(target: Path) -> tuple[tuple[str, ...], tuple[SkillConflict, ...]]:
+    try:
+        present = directory_names(target)
+    except FileNotFoundError:
+        return (), ()
+    retired = [name for name in RETIRED_SKILL_NAMES if name in present]
+    if not retired:
+        return (), ()
+    with _locked(target) as descriptor:
+        outcomes = {name: _retire(target, name, descriptor) for name in retired}
+    removed = tuple(name for name, outcome in outcomes.items() if outcome is True)
+    kept = tuple(outcome for outcome in outcomes.values() if isinstance(outcome, SkillConflict))
+    return removed, kept
+
 
 def refresh_skills(target: Path) -> SkillRefresh:
     try:
@@ -213,8 +264,11 @@ def refresh_skills(target: Path) -> SkillRefresh:
             for name, item in statuses.items()
             if item["status"] == "conflict"
         )
+        removed, kept = retire_skills(target)
         if stale:
             manage_skills("update" if target.is_dir() else "install", target, stale)
     except (DryheaveError, OSError) as error:
         return SkillRefresh(target=target, error=str(error))
-    return SkillRefresh(target=target, changed=stale, conflicts=conflicts)
+    return SkillRefresh(
+        target=target, changed=stale, removed=removed, conflicts=(*conflicts, *kept)
+    )

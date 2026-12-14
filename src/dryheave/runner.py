@@ -30,17 +30,23 @@ from dryheave.models import AgentKind, ObjectKind, TrialStage
 from dryheave.native_recovery import reconcile_store_ownership
 from dryheave.profile_models import LiveConfigManifest, NativeRecipe
 from dryheave.profiles import load_profile
+from dryheave.red_green_models import RedGreenRecord
 from dryheave.runner_attempt import TrialExecution
-from dryheave.runner_models import CapturedAttempt, RunOptions, RunSummary
+from dryheave.runner_models import CapturedAttempt, RunBudget, RunOptions, RunSummary
 from dryheave.runner_recovery import recover_attempt
 from dryheave.runner_state import ExecutionJournal
 from dryheave.storage import ObjectStore
 
 
 def load_capture(store: ObjectStore, reference: str) -> CapturedAttempt:
-    identifier = store.resolve(reference)
-    captured = store.load(identifier, CapturedAttempt, kind=ObjectKind.CAPTURE)
-    manifest = store.get(identifier, kind=ObjectKind.CAPTURE)
+    with store.verified_once():
+        return _load_capture(store, store.resolve(reference))
+
+
+def _load_capture(store: ObjectStore, identifier: str) -> CapturedAttempt:
+    captured, manifest = store.load_with_manifest(
+        identifier, CapturedAttempt, kind=ObjectKind.CAPTURE
+    )
     if manifest.references != (captured.bench_id,):
         raise InputError("Captured attempt must reference its exact frozen bench.")
     bench = load_bench(store, captured.bench_id)
@@ -65,7 +71,7 @@ def load_capture(store: ObjectStore, reference: str) -> CapturedAttempt:
         if entry.blob not in blobs:
             raise InputError("Capture blob map omits a declared file.")
         if len(blobs[entry.blob]) != entry.size:
-            raise InputError("Captured file size differs from its declared size.")
+            raise InputError("Saved file size differs from its declared size.")
     if any(not name.startswith("evidence/") for name in captured.evidence_files):
         raise InputError("Captured evidence requires its dedicated blob namespace.")
     for name in (captured.workspace.patch_file, captured.workspace.git_inventory_file):
@@ -204,6 +210,77 @@ def cancellation_signals(cancelled: threading.Event) -> Iterator[None]:
             signal.signal(kind, handler)
 
 
+def _host_paths(options: RunOptions) -> RunOptions:
+    return options.model_copy(update={"runtime_root": None, "transport": None})
+
+
+def case_folders(store: ObjectStore, bench: FrozenBench, cases_dir: Path | None) -> tuple[str, ...]:
+    if cases_dir is None:
+        return ()
+    names = {
+        name: identifier
+        for name, identifier in store.aliases().items()
+        if identifier in bench.case_ids and "/" not in name
+    }
+    for identifier in bench.case_ids:
+        red_green = load_frozen_case(store, identifier).red_green_id
+        if red_green is not None:
+            names[store.load(red_green, RedGreenRecord, kind=ObjectKind.RED_GREEN).case_name] = (
+                identifier
+            )
+    return tuple(str(cases_dir.absolute() / name) for name in sorted(names))
+
+
+def _advanced_expressible(options: RunOptions) -> bool:
+    plain = RunOptions(
+        mode=options.mode,
+        strict=options.strict,
+        follow_ups=options.follow_ups,
+        budget=RunBudget(max_done_checks=options.budget.max_done_checks),
+    )
+    return _host_paths(options) == _host_paths(plain)
+
+
+def _resume_advice(options: RunOptions) -> str:
+    if _advanced_expressible(options):
+        return (
+            "resume it here with `dryheave advanced run --resume RUN --runtime-root PATH "
+            "--tui-test PATH`, repeating the options it started with"
+        )
+    return (
+        "resume it with `dryheave bench run NAME` for the bench that started it, which passes "
+        "the runtime root and tui-test itself; `advanced run --resume` cannot express its "
+        "budget and baseline options"
+    )
+
+
+def _resume_differs_advice() -> str:
+    return (
+        "Resume it with the command and options that started it, or pass --new-run to "
+        "`dryheave bench run` to start a fresh run."
+    )
+
+
+def _resume_options(execution: ExecutionJournal, options: RunOptions | None) -> RunOptions | None:
+    if execution.options is None:
+        execution.configure(_options(options or RunOptions()))
+        return None
+    if options is None:
+        if execution.options.mode == "native" and execution.host_paths_moved():
+            raise InputError(
+                f"Run {execution.journal.metadata.run_id} was started under another store; "
+                f"{_resume_advice(execution.options)}."
+            )
+        return None
+    supplied = _options(options)
+    if _host_paths(execution.options) != _host_paths(supplied):
+        raise InputError(
+            f"Resume cannot change frozen run execution options of run "
+            f"{execution.journal.metadata.run_id}. {_resume_differs_advice()}"
+        )
+    return supplied
+
+
 def run_bench(  # noqa: PLR0913
     store: ObjectStore,
     reference: str | None = None,
@@ -213,6 +290,7 @@ def run_bench(  # noqa: PLR0913
     options: RunOptions | None = None,
     cancelled: threading.Event | None = None,
     host: HostContext,
+    cases_dir: Path | None = None,
 ) -> RunSummary:
     identifier = store.resolve(reference) if reference is not None else None
     if resume is None:
@@ -230,11 +308,12 @@ def run_bench(  # noqa: PLR0913
     cancelled = cancelled or threading.Event()
     with RunStore(store.root).open(resume, bench_id=identifier) as journal:
         execution = ExecutionJournal(journal)
-        if execution.options is None:
-            execution.configure(_options(options or RunOptions()))
-        elif options is not None and execution.options != _options(options):
-            raise InputError("Resume cannot change frozen run execution options.")
+        supplied = _resume_options(execution, options)
         with store.native_lock(), cancellation_signals(cancelled):
+            execution.locate(
+                runtime_root=supplied.runtime_root if supplied else None,
+                transport=supplied.transport if supplied else None,
+            )
             reconcile_store_ownership(store, execution)
             try:
                 bench = load_bench(store, journal.metadata.bench_id)
@@ -253,6 +332,7 @@ def run_bench(  # noqa: PLR0913
                             )
                         )
                 raise
+            execution.locate(case_folders=case_folders(store, bench, cases_dir) or None)
             manifests = _prepare_live_config(store, execution, bench, host)
             if AgentKind.CODEX in manifests and execution.options is not None:
                 require_snapshot_skills(

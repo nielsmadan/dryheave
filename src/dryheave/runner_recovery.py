@@ -1,4 +1,3 @@
-from pathlib import Path
 from uuid import uuid4
 
 from dryheave.attempt_layout import RECOVERY_TERMINAL
@@ -64,12 +63,21 @@ def _drain(execution: TrialExecution) -> None:
             }
         )
         return
+    config = execution.journal.rebase(execution.state, plan.config_roots["config"])
+    if config is None:
+        execution.cleanup = execution.cleanup.model_copy(
+            update={
+                "logs_drained": False,
+                "errors": (*execution.cleanup.errors, "recovery_log_root_outside_store"),
+            }
+        )
+        return
     try:
         artifacts = ArtifactWriter(
             execution.root / RECOVERY_TERMINAL / uuid4().hex, 64 * 1024 * 1024
         )
         source = NativeLogSource(
-            native_log_root(Path(plan.config_roots["config"]), plan.agent),
+            native_log_root(config, plan.agent),
             plan.agent,
             artifacts,
             include_existing=True,

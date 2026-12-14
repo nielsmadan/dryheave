@@ -23,14 +23,14 @@ from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import DryheaveError, InputError
 from dryheave.filesystem import ensure_directory
 from dryheave.judges import (
-    FACT_OBSERVATION_CHARACTERS,
+    CRITERION_OBSERVATION_CHARACTERS,
+    CriterionJudgment,
     DoneCheck,
-    FactJudgment,
     TranscriptEntry,
-    fact_judge_recipe,
-    fact_projection,
+    criterion_judge_recipe,
+    criterion_projection,
     fit_transcript,
-    invoke_fact_judge,
+    invoke_criterion_judge,
     judge_files,
 )
 from dryheave.models import StrictModel
@@ -288,16 +288,16 @@ def _execution_details(execution: CheckExecution) -> str:
 
 
 def _observation(text: str) -> str:
-    if len(text) <= FACT_OBSERVATION_CHARACTERS:
+    if len(text) <= CRITERION_OBSERVATION_CHARACTERS:
         return text
-    return text[: FACT_OBSERVATION_CHARACTERS - 1] + "…"
+    return text[: CRITERION_OBSERVATION_CHARACTERS - 1] + "…"
 
 
-def verifier_judgment(item: GradedCriterion, execution: CheckExecution) -> FactJudgment:
+def verifier_judgment(item: GradedCriterion, execution: CheckExecution) -> CriterionJudgment:
     verdict = verifier_verdict(execution)
     category = _outcome_category(verdict, execution)
     wanted = item.criterion.user_knows
-    return FactJudgment(
+    return CriterionJudgment(
         criterion_id=item.criterion.id,
         verdict=verdict or "unclear",
         observation=_observation(f"{wanted} ({category})" if wanted else f"verifier {category}"),
@@ -310,7 +310,7 @@ def _verify(
     private: Path,
     criteria: tuple[GradedCriterion, ...],
     snapshot: tuple[SavedFiles, dict[str, bytes]],
-) -> tuple[dict[str, FactJudgment], tuple[str, ...]]:
+) -> tuple[dict[str, CriterionJudgment], tuple[str, ...]]:
     if not criteria:
         return {}, ()
     capture, blobs = snapshot
@@ -351,12 +351,12 @@ def _judge_call(
     criteria: tuple[GradedCriterion, ...],
     snapshot: tuple[SavedFiles, dict[str, bytes]],
     attempt: str,
-) -> tuple[RoleCall, dict[str, FactJudgment]]:
+) -> tuple[RoleCall, dict[str, CriterionJudgment]]:
     if request.recipe is None:
         raise _Unavailable("no_done_check_judge")
-    recipe = fact_judge_recipe(request.recipe, len(criteria))
+    recipe = criterion_judge_recipe(request.recipe, len(criteria))
     judge_input = fit_transcript(
-        fact_projection(
+        criterion_projection(
             request.case.frozen.case,
             criteria,
             judge_files(snapshot[0].files, snapshot[1]),
@@ -372,7 +372,7 @@ def _judge_call(
         private / "judge" / context.call_id,
         recipe.budget.max_input_bytes + 8 * recipe.budget.max_output_bytes,
     )
-    call, judgments = invoke_fact_judge(recipe, judge_input, artifacts, context)
+    call, judgments = invoke_criterion_judge(recipe, judge_input, artifacts, context)
     _retain(artifacts.root, request.retained / private.name / "judge" / context.call_id)
     if call.cleanup is not None and not call.cleanup.known_writers_stopped:
         raise _Unavailable("judge_cleanup_failed", (call,))
@@ -385,9 +385,9 @@ def _judge(
     private: Path,
     criteria: tuple[GradedCriterion, ...],
     snapshot: tuple[SavedFiles, dict[str, bytes]],
-) -> tuple[tuple[RoleCall, ...], dict[str, FactJudgment]]:
+) -> tuple[tuple[RoleCall, ...], dict[str, CriterionJudgment]]:
     calls: list[RoleCall] = []
-    judged: dict[str, FactJudgment] | None = None
+    judged: dict[str, CriterionJudgment] | None = None
     for attempt in range(JUDGE_ATTEMPTS):
         _available(request, tuple(calls))
         try:

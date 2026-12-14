@@ -12,7 +12,7 @@ from conftest import Terminal, fake_commands
 from dryheave.cli import main
 from dryheave.processes import CommandResult
 from dryheave.skills import OWNER_FILE, SKILL_NAMES, bundled_skill
-from dryheave.workspace_cli import transport_action
+from dryheave.workspace_cli import should_confirm_folder, transport_action
 from dryheave.workspaces import CONFIG_FILE
 
 FOUND = shutil.which
@@ -132,7 +132,7 @@ def test_init_installs_the_skills_and_commits_the_workspace(
 ):
     root = tmp_path / "ws"
     data = init(capsys, root, "--runtime-root", str(short_runtime), "--git-commit", mode)
-    installed = {"changed": list(SKILL_NAMES), "conflicts": [], "error": None}
+    installed = {"changed": list(SKILL_NAMES), "removed": [], "conflicts": [], "error": None}
     assert data["skill_installs"] == [
         {"target": str(root / ".agents/skills")} | installed,
         {"target": str(root / ".claude/skills")} | installed,
@@ -144,8 +144,8 @@ def test_init_installs_the_skills_and_commits_the_workspace(
     )
     committed = git_output(root, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
     assert {".gitignore", CONFIG_FILE} < set(committed)
-    assert ".agents/skills/dryheave-voice-profile/SKILL.md" in committed
-    assert ".claude/skills/dryheave-voice-profile/SKILL.md" in committed
+    assert ".agents/skills/dryheave-create-voice/SKILL.md" in committed
+    assert ".claude/skills/dryheave-create-voice/SKILL.md" in committed
     assert git_output(root, "status", "--porcelain") == ""
 
 
@@ -157,7 +157,7 @@ def test_init_with_commits_off_installs_the_skills_but_commits_nothing(
     data = init(capsys, root, "--runtime-root", str(short_runtime), "--git-commit", "off")
     assert data["git_commit"] == "off"
     assert "commit" not in data
-    assert (root / ".claude/skills/dryheave-voice-profile/SKILL.md").is_file()
+    assert (root / ".claude/skills/dryheave-create-voice/SKILL.md").is_file()
     status = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=root, check=False)
     assert status.returncode != 0
 
@@ -168,7 +168,7 @@ def test_rerunning_init_keeps_the_history_and_current_skills(
 ):
     root = tmp_path / "ws"
     init(capsys, root, "--runtime-root", str(short_runtime), "--git-commit", "ask")
-    skill = root / ".agents/skills/dryheave-voice-profile/SKILL.md"
+    skill = root / ".agents/skills/dryheave-create-voice/SKILL.md"
     written = skill.stat().st_mtime_ns
     again = init(capsys, root)
     assert again["message"] == "workspace: update"
@@ -191,10 +191,10 @@ def test_rerunning_init_in_auto_mode_commits_the_skills_it_updated(
 ):
     root = tmp_path / "ws"
     init(capsys, root, "--runtime-root", str(short_runtime), "--git-commit", "auto")
-    age_skill(root / ".agents/skills/dryheave-case")
+    age_skill(root / ".agents/skills/dryheave-create-case")
     git_output(root, "commit", "-qam", "older dryheave")
     again = init(capsys, root)
-    assert again["commit_paths"] == [".agents/skills/dryheave-case"]
+    assert again["commit_paths"] == [".agents/skills/dryheave-create-case"]
     assert again["commit"]["state"] == "committed"
     assert git_output(root, "log", "-1", "--format=%s") == "workspace: update\n"
     assert git_output(root, "status", "--porcelain") == ""
@@ -205,19 +205,19 @@ def test_init_reports_a_skill_it_cannot_install_and_still_commits_the_rest(
     tmp_path, short_runtime, capsys, git_identity
 ):
     root = tmp_path / "ws"
-    foreign = root / ".claude/skills/dryheave-collect"
+    foreign = root / ".claude/skills/dryheave-run-bench"
     foreign.mkdir(parents=True)
     (foreign / "SKILL.md").write_text("mine\n")
     data = init(capsys, root, "--runtime-root", str(short_runtime), "--git-commit", "ask")
     agents, claude = data["skill_installs"]
     assert agents["conflicts"] == []
-    assert [item["name"] for item in claude["conflicts"]] == ["dryheave-collect"]
+    assert [item["name"] for item in claude["conflicts"]] == ["dryheave-run-bench"]
     assert "Foreign skill directory" in claude["conflicts"][0]["reason"]
     assert (foreign / "SKILL.md").read_text() == "mine\n"
     committed = git_output(root, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
-    assert ".agents/skills/dryheave-collect/SKILL.md" in committed
-    assert ".claude/skills/dryheave-case/SKILL.md" in committed
-    assert ".claude/skills/dryheave-collect/SKILL.md" not in committed
+    assert ".agents/skills/dryheave-run-bench/SKILL.md" in committed
+    assert ".claude/skills/dryheave-create-case/SKILL.md" in committed
+    assert ".claude/skills/dryheave-run-bench/SKILL.md" not in committed
 
 
 @pytest.mark.integration
@@ -233,7 +233,7 @@ def test_init_reports_a_skill_folder_it_cannot_use_and_commits_the_other(
     assert claude["error"]
     assert claude["changed"] == []
     committed = git_output(root, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
-    assert ".agents/skills/dryheave-case/SKILL.md" in committed
+    assert ".agents/skills/dryheave-create-case/SKILL.md" in committed
     assert (root / ".claude/skills").read_text() == "not a folder\n"
 
 
@@ -248,7 +248,7 @@ def test_init_leaves_a_skill_folder_git_ignores_out_of_the_first_commit(
     assert data["commit"]["state"] == "committed"
     assert data["ignored_paths"] == [f".claude/skills/{name}" for name in SKILL_NAMES]
     committed = git_output(root, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
-    assert ".agents/skills/dryheave-case/SKILL.md" in committed
+    assert ".agents/skills/dryheave-create-case/SKILL.md" in committed
 
 
 def update(capsys, *arguments):
@@ -265,7 +265,7 @@ def test_update_refreshes_outdated_skills_and_gitignore_and_lists_them_to_commit
     root = tmp_path / "ws"
     workspace_data = init(capsys, root, "--runtime-root", str(short_runtime), "--git-commit", "ask")
     expected = (root / ".gitignore").read_text().splitlines()
-    age_skill(root / ".agents/skills/dryheave-collect")
+    age_skill(root / ".agents/skills/dryheave-run-bench")
     (root / ".gitignore").write_text(".dryheave/\n")
     git_output(root, "commit", "-qam", "older dryheave")
     monkeypatch.chdir(root / ".agents")
@@ -273,12 +273,12 @@ def test_update_refreshes_outdated_skills_and_gitignore_and_lists_them_to_commit
     assert data["updated"] is True
     assert data["path"] == workspace_data["path"]
     assert [".dryheave/", *data["gitignore_added"]] == expected
-    assert [item["changed"] for item in data["skill_installs"]] == [["dryheave-collect"], []]
-    assert data["commit_paths"] == [".gitignore", ".agents/skills/dryheave-collect"]
+    assert [item["changed"] for item in data["skill_installs"]] == [["dryheave-run-bench"], []]
+    assert data["commit_paths"] == [".gitignore", ".agents/skills/dryheave-run-bench"]
     assert data["message"] == "workspace: update"
     assert "commit" not in data
-    skill = root / ".agents/skills/dryheave-collect/SKILL.md"
-    assert skill.read_bytes() == bundled_skill("dryheave-collect")
+    skill = root / ".agents/skills/dryheave-run-bench/SKILL.md"
+    assert skill.read_bytes() == bundled_skill("dryheave-run-bench")
     assert len(git_output(root, "log", "--format=%H").splitlines()) == 2
     again = json.loads(update(capsys, "--json"))["data"]
     assert again["updated"] is False
@@ -291,8 +291,8 @@ def test_update_in_auto_mode_commits_only_what_it_changed_and_leaves_edits_alone
 ):
     root = tmp_path / "ws"
     init(capsys, root, "--runtime-root", str(short_runtime), "--git-commit", "auto")
-    age_skill(root / ".claude/skills/dryheave-case")
-    edited = root / ".agents/skills/dryheave-results/SKILL.md"
+    age_skill(root / ".claude/skills/dryheave-create-case")
+    edited = root / ".agents/skills/dryheave-explain-results/SKILL.md"
     edited.write_text("my notes\n")
     git_output(root, "commit", "-qam", "older dryheave")
     (root / "notes.txt").write_text("mine\n")
@@ -302,16 +302,58 @@ def test_update_in_auto_mode_commits_only_what_it_changed_and_leaves_edits_alone
     assert lines[:3] == [
         f"Workspace partly updated: {root.resolve()}",
         "  skills    .agents/skills: current",
-        "            .claude/skills: updated dryheave-case",
+        "            .claude/skills: updated dryheave-create-case",
     ]
-    assert lines[3].startswith("            dryheave-results not updated in .agents/skills: ")
+    assert lines[3].startswith(
+        "            dryheave-explain-results not updated in .agents/skills: "
+    )
     assert lines[-1] == f"  git       committed {sha} workspace: update"
     assert edited.read_text() == "my notes\n"
     assert git_output(root, "show", "--name-only", "--format=", "HEAD").splitlines() == [
-        ".claude/skills/dryheave-case/.dryheave-owned.json",
-        ".claude/skills/dryheave-case/SKILL.md",
+        ".claude/skills/dryheave-create-case/.dryheave-owned.json",
+        ".claude/skills/dryheave-create-case/SKILL.md",
     ]
     assert git_output(root, "status", "--porcelain") == "?? notes.txt\n"
+
+
+def plant_retired(skill: Path, text: str) -> None:
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(text)
+    owner = {
+        "schema_version": 1,
+        "owner": "dryheave",
+        "name": skill.name,
+        "version": "0.1.0",
+        "files": {"SKILL.md": hashlib.sha256(text.encode()).hexdigest()},
+    }
+    (skill / OWNER_FILE).write_text(json.dumps(owner))
+
+
+@pytest.mark.integration
+def test_update_removes_unedited_retired_skills_commits_that_and_keeps_edited_ones(
+    tmp_path, short_runtime, capsys, git_identity, monkeypatch
+):
+    root = tmp_path / "ws"
+    init(capsys, root, "--runtime-root", str(short_runtime), "--git-commit", "auto")
+    plant_retired(root / ".agents/skills/dryheave-case", "Old case skill.\n")
+    plant_retired(root / ".claude/skills/dryheave-collect", "Old collect skill.\n")
+    (root / ".claude/skills/dryheave-collect/SKILL.md").write_text("my notes\n")
+    plant_retired(root / ".claude/skills/dryheave-results", "Never committed.\n")
+    git_output(root, "add", ".agents/skills/dryheave-case", ".claude/skills/dryheave-collect")
+    git_output(root, "commit", "-qm", "older dryheave")
+    monkeypatch.chdir(root)
+    data = json.loads(update(capsys, "--json"))["data"]
+    agents, claude = data["skill_installs"]
+    assert (agents["removed"], claude["removed"]) == (["dryheave-case"], ["dryheave-results"])
+    assert [item["name"] for item in claude["conflicts"]] == ["dryheave-collect"]
+    assert data["commit"]["state"] == "committed"
+    assert data["commit_paths"] == [".agents/skills/dryheave-case"]
+    assert git_output(root, "show", "--name-status", "--format=", "HEAD").splitlines() == [
+        "D\t.agents/skills/dryheave-case/.dryheave-owned.json",
+        "D\t.agents/skills/dryheave-case/SKILL.md",
+    ]
+    assert (root / ".claude/skills/dryheave-collect/SKILL.md").read_text() == "my notes\n"
+    assert not (root / ".claude/skills/dryheave-results").exists()
 
 
 @pytest.mark.integration
@@ -360,8 +402,8 @@ def test_init_prints_a_summary_and_the_next_steps_without_json(
         "  skills    installed in .agents/skills and .claude/skills",
     ]
     assert "  1. cd ws\n" in out
-    assert "Claude Code   /dryheave-voice-profile" in out
-    assert "Codex         $dryheave-voice-profile" in out
+    assert "Claude Code   /dryheave-create-voice" in out
+    assert "Codex         $dryheave-create-voice" in out
 
 
 def test_init_accepts_a_directory_that_already_holds_objects_or_runs_folders(
@@ -626,3 +668,161 @@ def test_the_transport_action_prefers_explicit_then_usable_then_install_then_ask
         transport_action(explicit=explicit, usable=usable, install=install, interactive=interactive)
         == action
     )
+
+
+def non_empty_folder(tmp_path):
+    target = tmp_path / "ws"
+    target.mkdir()
+    (target / "notes.txt").write_text("keep\n")
+    return target
+
+
+def folder_snapshot(root):
+    return {
+        str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def folder_init_args(target, short_runtime, *arguments):
+    return [
+        "init",
+        str(target),
+        "--runtime-root",
+        str(short_runtime),
+        "--git-commit",
+        "off",
+        "--tui-test",
+        "/opt/tui-test",
+        *arguments,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("has_entries", "has_config", "interactive", "json_output", "expected"),
+    [
+        (True, False, True, False, True),
+        (False, False, True, False, False),
+        (True, True, True, False, False),
+        (True, False, False, False, False),
+        (True, False, True, True, False),
+    ],
+)
+def test_should_confirm_folder_only_for_a_non_empty_unconfigured_terminal_folder(
+    has_entries, has_config, interactive, json_output, expected
+):
+    assert (
+        should_confirm_folder(
+            has_entries=has_entries,
+            has_config=has_config,
+            interactive=interactive,
+            json_output=json_output,
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize("answer", ["y\n", "YES\n"])
+def test_init_in_a_non_empty_folder_on_a_terminal_creates_the_workspace_after_yes(
+    tmp_path, short_runtime, monkeypatch, answer
+):
+    target = non_empty_folder(tmp_path)
+    prompt, _ = on_terminal(monkeypatch, answer)
+    assert main(folder_init_args(target, short_runtime)) == 0
+    shown = prompt.getvalue()
+    assert f"{target} is not empty. init will add dryheave.toml" in shown
+    assert shown.endswith("Continue? [y/N] ")
+    assert (target / CONFIG_FILE).is_file()
+    assert (target / "notes.txt").read_text() == "keep\n"
+
+
+@pytest.mark.parametrize("answer", ["n\n", "\n", "maybe\n", ""])
+def test_init_in_a_non_empty_folder_leaves_it_untouched_after_anything_but_yes(
+    tmp_path, short_runtime, monkeypatch, answer
+):
+    target = non_empty_folder(tmp_path)
+    before = folder_snapshot(target)
+    on_terminal(monkeypatch, answer)
+    assert main(folder_init_args(target, short_runtime)) != 0
+    assert folder_snapshot(target) == before
+    assert not short_runtime.exists()
+
+
+def test_init_in_a_non_empty_folder_off_a_terminal_creates_without_asking(
+    tmp_path, short_runtime, monkeypatch, capsys
+):
+    target = non_empty_folder(tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert main(folder_init_args(target, short_runtime)) == 0
+    assert "Continue?" not in capsys.readouterr().err
+    assert (target / CONFIG_FILE).is_file()
+
+
+def test_init_json_in_a_non_empty_folder_on_a_terminal_creates_without_asking(
+    tmp_path, short_runtime, monkeypatch
+):
+    target = non_empty_folder(tmp_path)
+    prompt, _ = on_terminal(monkeypatch, "n\n")
+    assert main(folder_init_args(target, short_runtime, "--json")) == 0
+    assert "Continue?" not in prompt.getvalue()
+    assert (target / CONFIG_FILE).is_file()
+
+
+def test_init_in_an_empty_or_new_folder_on_a_terminal_never_asks(
+    tmp_path, short_runtime, monkeypatch
+):
+    (tmp_path / "empty").mkdir()
+    prompt, _ = on_terminal(monkeypatch, "n\n")
+    assert main(folder_init_args(tmp_path / "empty", short_runtime)) == 0
+    assert main(folder_init_args(tmp_path / "new", short_runtime / "second")) == 0
+    assert "Continue?" not in prompt.getvalue()
+
+
+def test_init_in_a_configured_folder_on_a_terminal_never_asks(tmp_path, short_runtime, monkeypatch):
+    target = non_empty_folder(tmp_path)
+    assert main(folder_init_args(target, short_runtime, "--json")) == 0
+    prompt, _ = on_terminal(monkeypatch, "n\n")
+    assert main(folder_init_args(target, short_runtime)) == 0
+    assert "Continue?" not in prompt.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("entries", "prompts"),
+    [
+        ([".git"], False),
+        ([".DS_Store"], False),
+        ([".git", ".DS_Store"], False),
+        ([".git", "notes.txt"], True),
+    ],
+)
+def test_init_ignores_git_and_ds_store_when_deciding_a_folder_is_not_empty(
+    tmp_path, short_runtime, monkeypatch, entries, prompts
+):
+    target = tmp_path / "ws"
+    target.mkdir()
+    for name in entries:
+        if name == ".git":
+            (target / name).mkdir()
+        else:
+            (target / name).write_text("x\n")
+    prompt, _ = on_terminal(monkeypatch, "y\n")
+    assert main(folder_init_args(target, short_runtime)) == 0
+    assert ("Continue? [y/N] " in prompt.getvalue()) is prompts
+    assert (target / CONFIG_FILE).is_file()
+
+
+def test_ctrl_c_at_the_non_empty_folder_prompt_cancels_without_writing(
+    tmp_path, short_runtime, monkeypatch
+):
+    target = non_empty_folder(tmp_path)
+    before = folder_snapshot(target)
+    prompt, _ = on_terminal(monkeypatch, "")
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sys.stdin, "readline", interrupt)
+    assert main(folder_init_args(target, short_runtime)) == 130
+    assert "Continue? [y/N] " in prompt.getvalue()
+    assert folder_snapshot(target) == before
+    assert not short_runtime.exists()

@@ -96,6 +96,10 @@ class Workspace:
         return self.root / "cases"
 
     @property
+    def benches_dir(self) -> Path:
+        return self.root / "benches"
+
+    @property
     def reports_dir(self) -> Path:
         return self.root / "reports"
 
@@ -130,7 +134,7 @@ def validate_runtime_root(path: Path) -> None:
             f"Runtime root {path.absolute()} needs {length} bytes including its 10-character "
             f"child; the native limit is {MAX_RUNTIME_PATH_BYTES} bytes. "
             "Use init --runtime-root /short/new-directory, edit runtime in dryheave.toml, "
-            "or supply run --runtime-root /short/directory."
+            "or supply advanced run --runtime-root /short/directory."
         )
 
 

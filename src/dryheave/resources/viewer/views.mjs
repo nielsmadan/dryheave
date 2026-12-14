@@ -6,6 +6,7 @@ import {
   OUTCOME_CLASSES,
   OUTCOME_MARKS,
   TOPLINE_LEGEND,
+  reportWord,
   UNKNOWN,
   describeCheatCheck,
   describeRedGreen,
@@ -136,9 +137,9 @@ function groupCard(group) {
     note(describeSpend(group), "note spend"),
     definitions(groupDefinitions(group)),
     reasons.length === 0
-      ? note("No exclusion reasons recorded for this group.")
+      ? note("No reasons recorded for attempts that were not counted.")
       : table(
-          "Exclusion reasons",
+          "Not counted reasons",
           ["Reason", "Attempts"],
           reasons.map(([reason, count]) => [reason, String(count)]),
         ),
@@ -291,7 +292,7 @@ function resultsSummaryTable(groups) {
 
 function counts(values) {
   const entries = Object.entries(values ?? {}).sort((left, right) => (left[0] < right[0] ? -1 : 1));
-  return entries.length === 0 ? "none" : entries.map(([key, value]) => `${key} ${value}`).join(", ");
+  return entries.length === 0 ? "none" : entries.map(([key, value]) => `${reportWord(key)} ${value}`).join(", ");
 }
 
 function phaseNudgeRounds(rounds) {
@@ -303,23 +304,23 @@ function phaseNudgeRounds(rounds) {
     .join("; ");
 }
 
-function factGroupColumn(facts) {
-  if (!facts) {
+function creditColumn(credit) {
+  if (!credit) {
     return [UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN];
   }
-  const reasons = Object.keys(facts.outcome_reasons ?? {}).length > 0 ? ` (${counts(facts.outcome_reasons)})` : "";
+  const reasons = Object.keys(credit.outcome_reasons ?? {}).length > 0 ? ` (${counts(credit.outcome_reasons)})` : "";
   return [
-    `${counts(facts.outcomes)}${reasons}`,
-    facts.pass_rate === null ? UNKNOWN : formatRate(facts.pass_rate),
-    formatDistribution(facts.unaided_score),
-    formatDistribution(facts.nudge_rounds, (value) => formatNumber(value, 0)),
-    formatCount(facts.unreached_attempts),
-    formatCount(facts.other_problems ?? 0),
+    `${counts(credit.outcomes)}${reasons}`,
+    credit.pass_rate === null ? UNKNOWN : formatRate(credit.pass_rate),
+    formatDistribution(credit.unaided_score),
+    formatDistribution(credit.nudge_rounds, (value) => formatNumber(value, 0)),
+    formatCount(credit.unreached_attempts),
+    formatCount(credit.other_problems ?? 0),
   ];
 }
 
-function factCell(facts, caseId, criterionId) {
-  const row = (facts?.facts ?? []).find(
+function creditCell(credit, caseId, criterionId) {
+  const row = (credit?.criteria ?? []).find(
     (item) => item.case_id === caseId && item.criterion_id === criterionId,
   );
   if (!row) {
@@ -331,37 +332,37 @@ function factCell(facts, caseId, criterionId) {
     `nudged in ${row.nudged_rate === null ? UNKNOWN : formatRate(row.nudged_rate)}`,
     `right first time met ${row.right_first_time_met_rate === null ? "no done check" : formatRate(row.right_first_time_met_rate)}`,
     `regressions ${row.regressions}`,
-    `disputed ${row.disputed}, unclear ${row.unclear}`,
+    `conflicting ${row.disputed}, unclear ${row.unclear}`,
   ].join(" · ");
 }
 
-function factsResultsTables(groups, labels) {
-  const columns = groups.map((group) => factGroupColumn(group.facts));
+function creditResultsTables(groups, labels) {
+  const columns = groups.map((group) => creditColumn(group.credit));
   const measures = ["Outcomes", "Pass rate", "Unaided score", "Nudge rounds", "Phases unreached", "Other problems"];
   const keys = new Map();
   for (const group of groups) {
-    for (const item of group.facts?.facts ?? []) {
+    for (const item of group.credit?.criteria ?? []) {
       keys.set(`${item.case_id}\u0000${item.criterion_id}`, item);
     }
   }
   const rows = [...keys.values()];
   return [
     table(
-      "Outcomes over the latest attempt per trial; unaided score, nudge rounds and facts over counted attempts.",
+      "Outcomes over the latest attempt per trial; unaided score, nudge rounds and criteria over counted attempts.",
       ["Measure", ...groups.map(groupLabel)],
       measures.map((label, index) => [label, ...columns.map((column) => column[index])]),
     ),
     rows.length === 0
-      ? note("No fact results are retained for any variant.")
+      ? note("No credit results are retained for any variant.")
       : table(
-          "Per fact: final verdicts, how each met fact was reached, how often the simulated user nudged it, and whether it was right first time.",
+          "Per criterion: final verdicts, how each met criterion was reached, how often the simulated user nudged it, and whether it was right first time.",
           ["Case", "Criterion", "Kind", "Phase", ...groups.map(groupLabel)],
           rows.map((item) => [
             caseLink(item.case_id, labelNames(labels, item.case_id)),
             item.criterion_id,
             mustLabel(item.must),
             item.phase ?? "–",
-            ...groups.map((group) => factCell(group.facts, item.case_id, item.criterion_id)),
+            ...groups.map((group) => creditCell(group.credit, item.case_id, item.criterion_id)),
           ]),
         ),
   ];
@@ -432,7 +433,7 @@ function outcomeCell(outcome, reason) {
   if (!outcome) {
     return toplineCell("–");
   }
-  const text = `${OUTCOME_MARKS[outcome] ?? "?"}${reason && outcome !== "pass" ? ` ${reason}` : ""}`;
+  const text = `${OUTCOME_MARKS[outcome] ?? "?"}${reason && outcome !== "pass" ? ` ${reportWord(reason)}` : ""}`;
   return toplineCell(text, `check ${OUTCOME_CLASSES[outcome] ?? ""}`.trim());
 }
 
@@ -487,6 +488,8 @@ function budgetText(budget) {
   return `${budget.max_turns} turns, ${budget.max_user_replies} simulated user replies, ${budget.max_done_checks} done checks`;
 }
 
+const NO_BASELINE = "No baseline: case untested, default budgets.";
+
 function baselineRow(baseline) {
   const topline = baseline?.group?.topline;
   if (!topline) {
@@ -494,7 +497,9 @@ function baselineRow(baseline) {
   }
   return [
     el("tr", { className: "variant" }, [
-      toplineCell(`${baseline.label} · baseline · budget ${budgetText(baseline.budget)}`),
+      toplineCell(
+        `${baseline.label} · baseline for case ${shortId(baseline.case_id, 8)} · budget ${budgetText(baseline.budget)}`,
+      ),
       groupOutcomeCell(topline.passes ?? 0, topline.graded ?? 0),
       unaidedScoreCell(topline.unaided_score),
       turnsCell(topline.turns),
@@ -557,7 +562,7 @@ function toplineTable(report) {
       ),
     ];
   });
-  rows.push(...baselineRow(report.baseline));
+  rows.push(...(report.baselines ?? []).flatMap(baselineRow));
   return el("div", { className: "scroller" }, [
     el("table", { className: "topline" }, [
       el("caption", { text: "Per variant and attempt, agent only." }),
@@ -573,12 +578,15 @@ export function resultsView(report, labels) {
     return [stateCard("empty", "This report has no variant groups to compare.")];
   }
   const topline = toplineTable(report);
+  const skipped = (report.skipped_baselines ?? []).map((caseId) =>
+    note(`${NO_BASELINE} (case ${shortId(caseId, 8)})`),
+  );
   return [
-    topline ? section("Summary", [topline, note(TOPLINE_LEGEND)]) : null,
+    topline ? section("Summary", [topline, note(TOPLINE_LEGEND), ...skipped]) : null,
     section("Results", [
       resultsSummaryTable(groups),
     ]),
-    section("Facts", factsResultsTables(groups, labels)),
+    section("Credit by criterion", creditResultsTables(groups, labels)),
     section("Criteria", [criteriaResultsTable(groups, labels)]),
     section("Metrics", [metricsResultsTable(groups, labels)]),
   ];
@@ -637,8 +645,8 @@ function attemptOutcome(result) {
     return "no grading";
   }
   return result.outcome_reason && result.outcome !== "pass"
-    ? `${result.outcome} (${result.outcome_reason})`
-    : result.outcome ?? UNKNOWN;
+    ? `${reportWord(result.outcome)} (${reportWord(result.outcome_reason)})`
+    : result.outcome ? reportWord(result.outcome) : UNKNOWN;
 }
 
 function criterionRole(criterion) {
@@ -676,7 +684,7 @@ function criteriaCard(result, reasoning) {
         criterion.source,
         criterionRole(criterion),
         criterion.outcome,
-        criterion.verdict ?? "–",
+        criterion.verdict ? reportWord(criterion.verdict) : "–",
         criterion.score === null ? UNKNOWN : formatNumber(criterion.score, 3),
         describeRedGreen(criterion.red_green),
         criterion.error ?? "none",
@@ -702,17 +710,17 @@ function criteriaCard(result, reasoning) {
   ]);
 }
 
-function factsCard(result) {
+function creditCard(result) {
   const graded = (result?.criteria ?? []).filter((item) => item.verdict);
-  const account = result?.fact_account ?? null;
+  const account = result?.criterion_account ?? null;
   if (!result || (graded.length === 0 && !account)) {
-    return section("Facts", [note("No fact results are retained for this attempt.")]);
+    return section("Credit", [note("No criterion results are retained for this attempt.")]);
   }
-  const progress = new Map((account?.facts ?? []).map((item) => [item.criterion_id, item]));
+  const progress = new Map((account?.criteria ?? []).map((item) => [item.criterion_id, item]));
   const verdicts = new Map(graded.map((item) => [item.criterion_id, item]));
   const ids = [...new Set([...verdicts.keys(), ...progress.keys()])];
   const list = (values) => (values && values.length > 0 ? values.join(", ") : "none");
-  return section("Facts", [
+  return section("Credit", [
     definitions([
       ["Outcome", attemptOutcome(result)],
       ["Unaided score", account?.unaided_score === null || !account ? UNKNOWN : formatNumber(account.unaided_score)],
@@ -723,14 +731,14 @@ function factsCard(result) {
       ["Phases unreached", list(account?.unreached_phases)],
     ]),
     table(
-      "Final verdict, credit, times nudged and right first time per fact.",
-      ["Fact", "Verdict", "Credit", "Nudges", "Right first time", "Observation", "Evidence"],
+      "Final verdict, credit, times nudged and right first time per criterion.",
+      ["Criterion", "Verdict", "Credit", "Nudges", "Right first time", "Observation", "Evidence"],
       ids.map((id) => [
         id,
-        verdicts.get(id)?.verdict ?? "not graded",
+        reportWord(verdicts.get(id)?.verdict ?? "not graded"),
         progress.get(id)?.credit ?? UNKNOWN,
         progress.has(id) ? formatCount(progress.get(id).nudges) : UNKNOWN,
-        progress.has(id) ? progress.get(id).right_first_time ?? "–" : UNKNOWN,
+        progress.has(id) ? reportWord(progress.get(id).right_first_time ?? "–") : UNKNOWN,
         verdicts.get(id)?.observation ?? "",
         verdicts.get(id)?.evidence ?? "",
       ]),
@@ -778,7 +786,7 @@ function feedbackCard(result) {
       ? note("No done-check events are retained for this attempt.")
       : table(
           "Follow-up, done-check, nudge and dialog events in order.",
-          ["ID", "Kind", "Outcome", "Turn", "Unmet facts"],
+          ["ID", "Kind", "Outcome", "Turn", "Criteria not met"],
           feedback.events.map((event) => [
             event.follow_up_id,
             event.kind,
@@ -1098,7 +1106,7 @@ function sceneItem(scene) {
       ["Status", scene.status],
       ["Action", scene.action],
       ["Phase", scene.phase],
-      [scene.kind === "done_check" ? "Unmet" : "Handed", scene.handed],
+      [scene.kind === "done_check" ? "Not met" : "Handed", scene.handed],
       ["Cited", scene.cited],
       ["Rejected", scene.rejection],
       ["Reason", scene.reason],
@@ -1108,12 +1116,12 @@ function sceneItem(scene) {
   if (present(scene.text) !== null) {
     children.push(block(scene.text));
   }
-  if ((scene.facts ?? []).length > 0) {
+  if ((scene.criteria ?? []).length > 0) {
     children.push(
       table(
-        "Each fact's verdict at this done check.",
-        ["Fact", "Verdict", "Observation", "Evidence"],
-        scene.facts.map((fact) => [fact.criterion_id, fact.verdict, fact.observation, fact.evidence]),
+        "Each criterion's verdict at this done check.",
+        ["Criterion", "Verdict", "Observation", "Evidence"],
+        scene.criteria.map((criterion) => [criterion.criterion_id, reportWord(criterion.verdict), criterion.observation, criterion.evidence]),
       ),
     );
   }
@@ -1136,19 +1144,19 @@ function gapsLane(gaps) {
     return note("Not graded yet.");
   }
   const children = [];
-  if (gaps.facts.length > 0) {
+  if (gaps.criteria.length > 0) {
     const log = el("ol", { className: "lane-log" });
-    for (const fact of gaps.facts) {
+    for (const criterion of gaps.criteria) {
       log.append(
         el("li", { className: "turn gap" }, [
-          el("span", { className: "turn-role", text: `${fact.criterion_id} · ${fact.verdict}` }),
+          el("span", { className: "turn-role", text: `${criterion.criterion_id} · ${reportWord(criterion.verdict)}` }),
           filled([
-            ["Kind", mustLabel(fact.must)],
-            ["Phase", fact.phase],
-            ["Graded by", fact.source],
-            ["Wanted", fact.user_knows],
-            ["Saw", fact.observation],
-            ["Evidence", fact.evidence],
+            ["Kind", mustLabel(criterion.must)],
+            ["Phase", criterion.phase],
+            ["Graded by", criterion.source],
+            ["Wanted", criterion.user_knows],
+            ["Saw", criterion.observation],
+            ["Evidence", criterion.evidence],
           ]),
         ]),
       );
@@ -1193,7 +1201,7 @@ function reviewCard(view) {
       ]),
       el("div", { className: "lane" }, [
         heading(4, "Gaps"),
-        note("What was still unmet, unclear or disputed at the end."),
+        note("What was still not met, unclear or conflicting at the end."),
         gapsLane(lanes.gaps),
       ]),
     ]),
@@ -1245,7 +1253,7 @@ export function attemptDetail(attempt, details, labels) {
     ]),
     reviewCard(details.review),
     cheatCheckCard(result),
-    factsCard(result),
+    creditCard(result),
     criteriaCard(result, details.reasoning),
     metricsCard(result),
     feedbackCard(result),
@@ -1339,7 +1347,7 @@ export function compareView(comparison, labels) {
             "After attempt",
             "Before outcome",
             "After outcome",
-            "Fact changes",
+            "Verdict changes",
             "Criterion changes",
           ],
           comparison.pairs.map((pair) => [
@@ -1347,11 +1355,11 @@ export function compareView(comparison, labels) {
             String(pair.repetition),
             pair.before_attempt,
             pair.after_attempt,
-            pair.before_outcome,
-            pair.after_outcome,
-            Object.entries(pair.fact_changes ?? {})
+            reportWord(pair.before_outcome),
+            reportWord(pair.after_outcome),
+            Object.entries(pair.verdict_changes ?? {})
               .sort((left, right) => (left[0] < right[0] ? -1 : 1))
-              .map(([name, [before, after]]) => `${name}: ${before} → ${after}`)
+              .map(([name, [before, after]]) => `${name}: ${reportWord(before)} → ${reportWord(after)}`)
               .join("; ") || "none",
             Object.entries(pair.criterion_changes)
               .sort((left, right) => (left[0] < right[0] ? -1 : 1))
@@ -1452,8 +1460,8 @@ export function caseDetail(view, labels) {
         ? [note("No follow-ups are declared for this case.")]
         : [
             table(
-              "Prompts the simulated user sends once no phase up to the follow-up's phase has an "
-                + "unmet must criterion.",
+              "Prompts the simulated user sends once no phase up to the follow-up's phase has a "
+                + "must criterion not met.",
               ["Follow-up", "Phase", "Sent as", "Prompt"],
               view.follow_ups.map((item) => [
                 item.follow_up_id,

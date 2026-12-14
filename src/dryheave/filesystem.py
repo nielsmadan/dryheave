@@ -4,6 +4,7 @@ import os
 import stat
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
+from itertools import count
 from pathlib import Path
 from uuid import uuid4
 
@@ -200,3 +201,15 @@ def configured_directory(
     environment: Mapping[str, str], variable: str, home: Path | None, default: str
 ) -> Path:
     return expand_home(environment.get(variable) or "~/" + default, home)
+
+
+def same_path(first: str | Path, second: str | Path) -> bool:
+    return os.path.realpath(first) == os.path.realpath(second)
+
+
+def free_path(directory: Path, stem: str, suffix: str = "") -> Path:
+    candidates = (
+        directory / (f"{stem}{suffix}" if number == 1 else f"{stem}-{number}{suffix}")
+        for number in count(1)
+    )
+    return next(path for path in candidates if not path.exists())

@@ -1,8 +1,10 @@
+import shutil
 import signal
 import subprocess
 import sys
 import time
 from contextlib import contextmanager, suppress
+from pathlib import Path
 
 import psutil
 import pytest
@@ -284,6 +286,7 @@ def test_setup_descendant_is_durable_before_cleanup_and_survives_parent_exit(
             "dryheave",
             "--store",
             str(store.root),
+            "advanced",
             "run",
             "--resume",
             run_id,
@@ -380,18 +383,23 @@ def test_reconciliation_stops_every_recorded_identity_across_batches(
             assert {first_identity, second_identity} <= set(cleanup.owned)
 
 
-def _journal_inspection_intent(execution, state, private):
+def _journal_done_check_intent(execution, state, private):
     execution.record(
         state,
         "done-check-intent",
-        {"follow_up_id": "inspect-required", "position": 0, "turn": 1, "private": [str(private)]},
+        {
+            "follow_up_id": "inspect-required",
+            "position": 0,
+            "turn": 1,
+            "private": [f"scratch/{private.name}"],
+        },
     )
 
 
 def test_crash_mid_done_check_recovery_removes_the_scratch_directory(store, benchmark):
     bench_id = create_bench(store, benchmark)
     run_id, attempt_id = _reserve(store, bench_id)
-    private = store.root / "scratch" / "inspection-crash"
+    private = store.root / "scratch" / f"done-check-{'c' * 32}"
     (private / "judge" / "call-1").mkdir(parents=True)
     (private / "judge" / "call-1" / "000001-cleanup.json").write_text(
         CleanupReport(terminal_closed=True, known_writers_stopped=True).model_dump_json()
@@ -399,7 +407,7 @@ def test_crash_mid_done_check_recovery_removes_the_scratch_directory(store, benc
     with RunStore(store.root).open(run_id) as journal:
         execution = ExecutionJournal(journal)
         state = execution.attempts[attempt_id]
-        _journal_inspection_intent(execution, state, private)
+        _journal_done_check_intent(execution, state, private)
         reconcile_execution(execution)
     assert not private.exists()
 
@@ -409,7 +417,7 @@ def test_done_check_scratch_with_a_live_recorded_writer_blocks_until_that_writer
 ):
     bench_id = create_bench(store, benchmark)
     run_id, attempt_id = _reserve(store, bench_id)
-    private = store.root / "scratch" / "inspection-crash"
+    private = store.root / "scratch" / f"done-check-{'c' * 32}"
     (private / "judge" / "call-1").mkdir(parents=True)
     writer = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
@@ -422,7 +430,7 @@ def test_done_check_scratch_with_a_live_recorded_writer_blocks_until_that_writer
         with RunStore(store.root).open(run_id) as journal:
             execution = ExecutionJournal(journal)
             state = execution.attempts[attempt_id]
-            _journal_inspection_intent(execution, state, private)
+            _journal_done_check_intent(execution, state, private)
             with pytest.raises(InputError, match="reconciliation before another agent launch"):
                 reconcile_execution(execution)
             cleanup = ExecutionJournal(journal).cleanup_reports[attempt_id]
@@ -457,3 +465,104 @@ def test_recovery_reconciles_a_leftover_role_runtime_under_roles(store, benchmar
         reconcile_execution(execution)
     assert (runtime / "config").is_dir()
     assert [path.name for path in (runtime / "config").iterdir()] == []
+
+
+def _leave_native_leftovers(store, run, tmp_path, *, bound):
+    from conftest import codex_recipe
+    from dryheave.drivers.artifacts import ArtifactWriter
+    from dryheave.role_runtime import prepare_runtime
+
+    attempt_id = run.attempts[0].attempt_id
+    private = store.root / "scratch" / f"done-check-{'e' * 32}"
+    (private / "judge" / "call-1").mkdir(parents=True)
+    (private / "judge" / "call-1" / "000001-cleanup.json").write_text(
+        CleanupReport(terminal_closed=True, known_writers_stopped=True).model_dump_json()
+    )
+    with RunStore(store.root).open(run.run_id) as journal:
+        execution = ExecutionJournal(journal)
+        state = execution.attempts[attempt_id]
+        runtime = execution.attempt_root(state) / "roles" / "c-1"
+        bindings = prepare_runtime(
+            codex_recipe(("codex",)),
+            runtime,
+            {"SYNTHETIC_AUTH_PATH": str(tmp_path / "unread-credential")},
+            ArtifactWriter(tmp_path / "evidence", 100000),
+        )
+        if not bound:
+            bindings.close()
+        _journal_done_check_intent(execution, state, private)
+    return runtime.relative_to(store.root), private.relative_to(store.root)
+
+
+def _clean(store, run_id):
+    from dryheave.cli import main
+
+    assert main(["--store", str(store.root), "--json", "clean", run_id]) == 0
+
+
+@pytest.mark.integration
+def test_a_moved_native_run_recovers_regrades_and_cleans_in_its_new_place(
+    store, graded_run, tmp_path
+):
+    from dryheave.grading import regrade_run
+    from dryheave.storage import ObjectStore
+
+    runtime, private = _leave_native_leftovers(store, graded_run, tmp_path, bound=True)
+    moved = ObjectStore(store.root.rename(tmp_path / "moved"))
+    workspace = (
+        moved.root / "runs" / graded_run.run_id / "attempts" / graded_run.attempts[0].attempt_id
+    ) / "workspace"
+
+    run_bench(moved, resume=graded_run.run_id, host=HOST)
+    assert not (moved.root / private).exists()
+    assert [path.name for path in (moved.root / runtime / "config").iterdir()] == []
+    _, regraded = regrade_run(moved, graded_run.run_id)
+    _clean(moved, graded_run.run_id)
+
+    assert len(regraded) == 1
+    assert not workspace.exists()
+    events = RunStore(moved.root).inspect(graded_run.run_id).events
+    assert [event.data["store_root"] for event in events if event.event == "run-location"] == [
+        str(moved.root)
+    ]
+
+
+@pytest.mark.integration
+def test_recovering_a_copied_run_leaves_the_original_store_untouched(store, graded_run, tmp_path):
+    from dryheave.grading import regrade_run
+    from dryheave.storage import ObjectStore
+
+    runtime, private = _leave_native_leftovers(store, graded_run, tmp_path, bound=False)
+    sequence = RunStore(store.root).inspect(graded_run.run_id).sequence
+    copy = ObjectStore(Path(shutil.copytree(store.root, tmp_path / "copy", symlinks=True)))
+    attempt = Path("runs", graded_run.run_id, "attempts", graded_run.attempts[0].attempt_id)
+
+    run_bench(copy, resume=graded_run.run_id, host=HOST)
+    regrade_run(copy, graded_run.run_id)
+    _clean(copy, graded_run.run_id)
+
+    assert (copy.root / private).exists() is False
+    assert (copy.root / attempt / "workspace").exists() is False
+    assert [
+        (store.root / path).exists()
+        for path in (private, runtime / "runtime-bindings.json", attempt / "workspace")
+    ] == [True, True, True]
+    assert RunStore(store.root).inspect(graded_run.run_id).sequence == sequence
+
+
+@pytest.mark.integration
+def test_a_copied_run_never_stops_a_process_the_original_recorded(store, benchmark, tmp_path):
+    bench_id = create_bench(store, benchmark)
+    run_id, attempt_id = _reserve(store, bench_id)
+    with _writer(tmp_path) as (_writer_process, identity):
+        with RunStore(store.root).open(run_id) as journal:
+            _record_agent(ExecutionJournal(journal), attempt_id, identity)
+        copy = tmp_path / "copy"
+        shutil.copytree(store.root, copy, symlinks=True)
+        with RunStore(copy).open(run_id) as journal:
+            execution = ExecutionJournal(journal)
+            with pytest.raises(InputError, match="unresolved recorded writers"):
+                reconcile_execution(execution)
+            cleanup = ExecutionJournal(journal).cleanup_reports[attempt_id]
+        assert _alive(identity)
+        assert "recorded_process_outside_store" in cleanup.errors

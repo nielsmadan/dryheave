@@ -143,3 +143,73 @@ def test_regrade_scope_keeps_its_grading_events_apart_from_the_normal_index(stor
         reopened = ExecutionJournal(journal)
         assert reopened.cleanup_reports[state.attempt_id].known_writers_stopped
         assert [call.call_id for call in saved_judge_calls(reopened, state)] == ["j-old"]
+
+
+def test_attempt_paths_are_stored_relative_and_resolve_under_a_moved_run(store, tmp_path):
+    run_id = RunStore(store.root).create("a" * 64)
+    with RunStore(store.root).open(run_id) as journal:
+        state = ExecutionJournal(journal).reserve("trial")
+    moved = tmp_path / "moved" / "store"
+    moved.parent.mkdir()
+    store.root.rename(moved)
+    with RunStore(moved).open(run_id) as journal:
+        execution = ExecutionJournal(journal)
+        restored = execution.attempts[state.attempt_id]
+        original = store.root / "runs" / run_id / "attempts" / state.attempt_id
+
+        assert restored.workspace == f"attempts/{state.attempt_id}/workspace"
+        assert execution.workspace_path(restored) == journal.path / restored.workspace
+        assert execution.original_workspaces(restored) == (
+            original / "workspace",
+            execution.workspace_path(restored),
+        )
+        assert execution.rebase(restored, str(original / "agent-home" / "config")) == (
+            execution.attempt_root(restored) / "agent-home" / "config"
+        )
+        assert execution.rebase(restored, str(tmp_path / "elsewhere" / "config")) is None
+        assert execution.scratch_path(f"scratch/done-check-{'a' * 32}") == (
+            moved / "scratch" / f"done-check-{'a' * 32}"
+        )
+        assert execution.scratch_path(str(store.root / "scratch" / "done-check-x")) is None
+
+
+def test_an_absolute_attempt_workspace_is_refused_on_replay(store):
+    run_id = RunStore(store.root).create("a" * 64)
+    with RunStore(store.root).open(run_id) as journal:
+        state = ExecutionJournal(journal).reserve("trial")
+        journal.append(
+            "attempt-state",
+            state.model_copy(
+                update={"attempt_id": "a-other", "workspace": str(journal.path / state.workspace)}
+            ).model_dump(mode="json", exclude={"owned"}),
+            trial_id=state.trial_id,
+            attempt_id="a-other",
+        )
+    with (
+        RunStore(store.root).open(run_id) as journal,
+        pytest.raises(InputError, match="outside its owned run directory"),
+    ):
+        ExecutionJournal(journal)
+
+
+def test_identities_recorded_under_another_store_root_are_foreign(store, tmp_path):
+    run_id = RunStore(store.root).create("a" * 64)
+    before = ProcessIdentity(pid=30001, created=1.0)
+    after = ProcessIdentity(pid=30002, created=2.0)
+    with RunStore(store.root).open(run_id) as journal:
+        execution = ExecutionJournal(journal)
+        state = execution.own(execution.reserve("trial"), (before,))
+        assert not execution.foreign(before)
+    moved = tmp_path / "moved"
+    store.root.rename(moved)
+    with RunStore(moved).open(run_id) as journal:
+        execution = ExecutionJournal(journal)
+        assert execution.host_paths_moved()
+        execution.locate()
+        execution.own(execution.attempts[state.attempt_id], (after,))
+        assert (execution.foreign(before), execution.foreign(after)) == (True, False)
+        assert execution.store_roots() == (store.root, moved)
+    with RunStore(moved).open(run_id) as journal:
+        restored = ExecutionJournal(journal)
+        assert (restored.foreign(before), restored.foreign(after)) == (True, False)
+        assert restored.location.store_root == str(moved)

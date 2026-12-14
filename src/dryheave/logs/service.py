@@ -3,7 +3,8 @@ from pathlib import Path
 
 from dryheave.errors import InputError
 from dryheave.logs import base, claude, codex, droid, opencode, pi
-from dryheave.logs.base import EvidenceExcerpt, ImportLimits, Session
+from dryheave.logs.base import EvidenceExcerpt, ImportLimits, LogEvent, Session
+from dryheave.logs.user_events import classify_user_event
 from dryheave.models import AgentKind, ObjectKind
 from dryheave.storage import ObjectStore
 
@@ -42,20 +43,46 @@ def import_session(
     return store.put(ObjectKind.SESSION, session)
 
 
-def verify_evidence(store: ObjectStore, evidence: tuple[EvidenceExcerpt, ...]) -> None:
-    sessions: dict[str, Session] = {}
-    for item in evidence:
-        if item.session_id not in sessions:
-            sessions[item.session_id] = store.load(
-                item.session_id, Session, kind=ObjectKind.SESSION
-            )
-        event = next(
-            (
-                event
-                for event in sessions[item.session_id].events
-                if event.event_id == item.event_id
+def _source_events(
+    store: ObjectStore, evidence: tuple[EvidenceExcerpt, ...]
+) -> list[tuple[EvidenceExcerpt, LogEvent | None]]:
+    sessions = {
+        identifier: store.load(identifier, Session, kind=ObjectKind.SESSION)
+        for identifier in dict.fromkeys(item.session_id for item in evidence)
+    }
+    return [
+        (
+            item,
+            next(
+                (
+                    event
+                    for event in sessions[item.session_id].events
+                    if event.event_id == item.event_id
+                ),
+                None,
             ),
-            None,
         )
+        for item in evidence
+    ]
+
+
+def verify_evidence(store: ObjectStore, evidence: tuple[EvidenceExcerpt, ...]) -> None:
+    for item, event in _source_events(store, evidence):
         if event is None or item.excerpt not in event.text:
             raise InputError(f"Evidence excerpt does not match source event {item.event_id}.")
+
+
+def verify_voice_examples(store: ObjectStore, evidence: tuple[EvidenceExcerpt, ...]) -> None:
+    for item, event in _source_events(store, evidence):
+        if event is None or event.kind != "user" or not item.excerpt.strip():
+            raise InputError(
+                "Voice examples must be nonempty excerpts from actual user-role events; "
+                f"{item.event_id} is not one."
+            )
+        if item.excerpt not in event.text:
+            raise InputError(f"Evidence excerpt does not match source event {item.event_id}.")
+        if item.excerpt not in classify_user_event(event.text)[2]:
+            raise InputError(
+                f"Voice example from {item.event_id} quotes harness-injected text, not what "
+                "the user typed."
+            )

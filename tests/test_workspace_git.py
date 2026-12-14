@@ -21,6 +21,7 @@ from dryheave.workspace_git import (
     relative_paths,
     require_git,
     setup_repository,
+    tracked_paths,
     update_gitattributes,
     update_gitignore,
     workspace_commit,
@@ -134,6 +135,22 @@ def test_the_first_workspace_commit_is_made_in_ask_and_auto(make_workspace, mode
     assert result["message"] == "workspace: initialize"
     assert result["commit"]["state"] == "committed"
     assert git(workspace.root, "log", "--format=%s") == "workspace: initialize\n"
+
+
+@pytest.mark.integration
+def test_tracked_paths_keeps_paths_head_tracks_files_under(make_workspace):
+    workspace = make_workspace("auto")
+    root = workspace.root
+    workspace_commit(workspace, (touch(root, "skills/old/SKILL.md"), touch(root, "a.txt")), ())
+    touch(root, "skills/new/SKILL.md")
+    candidates = (root / "skills/old", root / "skills/new", root / "a.txt", root / "skills/ol")
+    assert tracked_paths(root, candidates) == (root / "skills/old", root / "a.txt")
+
+
+@pytest.mark.integration
+def test_tracked_paths_is_empty_before_the_first_commit(make_workspace):
+    workspace = make_workspace("ask")
+    assert tracked_paths(workspace.root, (touch(workspace.root, "a.txt"),)) == ()
 
 
 @pytest.mark.integration
@@ -427,7 +444,7 @@ def case_folder(workspace, name="mine"):
     return folder
 
 
-RETRY = "retry with: dryheave --store /stores/main store alias set mine"
+RETRY = "retry with: dryheave --store /stores/main advanced store alias set mine"
 
 
 def test_case_alias_points_the_case_folder_name_at_the_id(make_workspace):

@@ -256,7 +256,10 @@ class RunStore:
         identifier = uuid4().hex
         try:
             metadata = RunMetadata(
-                run_id=identifier, bench_id=bench_id, created_at=datetime.now(UTC)
+                run_id=identifier,
+                bench_id=bench_id,
+                created_at=datetime.now(UTC),
+                store_root=str(self.root),
             )
         except ValidationError as error:
             raise InputError(validation_message(error)) from error
@@ -282,7 +285,10 @@ class RunStore:
         try:
             metadata = parse_model(content, RunMetadata)
         except InputError as error:
-            raise IntegrityError(f"Run metadata is invalid. {error}") from error
+            raise IntegrityError(
+                f"Run metadata is invalid for run {identifier} "
+                f"({self.root / 'runs' / identifier}); remove that run folder or re-run it. {error}"
+            ) from error
         if metadata.run_id != identifier:
             raise IntegrityError("Run metadata has a mismatched run ID.")
         return metadata

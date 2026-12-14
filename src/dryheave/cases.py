@@ -12,18 +12,20 @@ from dryheave.case_file import (
     OPENING_PROMPT,
     SOLUTION_PATCH,
     SOURCE_FILE,
-    STRICT_PLACEHOLDER_PREFIXES,
     CaseFile,
-    CaseFolder,
     CaseSource,
     Criterion,
     Quote,
     Start,
     Verifier,
+    after_run_places,
     case_folder_files,
+    digest_fingerprint,
     folder_file_limit,
     follow_up_id,
+    is_placeholder,
     parse_exclude_file,
+    phase_places,
     read_case_folder,
     referenced_files,
     write_case_folder,
@@ -32,7 +34,7 @@ from dryheave.errors import InputError
 from dryheave.filesystem import read_bytes
 from dryheave.logs.base import LogEvent, Session
 from dryheave.models import Name, ObjectId, ObjectKind, RelativePath, StrictModel
-from dryheave.repositories import RepositorySnapshot, load_repository
+from dryheave.repositories import load_repository
 from dryheave.storage import ObjectStore
 from dryheave.voices import load_frozen_voice, resolve_voice_id
 
@@ -40,7 +42,6 @@ MIN_RUBRIC_LENGTH = 20
 MAX_RUBRIC_LENGTH = 16000
 MAX_DRAFT_TITLE = 120
 STARTING_CHANGES = "starting_changes.patch"
-PLACEHOLDER_PREFIXES = STRICT_PLACEHOLDER_PREFIXES
 
 
 class SavedFilesLimits(StrictModel):
@@ -172,17 +173,23 @@ def case_references(case: FrozenCase) -> tuple[str, ...]:
 
 
 def load_frozen_case(store: ObjectStore, reference: str) -> FrozenCase:
-    case = store.load(reference, FrozenCase, kind=ObjectKind.CASE)
-    manifest = store.get(reference, kind=ObjectKind.CASE)
-    if manifest.references != case_references(case):
-        raise InputError("Frozen case reference closure does not match its runtime inputs.")
-    if tuple(sorted(manifest.files)) != case.files:
-        raise InputError("Frozen case blob list does not match its declared files.")
-    load_repository(store, case.source.repository)
-    load_frozen_voice(store, case.voice_id)
-    if case.red_green_id is not None:
-        store.get(case.red_green_id, kind=ObjectKind.RED_GREEN)
+    with store.verified_once():
+        case, manifest = store.load_with_manifest(reference, FrozenCase, kind=ObjectKind.CASE)
+        if manifest.references != case_references(case):
+            raise InputError("Frozen case reference closure does not match its runtime inputs.")
+        if tuple(sorted(manifest.files)) != case.files:
+            raise InputError("Frozen case blob list does not match its declared files.")
+        load_repository(store, case.source.repository)
+        load_frozen_voice(store, case.voice_id)
+        if case.red_green_id is not None:
+            store.get(case.red_green_id, kind=ObjectKind.RED_GREEN)
     return case
+
+
+def frozen_fingerprint(store: ObjectStore, case_id: str) -> str:
+    with store.verified_once():
+        frozen = load_frozen_case(store, case_id)
+        return digest_fingerprint(frozen.case, frozen.source, store.get(case_id).files)
 
 
 class LoadedCase(NamedTuple):
@@ -349,20 +356,14 @@ def _source_problems(source: CaseSource, session: Session) -> list[str]:
 
 
 def _start_problems(
-    store: ObjectStore, folder: CaseFolder, repository: RepositorySnapshot, files: dict[str, bytes]
+    start: Start, commit: str, patch: bytes | None, files: dict[str, bytes]
 ) -> list[str]:
-    start = folder.case.start
     problems: list[str] = []
-    if not repository.commit.startswith(start.starting_commit):
+    if not commit.startswith(start.starting_commit):
         problems.append(
             f"{CASE_FILE}: start.starting_commit {start.starting_commit} is not the snapshot's "
-            f"commit {repository.commit}"
+            f"commit {commit}"
         )
-    patch = (
-        store.read_blob(folder.source.repository, repository.patch_file)
-        if repository.patch_file
-        else None
-    )
     changes = files.get(start.starting_changes) if start.starting_changes else None
     if patch is None and changes is not None:
         problems.append(
@@ -382,17 +383,15 @@ def _start_problems(
 
 def _text_problems(case: CaseFile, files: dict[str, bytes]) -> list[str]:
     problems: list[str] = []
-    for index, criterion in enumerate(case.after_the_run.criterion, 1):
-        place = f"{CASE_FILE}: after_the_run.criterion[{index}]"
+    for location, criterion in after_run_places(case):
+        place = f"{CASE_FILE}: {location}"
         if criterion.rubric_file is not None:
             try:
                 text = files[criterion.rubric_file].decode("utf-8").strip()
             except UnicodeDecodeError:
                 problems.append(f"{place}: {criterion.rubric_file} is not UTF-8 text")
                 continue
-            if not MIN_RUBRIC_LENGTH <= len(text) <= MAX_RUBRIC_LENGTH or text.lower().startswith(
-                PLACEHOLDER_PREFIXES
-            ):
+            if not MIN_RUBRIC_LENGTH <= len(text) <= MAX_RUBRIC_LENGTH or is_placeholder(text):
                 problems.append(
                     f"{place}: {criterion.rubric_file} needs {MIN_RUBRIC_LENGTH} to "
                     f"{MAX_RUBRIC_LENGTH} characters of rubric text, not a placeholder"
@@ -407,6 +406,8 @@ def _text_problems(case: CaseFile, files: dict[str, bytes]) -> list[str]:
         for path in referenced_files(case)
         if path in files and not files[path].strip()
     )
+    if SOLUTION_PATCH in files and not files[SOLUTION_PATCH].strip():
+        problems.append(f"{SOLUTION_PATCH} is empty; write the fix as a diff or delete the file")
     return problems
 
 
@@ -420,10 +421,9 @@ def _grading_problems(case: CaseFile) -> list[str]:
     ]
     defaults = set(DEFAULT_RUBRIC_IDS) - set(case.after_the_run.skip_defaults)
     problems.extend(
-        f"{CASE_FILE}: phase[{phase_index}].criterion[{index}]: {criterion.id} is a default "
+        f"{CASE_FILE}: {place}: {criterion.id} is a default "
         "rubric id; rename it or list it in after_the_run.skip_defaults"
-        for phase_index, phase in enumerate(case.phase, 1)
-        for index, criterion in enumerate(phase.criterion, 1)
+        for place, criterion in phase_places(case)
         if criterion.id in defaults
     )
     return problems
@@ -439,11 +439,16 @@ def check_case_folder(
     }
     session = store.load(folder.source.session, Session, kind=ObjectKind.SESSION)
     repository = load_repository(store, folder.source.repository)
+    patch = (
+        store.read_blob(folder.source.repository, repository.patch_file)
+        if repository.patch_file
+        else None
+    )
     problems = [
         *_grading_problems(folder.case),
         *_text_problems(folder.case, files),
         *_source_problems(folder.source, session),
-        *_start_problems(store, folder, repository, files),
+        *_start_problems(folder.case.start, repository.commit, patch, files),
     ]
     if problems:
         raise InputError("; ".join(problems))

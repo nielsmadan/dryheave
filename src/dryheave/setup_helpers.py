@@ -1,7 +1,7 @@
 import argparse
 from pathlib import Path
 
-from dryheave.claude_policy import CLAUDE_EFFORT_TEXT
+from dryheave.claude_policy import CLAUDE_EFFORT_TEXT, validate_effort
 from dryheave.codex_policy import (
     CODEX_AUTH_VARIABLE,
     CODEX_DEFAULT_VERSION,
@@ -17,7 +17,7 @@ from dryheave.profile_models import (
     RuntimeFileReference,
     codex_auth_reference,
 )
-from dryheave.skills import SKILL_NAMES
+from dryheave.skill_names import ALL_SKILL_NAMES
 
 
 def runtime_references(
@@ -45,13 +45,19 @@ def selected_capture(args: argparse.Namespace) -> CaptureSpec:
         raise InputError("Claude profiles do not accept Codex plugin, trust or auth-file options.")
     if claude and not args.model:
         raise InputError(
-            "Claude profile creation requires an explicit --model; Haiku must omit --effort."
+            "Claude profile creation requires an explicit --model; Haiku before 5.5 must omit "
+            "--effort."
         )
+    if claude:
+        try:
+            validate_effort(args.model, args.effort)
+        except ValueError as error:
+            raise InputError(f"{error}.") from error
     version = args.native_version if claude else args.native_version or CODEX_DEFAULT_VERSION
     if not claude and version not in CODEX_PROFILE_VERSIONS:
         raise InputError(
             f"Friendly setup supports the Codex {CODEX_PROFILE_VERSION_TEXT} protocol; "
-            "use profile capture for legacy recipes."
+            "use advanced profile capture for legacy recipes."
         )
     environment = list(args.environment)
     if claude and "CLAUDE_CODE_OAUTH_TOKEN" not in environment:
@@ -64,7 +70,7 @@ def selected_capture(args: argparse.Namespace) -> CaptureSpec:
         effort=args.effort if claude else args.effort or "low",
         arguments=tuple(args.native_arg),
         workspace_trust=args.workspace_trust or "prompt",
-        disabled_skill_names=SKILL_NAMES,
+        disabled_skill_names=ALL_SKILL_NAMES,
         codex_discovery=None if claude else args.plugins or "disabled-plugins",
         claude_discovery="selected-2.1.278" if claude else None,
         environment=tuple(EnvironmentReference(name=name) for name in environment),
@@ -117,7 +123,8 @@ def capture_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--effort",
         choices=EFFORTS,
-        help=f"Native effort; Claude accepts {CLAUDE_EFFORT_TEXT}.",
+        help=f"Native effort; Claude accepts {CLAUDE_EFFORT_TEXT} (max needs Opus or Haiku "
+        "5.5+; Haiku 4.5 takes none).",
     )
     parser.add_argument(
         "--config",

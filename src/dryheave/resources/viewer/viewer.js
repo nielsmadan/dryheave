@@ -27,7 +27,7 @@ const POLL_MILLISECONDS = 5000;
 const PAGE_LIMIT = 25;
 
 function area() {
-  return { data: null, error: null, loading: false, revision: 0, encoded: null, controller: null };
+  return { data: null, error: null, loading: false, revision: 0, encoded: null, inFlight: null };
 }
 
 const state = {
@@ -122,9 +122,9 @@ function failure(error) {
 }
 
 function abort(slot) {
-  if (slot && slot.controller) {
-    slot.controller.abort();
-    slot.controller = null;
+  if (slot && slot.inFlight) {
+    slot.inFlight.abort();
+    slot.inFlight = null;
   }
 }
 
@@ -146,23 +146,23 @@ function accept(slot, next) {
 async function load(name, path) {
   const slot = state[name];
   abort(slot);
-  const controller = new AbortController();
-  slot.controller = controller;
+  const inFlight = new AbortController();
+  slot.inFlight = inFlight;
   slot.loading = true;
   slot.error = null;
   render();
   try {
-    const payload = await fetchJson(path, { signal: controller.signal });
-    if (slot.controller === controller) {
+    const payload = await fetchJson(path, { signal: inFlight.signal });
+    if (slot.inFlight === inFlight) {
       accept(slot, payload);
     }
   } catch (error) {
-    if (slot.controller === controller) {
+    if (slot.inFlight === inFlight) {
       slot.error = failure(error);
     }
   } finally {
-    if (slot.controller === controller) {
-      slot.controller = null;
+    if (slot.inFlight === inFlight) {
+      slot.inFlight = null;
       slot.loading = false;
       render();
     }

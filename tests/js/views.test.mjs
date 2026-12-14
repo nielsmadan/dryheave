@@ -175,13 +175,13 @@ function resultWithGrading(overrides = {}) {
     ],
     other_problems: [],
     metrics: [],
-    fact_account: null,
+    criterion_account: null,
     roles: [],
     ...overrides,
   };
 }
 
-test("attemptDetail shows the judge's rationale for a criterion and each fact's final verdict", () => {
+test("attemptDetail shows the judge's rationale for a criterion and each criterion's final verdict", () => {
   const agent = { ...attempt, result: resultWithGrading() };
   const reasoning = {
     attempt_id: "attempt-1",
@@ -234,7 +234,7 @@ function lanes(overrides = {}) {
           rejection: null,
           done_check_id: "i-1",
           call_ids: ["j-one", "j-two"],
-          facts: [{ criterion_id: "punctuation", verdict: "unmet", observation: "No comma.", evidence: "greet.py:2" }],
+          criteria: [{ criterion_id: "punctuation", verdict: "unmet", observation: "No comma.", evidence: "greet.py:2" }],
           detail: null,
         },
         {
@@ -251,13 +251,13 @@ function lanes(overrides = {}) {
           handed: ["punctuation"],
           rejection: null,
           done_check_id: null,
-          facts: [],
+          criteria: [],
           detail: null,
         },
       ],
       gaps: {
         graded: true,
-        facts: [
+        criteria: [
           {
             criterion_id: "punctuation",
             must: true,
@@ -290,19 +290,19 @@ test("attemptDetail renders the three review lanes in order", () => {
   assert.match(text, /turn 2 · user \(simulated user c-fix\)/);
   assert.match(text, /turn 1 · simulated user · nudge/);
   assert.match(text, /HandedpunctuationCitedpunctuation/);
-  assert.match(text, /Done checki-1Judge callsj-one, j-twoStatuscompletedUnmetpunctuation/);
+  assert.match(text, /Done checki-1Judge callsj-one, j-twoStatuscompletedNot metpunctuation/);
   assert.match(text, /Judge callsj-one, j-two/);
-  assert.match(text, /punctuationunmetNo comma\.greet\.py:2/);
-  assert.match(text, /punctuation · unmet/);
+  assert.match(text, /punctuationnot metNo comma\.greet\.py:2/);
+  assert.match(text, /punctuation · not met/);
   assert.match(text, /WantedUse a comma after Hello\.SawStill no comma\./);
-  assert.match(text, /fail \(unmet\)/);
+  assert.match(text, /fail \(not met\)/);
 });
 
 test("the review card says when lanes are empty or not graded", () => {
   const empty = lanes({
     conversation: [],
     behind_the_scenes: [],
-    gaps: { graded: false, facts: [], other_problems: [], unreached_phases: [] },
+    gaps: { graded: false, criteria: [], other_problems: [], unreached_phases: [] },
   });
   const text = renderedText(
     attemptDetail(attempt, { review: empty, reasoning: null, dialogue: null, patch: null, evidence: null, evidenceFile: null }, {}),
@@ -310,7 +310,7 @@ test("the review card says when lanes are empty or not graded", () => {
   assert.match(text, /No conversation retained\./);
   assert.match(text, /Nothing happened behind the scenes\./);
   assert.match(text, /Not graded yet\./);
-  const met = lanes({ gaps: { graded: true, facts: [], other_problems: [], unreached_phases: [] } });
+  const met = lanes({ gaps: { graded: true, criteria: [], other_problems: [], unreached_phases: [] } });
   assert.match(
     renderedText(attemptDetail(attempt, { review: met }, {})),
     /No gaps: every criterion was met and no other problems were found\./,
@@ -358,7 +358,7 @@ test("attemptDetail lists feedback events in order and falls back without done c
   assert.match(text, /passed/);
 });
 
-test("attemptDetail keeps hostile judge rationale, fact text and metric values inert", () => {
+test("attemptDetail keeps hostile judge rationale, criterion text and metric values inert", () => {
   const hostile = "<script>alert(1)</script>";
   const result = resultWithGrading({
     metrics: [
@@ -370,14 +370,14 @@ test("attemptDetail keeps hostile judge rationale, fact text and metric values i
       },
     ],
     other_problems: [hostile],
-    fact_account: {
+    criterion_account: {
       unaided_score: 1,
       user_replies: 1,
       nudge_rounds: 0,
       reached_phases: [hostile],
       unreached_phases: [],
       nudge_rounds_by_phase: [{ phase: hostile, rounds: 2, criterion_ids: [hostile] }],
-      facts: [
+      criteria: [
         { criterion_id: hostile, must: true, phase: hostile, credit: "unprompted", nudges: 0, mentioned: false, right_first_time: null, regressions: 0 },
       ],
     },
@@ -729,7 +729,7 @@ function fixtures(next) {
               handed: [next()],
               rejection: next(),
               done_check_id: next(),
-              facts: [
+              criteria: [
                 { criterion_id: next(), verdict: next(), observation: next(), evidence: next() },
               ],
               detail: next(),
@@ -737,7 +737,7 @@ function fixtures(next) {
           ],
           gaps: {
             graded: true,
-            facts: [
+            criteria: [
               {
                 criterion_id: next(),
                 must: true,
@@ -826,7 +826,7 @@ function fixtures(next) {
           after_attempt: next(),
           before_outcome: next(),
           after_outcome: next(),
-          fact_changes: { [next()]: [next(), next()] },
+          verdict_changes: { [next()]: [next(), next()] },
           criterion_changes: { [next()]: [next(), next()] },
         },
       ],
@@ -972,14 +972,14 @@ test("resultsView reports an empty state when a report has no variant groups", (
 test("resultsView renders old-shape groups as not measured rather than crash", () => {
   const nodes = resultsView(report({ groups: [group("haiku")] }), {});
   const text = renderedText(nodes);
-  assert.match(text, /No criterion results are retained/);
-  assert.match(text, /No fact results are retained/);
+  assert.match(text, /No credit results are retained for any variant/);
+  assert.match(text, /No criterion results are retained for any variant/);
   assert.match(text, /No case metrics are retained/);
   assert.match(text, /Total input tokens \(all retained attempts, retries included\)[^|]*unknown/);
   assert.match(text, /Unaided score/);
 });
 
-test("resultsView renders the backend's group price basis and fact summary", () => {
+test("resultsView renders the backend's group price basis and criterion summary", () => {
   const haiku = group("haiku", {
     price_basis: {
       kinds: [["estimated", 2]],
@@ -988,7 +988,7 @@ test("resultsView renders the backend's group price basis and fact summary", () 
       versions: ["v1"],
       dates: ["2026-10-01"],
     },
-    facts: {
+    credit: {
       attempts: 2,
       outcomes: { fail: 1, pass: 1 },
       outcome_reasons: { all_met: 1, unmet: 1 },
@@ -997,7 +997,7 @@ test("resultsView renders the backend's group price basis and fact summary", () 
       nudge_rounds: distribution,
       unreached_attempts: 0,
       other_problems: 3,
-      facts: [
+      criteria: [
         {
           case_id: CASE,
           criterion_id: "budget",
@@ -1026,7 +1026,7 @@ test("resultsView renders the backend's group price basis and fact summary", () 
   const text = renderedText(resultsView(report({ groups: [haiku] }), {}));
   assert.match(text, /cost kinds estimated×2 · model basis observed×2 · currencies USD · price tables v1/);
   assert.match(text, /sd 1\.0000 USD/);
-  assert.match(text, /fail 1, pass 1 \(all_met 1, unmet 1\)/);
+  assert.match(text, /fail 1, pass 1 \(all met 1, not met 1\)/);
   assert.match(text, /met 1\/2 · unprompted 0, mentioned 1, nudged 0, missed 1, unreached 0 · nudged in 50\.0%/);
   const rows = matching(resultsView(report({ groups: [haiku] }), {}), (node) => node.nodeName === "TR")
     .map((row) => renderedText([row]));
@@ -1056,11 +1056,11 @@ test("resultsView compares multiple variants side by side and marks missing ones
   assert.ok(caseButtons.length > 0);
 });
 
-test("resultsView keeps hostile criterion, fact and metric ids as text", () => {
+test("resultsView keeps hostile criterion, criterion and metric ids as text", () => {
   const hostile = "<script>alert(1)</script>";
   const haiku = group("haiku", {
     criteria: [{ case_id: CASE, criterion_id: hostile, passes: 1, graded: 1, scores: distribution }],
-    facts: {
+    credit: {
       attempts: 1,
       outcomes: { pass: 1 },
       outcome_reasons: {},
@@ -1069,7 +1069,7 @@ test("resultsView keeps hostile criterion, fact and metric ids as text", () => {
       nudge_rounds: distribution,
       unreached_attempts: 0,
       other_problems: 0,
-      facts: [
+      criteria: [
         {
           case_id: CASE,
           criterion_id: hostile,
@@ -1211,7 +1211,7 @@ test("resultsView opens with an agent summary of each variant and its latest att
   assert.deepEqual(rows, [
     "Variant / attemptOutcomeUnaided scoreTurnsRight first timeNudge roundsFollow-upsTimeTokensCost",
     "sonnet-high · mean of 10/10.752–2.00–4m 30s1.55M$0.91",
-    "a-4ff97565…✗ budget_exhausted0.752–2–4m 30s1.55M$0.91",
+    "a-4ff97565…✗ budget exhausted0.752–2–4m 30s1.55M$0.91",
   ]);
   const tones = matching(nodes[0], (node) => node.nodeName === "TD" && /check/.test(node.className)).map(
     (node) => node.className,
@@ -1220,22 +1220,39 @@ test("resultsView opens with an agent summary of each variant and its latest att
   assert.equal(renderedText(nodes[0]).startsWith("Summary"), true);
 });
 
-test("resultsView ends the summary with the baseline row and its budget", () => {
+test("resultsView ends the summary with each case's baseline row and its budget", () => {
   const measures = { turns: 4, seconds: 60, tokens: 1000, cost: 1.5, currency: "USD" };
   const topline = (passes) => ({ attempts: 1, ...measures, passes, graded: 1, unaided_score: 1, nudge_rounds: 0 });
   const sonnet = group("sonnet-high", { topline: topline(0) });
-  const baseline = {
+  const baseline = (caseId) => ({
+    case_id: caseId,
     run_id: RUN,
     label: "baseline (n=1)",
     budget: { max_turns: 60, max_user_replies: 40, max_done_checks: 20 },
     group: group("baseline", { topline: topline(1) }),
-  };
-  const nodes = resultsView(report({ groups: [sonnet], attempts: [], baseline }), {});
+  });
+  const baselines = [baseline("c".repeat(64)), baseline("d".repeat(64))];
+  const nodes = resultsView(report({ groups: [sonnet], attempts: [], baselines }), {});
   const rows = matching(nodes[0], (node) => node.nodeName === "TR").map((row) => renderedText(row));
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, 4);
   assert.ok(
-    rows[2].startsWith("baseline (n=1) · baseline · budget 60 turns, 40 simulated user replies, 20 done checks"),
+    rows[2].startsWith(
+      "baseline (n=1) · baseline for case cccccccc… · budget 60 turns, 40 simulated user replies, 20 done checks",
+    ),
     rows[2],
+  );
+  assert.ok(rows[3].startsWith("baseline (n=1) · baseline for case dddddddd"), rows[3]);
+});
+
+test("resultsView notes each case without a baseline under the summary", () => {
+  const topline = { attempts: 1, turns: 4, passes: 1, graded: 1, unaided_score: 1, nudge_rounds: 0 };
+  const nodes = resultsView(
+    report({ groups: [group("sonnet-high", { topline })], attempts: [], skipped_baselines: ["e".repeat(64)] }),
+    {},
+  );
+  assert.match(
+    renderedText(nodes[0]),
+    /No baseline: case untested, default budgets\. \(case eeeeeeee/,
   );
 });
 

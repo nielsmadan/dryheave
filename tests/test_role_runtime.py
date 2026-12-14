@@ -1,4 +1,5 @@
 import json
+import shutil
 import sys
 import threading
 import time
@@ -31,6 +32,45 @@ def test_modern_codex_runtime_keeps_auth_links_out_of_evidence(tmp_path):
     assert bindings.close() == ()
     reconcile_runtimes(root.parent)
     assert not reference.exists()
+
+
+def test_a_moved_runtime_reconciles_through_its_relative_marker(tmp_path):
+    reference = tmp_path / "unread-nonexistent-credential"
+    root = tmp_path / "before/roles/call"
+    prepare_runtime(
+        codex_recipe(("codex",)),
+        root,
+        {"SYNTHETIC_AUTH_PATH": str(reference)},
+        ArtifactWriter(tmp_path / "evidence", 100000),
+    )
+    marker = json.loads((root / "runtime-bindings.json").read_bytes())
+    moved = tmp_path / "after"
+    (tmp_path / "before").rename(moved)
+
+    reconcile_runtimes(moved / "roles")
+
+    assert marker["config_roots"] == {"config": "config"}
+    assert [path.name for path in (moved / "roles/call/config").iterdir()] == []
+    assert not (tmp_path / "before").exists()
+
+
+def test_a_copied_runtime_with_a_bound_link_reconciles_without_touching_the_original(tmp_path):
+    reference = tmp_path / "unread-nonexistent-credential"
+    root = tmp_path / "before/roles/call"
+    bindings = prepare_runtime(
+        codex_recipe(("codex",)),
+        root,
+        {"SYNTHETIC_AUTH_PATH": str(reference)},
+        ArtifactWriter(tmp_path / "evidence", 100000),
+    )
+    copy = tmp_path / "after"
+    shutil.copytree(tmp_path / "before", copy, symlinks=True)
+
+    reconcile_runtimes(copy / "roles")
+
+    assert [path.name for path in (copy / "roles/call/config").iterdir()] == []
+    assert (root / "config/auth.json").readlink() == reference
+    assert bindings.close() == ()
 
 
 def test_codex_role_binds_the_default_codex_auth_file(tmp_path):

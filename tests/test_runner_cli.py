@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -16,12 +17,14 @@ from dryheave.workspaces import Workspace, WorkspaceConfig, resolve_transport
 def test_grade_convenience_completes_existing_pipeline(store, graded_benchmark, capsys):
     identifier = create_bench(store, graded_benchmark)
     common = ["--store", str(store.root), "--json"]
-    assert main([*common, "run", identifier, "--mode", "offline-fixture", "--grade"]) == 0
+    assert (
+        main([*common, "advanced", "run", identifier, "--mode", "offline-fixture", "--grade"]) == 0
+    )
     data = json.loads(capsys.readouterr().out)["data"]
     assert len(data["grading_ids"]) == 1
     assert data["attempts"][0]["grading_id"] == data["grading_ids"][0]
     assert data["pending_grading"] == []
-    assert main([*common, "run", "--resume", data["run_id"], "--grade"]) == 0
+    assert main([*common, "advanced", "run", "--resume", data["run_id"], "--grade"]) == 0
     resumed = json.loads(capsys.readouterr().out)["data"]
     assert resumed["grading_ids"] == data["grading_ids"]
 
@@ -30,7 +33,7 @@ def test_grade_convenience_completes_existing_pipeline(store, graded_benchmark, 
 def test_run_follow_up_and_done_check_flags_reach_run_options(store, benchmark, capsys):
     identifier = create_bench(store, benchmark)
     common = ["--store", str(store.root), "--json"]
-    run = [*common, "run", identifier, "--mode", "offline-fixture"]
+    run = [*common, "advanced", "run", identifier, "--mode", "offline-fixture"]
     assert main([*run, "--follow-ups", "--max-done-checks", "0"]) == 0
     data = json.loads(capsys.readouterr().out)["data"]
     assert data["options"]["follow_ups"] is True
@@ -47,7 +50,18 @@ def test_status_rejects_grading(store, benchmark, capsys):
     )
     assert capsys.readouterr().err == f"dryheave run reserved: {result.run_id}\n"
     assert (
-        main(["--store", str(store.root), "--json", "run", "--status", result.run_id, "--grade"])
+        main(
+            [
+                "--store",
+                str(store.root),
+                "--json",
+                "advanced",
+                "run",
+                "--status",
+                result.run_id,
+                "--grade",
+            ]
+        )
         == 2
     )
     assert "status cannot" in json.loads(capsys.readouterr().err)["error"]["message"]
@@ -96,6 +110,7 @@ def test_grade_guard_preserves_run_identity_without_spending(
                 "--store",
                 str(store.root),
                 "--json",
+                "advanced",
                 "run",
                 identifier,
                 "--mode",
@@ -137,6 +152,7 @@ def test_grade_guard_reserves_an_executed_run_before_refusing_it(
                 "--store",
                 str(store.root),
                 "--json",
+                "advanced",
                 "run",
                 identifier,
                 "--mode",
@@ -176,6 +192,7 @@ def test_grading_failure_keeps_run_id_and_recovery_command(
                 "--store",
                 str(store.root),
                 "--json",
+                "advanced",
                 "run",
                 identifier,
                 "--mode",
@@ -187,6 +204,33 @@ def test_grading_failure_keeps_run_id_and_recovery_command(
     )
     response = json.loads(capsys.readouterr().err)
     assert f"run --resume {summary.run_id}" in response["error"]["message"]
+
+
+@pytest.mark.integration
+def test_grading_a_captured_run_hashes_its_repository_once_before_grading(
+    store, benchmark, monkeypatch
+):
+    from dryheave.cases import load_frozen_case
+    from dryheave.runner_cli import grade_captured_run
+
+    summary = run_bench(
+        store,
+        create_bench(store, benchmark.model_copy(update={"repetitions": 3})),
+        options=RunOptions(mode="offline-fixture"),
+        host=HOST,
+    )
+    repository = load_frozen_case(store, store.resolve(benchmark.cases[0])).source.repository
+    probe = store._probe
+    probed: list[str] = []
+
+    def counted(identifier):
+        probed.append(identifier)
+        return probe(identifier)
+
+    monkeypatch.setattr(store, "_probe", counted)
+    monkeypatch.setattr("dryheave.runner_cli.grade_run", lambda *_args, **_kwargs: ("graded",))
+    assert grade_captured_run(store, summary, Event()) == ("graded",)
+    assert probed.count(repository) == 1
 
 
 def test_transport_resolution_precedence_is_explicit_then_config_then_path(tmp_path, monkeypatch):
@@ -224,10 +268,10 @@ def test_new_cli_run_freezes_transport_and_resume_does_not_resolve_defaults(
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("dryheave.runner_cli.run_bench", launch)
-    assert main(["run", identifier, "--json"]) == 0
+    assert main(["advanced", "run", identifier, "--json"]) == 0
     capsys.readouterr()
     assert seen[-1].transport == str(tmp_path / "tools/tui-test")
-    assert main(["run", identifier, "--tui-test", "override", "--json"]) == 0
+    assert main(["advanced", "run", identifier, "--tui-test", "override", "--json"]) == 0
     capsys.readouterr()
     assert seen[-1].transport == str(tmp_path / "override")
 
@@ -235,6 +279,6 @@ def test_new_cli_run_freezes_transport_and_resume_does_not_resolve_defaults(
         pytest.fail("Resume must not discover or materialize new defaults.")
 
     monkeypatch.setattr("dryheave.runner_cli.resolve_transport", resolve)
-    assert main(["run", "--resume", summary.run_id, "--json"]) == 0
+    assert main(["advanced", "run", "--resume", summary.run_id, "--json"]) == 0
     capsys.readouterr()
     assert seen[-1] is None

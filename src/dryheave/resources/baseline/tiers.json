@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "medium": {"turns": 8, "minutes": 30, "patch_lines": 150, "must_criteria": 5, "phases": 2},
+  "large": {"turns": 20, "minutes": 120, "patch_lines": 600, "must_criteria": 10, "phases": 4},
+  "models": {
+    "claude": {
+      "small": "claude-haiku-5-5@low",
+      "medium": "claude-sonnet-5-5@low",
+      "large": "claude-sonnet-5-5@high"
+    },
+    "codex": {
+      "small": "gpt-5.6-luna@low",
+      "medium": "gpt-5.6-terra@low",
+      "large": "gpt-5.6-terra@high"
+    }
+  },
+  "roles": {
+    "simulated_user": "claude-sonnet-4-6@low",
+    "judge": "claude-sonnet-4-6@medium"
+  }
+}

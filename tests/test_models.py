@@ -11,6 +11,7 @@ from dryheave.models import (
     ObjectKind,
     RunCheckpoint,
     TokenUsage,
+    text_window,
 )
 from dryheave.serialization import canonical_json
 
@@ -135,3 +136,16 @@ def test_evidence_requires_visibility_and_immutable_session_id() -> None:
 def test_checkpoint_sequence_requires_hash() -> None:
     with pytest.raises(ValidationError, match="event hash"):
         RunCheckpoint(run_id="a" * 32, bench_id="b" * 64, sequence=1, event_hash=None, state={})
+
+
+@pytest.mark.parametrize(
+    ("length", "offset", "limit", "window"),
+    [
+        (10, 0, 4, (4, 4, True)),
+        (10, 4, 6, (10, None, True)),
+        (10, 0, 10, (10, None, False)),
+        (3, 5, 4, (3, None, True)),
+    ],
+)
+def test_text_window_gives_the_end_next_offset_and_truncation(length, offset, limit, window):
+    assert text_window(length, offset, limit) == window

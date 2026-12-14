@@ -40,11 +40,11 @@ class SceneEntry(StrictModel):
     rejection: str | None = None
     done_check_id: Name | None = None
     call_ids: tuple[Name, ...] = ()
-    facts: tuple[CheckedCriterion, ...] = ()
+    criteria: tuple[CheckedCriterion, ...] = ()
     detail: str | None = None
 
 
-class GapFact(StrictModel):
+class GapCriterion(StrictModel):
     criterion_id: Name
     must: bool
     phase: Name
@@ -57,7 +57,7 @@ class GapFact(StrictModel):
 
 class Gaps(StrictModel):
     graded: bool
-    facts: tuple[GapFact, ...] = ()
+    criteria: tuple[GapCriterion, ...] = ()
     other_problems: tuple[str, ...] = ()
     unreached_phases: tuple[Name, ...] = ()
 

@@ -14,6 +14,7 @@ from dryheave.processes import run_command
 from dryheave.profile_launch import launch_environment, materialize_profile, preflight_profile
 from dryheave.profile_models import CaptureSpec, NativeRecipe
 from dryheave.profiles import capture_profile
+from dryheave.skill_names import ALL_SKILL_NAMES
 
 
 def test_native_launch_preserves_home_and_discloses_canaries(
@@ -48,7 +49,7 @@ def test_native_launch_preserves_home_and_discloses_canaries(
         "--config",
         'model_reasoning_effort="high"',
     )
-    assert "dryheave-collect" in plan.argv[-1]
+    assert "dryheave-create-voice" in plan.argv[-1]
     assert plan.cwd == str(workspace)
     assert plan.config_roots["home"] == str(home)
     assert (
@@ -193,9 +194,7 @@ def test_explicit_launcher_argv_and_missing_reference(store, tmp_path: Path) -> 
     )
     rules = tomllib.loads(plan.argv[-1])["skills"]["config"]
     assert rules == [
-        {"name": "dryheave-collect", "enabled": False},
-        {"name": "dryheave-case", "enabled": False},
-        {"name": "dryheave-results", "enabled": False},
+        *({"name": name, "enabled": False} for name in ALL_SKILL_NAMES),
         {"path": '/synthetic/skill "quoted" ü 🚀/SKILL.md', "enabled": False},
     ]
     assert "launcher-effects" in {issue.code for issue in plan.issues}
@@ -305,11 +304,7 @@ def test_claude_native_settings_skills_and_ancestor_exclusion(store, tmp_path: P
     assert plan.argv[-2:] == ("--plugin-dir", str(tmp_path / "runtime/config/plugins/selected"))
     overrides = json.loads(plan.generated_files["overrides.json"])
     assert str(tmp_path / "CLAUDE.md") in overrides["claudeMdExcludes"]
-    assert overrides["skillOverrides"] == {
-        "dryheave-collect": "off",
-        "dryheave-case": "off",
-        "dryheave-results": "off",
-    }
+    assert overrides["skillOverrides"] == dict.fromkeys(ALL_SKILL_NAMES, "off")
     assert plan.generated_environment["CLAUDE_CONFIG_DIR"] == str(tmp_path / "runtime/config")
     assert plan.generated_environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
 
@@ -395,9 +390,7 @@ def test_captured_skill_disables_original_source_path_not_derived_copy(
     plan = materialize_profile(store, changed, tmp_path / "runtime", workspace)
     rules = tomllib.loads(plan.argv[-1])["skills"]["config"]
     assert rules == [
-        {"name": "dryheave-collect", "enabled": False},
-        {"name": "dryheave-case", "enabled": False},
-        {"name": "dryheave-results", "enabled": False},
+        *({"name": name, "enabled": False} for name in ALL_SKILL_NAMES),
         {"path": str(source / "SKILL.md"), "enabled": False},
     ]
     frozen = tmp_path / "runtime/config/skills/original/SKILL.md"
@@ -549,7 +542,7 @@ def test_live_codex_profile_launches_from_its_snapshot_with_bound_auth(store, tm
         'model_reasoning_effort="high"',
         "--config",
     )
-    assert plan.argv[-1].startswith('skills.config=[{name="dryheave-collect",enabled=false}')
+    assert plan.argv[-1].startswith('skills.config=[{name="dryheave-create-voice",enabled=false}')
     assert plan.environment_policy == "inherited"
     issues = {item.code: item.message for item in plan.issues}
     assert {"live-config", "codex-skills-config-override", "codex-sandbox-disabled"} <= set(issues)

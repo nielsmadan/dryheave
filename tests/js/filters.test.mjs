@@ -146,7 +146,7 @@ test("filterAttempts narrows by variant, stage and counting", () => {
   assert.equal(filterAttempts(attempts, {}).length, 3);
 });
 
-test("filterAttempts searches exclusion reasons and case ids", () => {
+test("filterAttempts searches not-counted reasons and case ids", () => {
   assert.deepEqual(
     filterAttempts(attempts, { query: "not_scored" }).map((item) => item.attempt_id),
     ["a2"],

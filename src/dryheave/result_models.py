@@ -25,7 +25,7 @@ OutcomeReason = Literal[
     "phase_unreached",
     "grading_error",
 ]
-FactCredit = Literal["unprompted", "mentioned", "nudged", "missed", "unreached"]
+CriterionCredit = Literal["unprompted", "mentioned", "nudged", "missed", "unreached"]
 FinalVerdict = Literal["met", "unmet", "unclear", "disputed"]
 VerifierVerdict = Literal["met", "unmet"]
 RedGreenStatus = Literal["passed", "failed", "unavailable"]
@@ -33,8 +33,8 @@ VERIFIER_HARNESS_ERRORS = frozenset(
     {"verifier_cleanup_failed", "hidden_verifier_changed", "deadline_exhausted"}
 )
 VERIFIER_PROCESS_ENDINGS = frozenset({"exited", "timeout", "output_limit"})
-FACT_TEXT_CHARACTERS = 600
-FACT_EVIDENCE_CHARACTERS = 8000
+CRITERION_TEXT_CHARACTERS = 600
+CRITERION_EVIDENCE_CHARACTERS = 8000
 MAX_OTHER_PROBLEMS = 20
 
 
@@ -84,6 +84,21 @@ def verifier_verdict(execution: CheckExecution) -> VerifierVerdict | None:
     return "met" if execution.outcome == "pass" else "unmet"
 
 
+REPORT_WORDS = {
+    "unmet": "not met",
+    "disputed": "conflicting",
+    "indeterminate": "no verdict",
+    "all_met": "all met",
+    "budget_exhausted": "budget exhausted",
+    "phase_unreached": "phase not reached",
+    "grading_error": "grading error",
+}
+
+
+def report_word(value: str) -> str:
+    return REPORT_WORDS.get(value, value)
+
+
 class CriterionResult(StrictModel):
     criterion_id: Name
     phase: Name | None
@@ -91,8 +106,8 @@ class CriterionResult(StrictModel):
     source: Literal["verifier", "judge", "rubric"]
     outcome: Outcome
     verdict: FinalVerdict | None = None
-    observation: str = Field(default="", max_length=FACT_TEXT_CHARACTERS)
-    evidence: str = Field(default="", max_length=FACT_EVIDENCE_CHARACTERS)
+    observation: str = Field(default="", max_length=CRITERION_TEXT_CHARACTERS)
+    evidence: str = Field(default="", max_length=CRITERION_EVIDENCE_CHARACTERS)
     score: float | None = Field(default=None, ge=0, le=1)
     execution: CheckExecution | None = None
     red_green: RedGreenStatus | None = None
@@ -106,11 +121,11 @@ class CriterionResult(StrictModel):
         return self
 
 
-class FactProgress(StrictModel):
+class CriterionProgress(StrictModel):
     criterion_id: Name
     must: bool
     phase: Name
-    credit: FactCredit
+    credit: CriterionCredit
     nudges: int = Field(ge=0)
     mentioned: bool
     right_first_time: Literal["met", "unmet", "unclear"] | None = None
@@ -123,14 +138,14 @@ class PhaseNudgeRounds(StrictModel):
     criterion_ids: tuple[Name, ...] = ()
 
 
-class FactAccount(StrictModel):
+class CriterionAccount(StrictModel):
     unaided_score: float | None = Field(ge=0, le=1)
     user_replies: int = Field(ge=0)
     nudge_rounds: int = Field(ge=0)
     reached_phases: tuple[Name, ...]
     unreached_phases: tuple[Name, ...] = ()
     nudge_rounds_by_phase: tuple[PhaseNudgeRounds, ...] = ()
-    facts: tuple[FactProgress, ...] = ()
+    criteria: tuple[CriterionProgress, ...] = ()
 
 
 class FeedbackOutcome(StrictModel):
@@ -246,7 +261,7 @@ class Grading(StrictModel):
     evidence_complete: bool = True
     previous_id: ObjectId | None = None
     metrics: tuple[MetricsResult, ...] = ()
-    fact_account: FactAccount | None = None
+    criterion_account: CriterionAccount | None = None
     feedback: FeedbackOutcome | None = None
     rubric_set: str | None = None
     graded_case_id: ObjectId | None = None
@@ -283,8 +298,8 @@ class Grading(StrictModel):
             )
         if len({item.criterion_id for item in self.criteria}) != len(self.criteria):
             raise ValueError("criterion results must be distinct")
-        if any(len(item) > FACT_TEXT_CHARACTERS for item in self.other_problems):
-            raise ValueError(f"other problems are at most {FACT_TEXT_CHARACTERS} characters")
+        if any(len(item) > CRITERION_TEXT_CHARACTERS for item in self.other_problems):
+            raise ValueError(f"other problems are at most {CRITERION_TEXT_CHARACTERS} characters")
         if len({item.metrics_id for item in self.metrics}) != len(self.metrics):
             raise ValueError("metrics results must be distinct")
         if tuple(item.role for item in self.roles) != ("agent", "simulated_user", "judge"):
@@ -299,7 +314,7 @@ class Grading(StrictModel):
                 value.pop(name, None)
         for name in (
             "rubric_set",
-            "fact_account",
+            "criterion_account",
             "feedback",
             "graded_case_id",
             "regrade_id",

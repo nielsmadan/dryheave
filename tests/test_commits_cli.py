@@ -26,8 +26,8 @@ def test_survey_command_reports_tier_signal_bounds_and_session_join(tmp_path, ca
     write_codex_log(logs / "matching.jsonl", parent, str(git.root), "session-one")
     code, response = run(
         [
-            "collect",
-            "survey",
+            "logs",
+            "find-commits",
             "--repo",
             str(git.root),
             "--root",
@@ -56,7 +56,7 @@ def test_survey_command_reports_tier_signal_bounds_and_session_join(tmp_path, ca
     assert candidate["signal"].startswith("Bug-indicating words")
 
 
-def test_commit_command_resolves_the_starting_parent_and_hands_over_to_problem_request(
+def test_commit_command_resolves_the_starting_parent_and_hands_over_to_case_suggest(
     tmp_path, capsys
 ) -> None:
     git = make_repo(tmp_path, "source")
@@ -67,8 +67,8 @@ def test_commit_command_resolves_the_starting_parent_and_hands_over_to_problem_r
     write_codex_log(logs / "matching.jsonl", parent, str(git.root), "session-one")
     code, response = run(
         [
-            "collect",
-            "commit",
+            "logs",
+            "for-commit",
             target[:10],
             "--repo",
             str(git.root),
@@ -84,8 +84,8 @@ def test_commit_command_resolves_the_starting_parent_and_hands_over_to_problem_r
     data = response["data"]
     assert (data["commit"], data["starting_parent"], data["join"]) == (target, parent, "unique")
     assert data["resolution"]["sessions"][0]["path"] == str(logs / "matching.jsonl")
-    assert "collect select" in data["next"]
-    assert "problem request" in data["next"]
+    assert "logs pick" in data["next"]
+    assert "case suggest" in data["next"]
     assert parent in data["next"]
     assert "today's HEAD is never a substitute" in data["next"]
 
@@ -98,8 +98,8 @@ def test_commit_command_reports_an_unjoined_commit_without_a_session(tmp_path, c
     logs.mkdir()
     code, response = run(
         [
-            "collect",
-            "commit",
+            "logs",
+            "for-commit",
             target,
             "--repo",
             str(git.root),
@@ -124,7 +124,7 @@ def test_survey_command_refuses_a_log_root_without_a_parser(tmp_path, capsys) ->
     logs = tmp_path / "logs"
     logs.mkdir()
     code, response = run(
-        ["collect", "survey", "--repo", str(git.root), "--root", str(logs)], tmp_path, capsys
+        ["logs", "find-commits", "--repo", str(git.root), "--root", str(logs)], tmp_path, capsys
     )
     assert code == 2
     assert response["error"]["message"] == (
@@ -132,7 +132,7 @@ def test_survey_command_refuses_a_log_root_without_a_parser(tmp_path, capsys) ->
         "--agent opencode or --agent pi."
     )
     code, response = run(
-        ["collect", "survey", "--repo", str(git.root), "--agent", "codex"], tmp_path, capsys
+        ["logs", "find-commits", "--repo", str(git.root), "--agent", "codex"], tmp_path, capsys
     )
     assert code == 2
     assert "supply the log root as well" in response["error"]["message"]
@@ -142,7 +142,7 @@ def test_survey_command_refuses_history_outside_its_bound(tmp_path, capsys) -> N
     git = make_repo(tmp_path, "source")
     commit(git, "Start the tool", {"tool.py": "value = 1\n"})
     code, response = run(
-        ["collect", "survey", "--repo", str(git.root), "--max-commits", "5000"], tmp_path, capsys
+        ["logs", "find-commits", "--repo", str(git.root), "--max-commits", "5000"], tmp_path, capsys
     )
     assert code == 2
     assert response["error"]["code"] == "limit_exceeded"

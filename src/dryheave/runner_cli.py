@@ -105,6 +105,7 @@ def _run(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
             options=options,
             cancelled=cancelled,
             host=HostContext(os.environ, Path.home()),
+            cases_dir=workspace.cases_dir if workspace is not None else None,
         )
         if not args.grade:
             return summary.model_dump(mode="json")
@@ -127,16 +128,17 @@ def grade_captured_run(
             or any(state.capture_id is None or state.capture_error for state in summary.attempts)
         ):
             raise InputError("Capture is incomplete; reconcile execution before grading.")
-        for state in summary.attempts:
-            if state.capture_id is not None and not cleanup_resolved(
-                load_capture(store, state.capture_id).cleanup
-            ):
-                raise InputError("Owned cleanup is unresolved; grading was not started.")
-        return grade_run(store, run_id, cancelled=cancelled)
+        with store.verified_once():
+            for state in summary.attempts:
+                if state.capture_id is not None and not cleanup_resolved(
+                    load_capture(store, state.capture_id).cleanup
+                ):
+                    raise InputError("Owned cleanup is unresolved; grading was not started.")
+            return grade_run(store, run_id, cancelled=cancelled)
     except (DryheaveError, OSError, KeyboardInterrupt) as error:
         raise InputError(
             f"Run {run_id} retains its evidence. {str(error) or 'Grading interrupted.'} "
-            f"Use dryheave run --resume {run_id} to reconcile execution, or dryheave grade {run_id} for separate grading."
+            f"Use dryheave advanced run --resume {run_id} to reconcile execution, or dryheave grade {run_id} for separate grading."
         ) from error
 
 
@@ -148,9 +150,11 @@ def _capture(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValu
 
 
 def register_runner(registry: CommandRegistry) -> None:
-    advanced = registry.add("advanced", help_text="Advanced commands.")
-    groups = advanced.add_subparsers(dest="advanced_command", required=True)
-    spec = groups.add_parser("bench-spec", help="Validate and freeze a bench from a JSON draft.")
+    spec = registry.add(
+        "bench-spec",
+        help_text="Validate and freeze a bench from a JSON draft.",
+        audiences=("advanced",),
+    )
     commands = spec.add_subparsers(dest="bench_spec_command", required=True)
     for name, handler in (("validate", _validate), ("create", _create)):
         command = commands.add_parser(name)
@@ -164,6 +168,7 @@ def register_runner(registry: CommandRegistry) -> None:
     run = registry.add(
         "run",
         help_text="Execute native or explicit offline trials, resume, retry or inspect status.",
+        audiences=("advanced",),
     )
     run.add_argument("reference", nargs="?")
     run.add_argument("--resume")
@@ -192,7 +197,9 @@ def register_runner(registry: CommandRegistry) -> None:
     )
     registry.handler(run, _run)
     capture = registry.add(
-        "capture", help_text="Inspect immutable final files and pending-grading evidence."
+        "capture",
+        help_text="Inspect immutable final files and pending-grading evidence.",
+        audiences=("advanced",),
     )
     capture.add_argument("reference")
     registry.handler(capture, _capture)

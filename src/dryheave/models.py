@@ -18,10 +18,12 @@ from pydantic import (
 )
 
 from dryheave.constants import MAX_RELATIVE_PATH_LENGTH
+from dryheave.errors import InputError
 
 ObjectId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 RunId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
-Name = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")]
+NAME_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"
+Name = Annotated[str, StringConstraints(pattern=NAME_PATTERN)]
 EnvName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
 AliasName = Annotated[
     str,
@@ -47,6 +49,24 @@ def validate_relative_path(value: str) -> str:
 
 
 RelativePath = Annotated[str, AfterValidator(validate_relative_path)]
+
+
+def is_name(value: str) -> bool:
+    return re.fullmatch(NAME_PATTERN, value) is not None
+
+
+def text_window(length: int, offset: int, limit: int) -> tuple[int, int | None, bool]:
+    end = min(length, offset + limit)
+    return end, end if end < length else None, offset > 0 or end < length
+
+
+def checked_name(noun: str, value: str) -> str:
+    if not is_name(value):
+        raise InputError(
+            f"{noun} {value!r} must start with a letter or digit and use only letters, digits, "
+            "'.', '_' and '-' (at most 128 characters)."
+        )
+    return value
 
 
 class StrictModel(BaseModel):
@@ -88,6 +108,16 @@ class AgentKind(StrEnum):
 
 Effort = Literal["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 EFFORTS: tuple[str, ...] = get_args(Effort)
+ROLE = re.compile(r"^([^@,\s]+)(?:@([a-z]+))?$")
+
+
+def role_problem(text: str) -> str | None:
+    match = ROLE.fullmatch(text.strip())
+    if match is None:
+        return f"expected MODEL or MODEL@EFFORT, got {text!r}"
+    if match[2] is not None and match[2] not in EFFORTS:
+        return f"effort {match[2]!r} is not one of {', '.join(EFFORTS)}"
+    return None
 
 
 class TrialStage(StrEnum):
@@ -204,6 +234,7 @@ class RunMetadata(StrictModel):
     run_id: RunId
     bench_id: ObjectId
     created_at: AwareDatetime
+    store_root: str = Field(min_length=1)
 
 
 class JournalEvent(StrictModel):

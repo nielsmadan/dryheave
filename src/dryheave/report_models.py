@@ -34,7 +34,7 @@ class PriceBasis(StrictModel):
     dates: tuple[str, ...] = ()
 
 
-class FactRow(StrictModel):
+class CreditRow(StrictModel):
     case_id: ObjectId
     criterion_id: Name
     must: bool
@@ -57,7 +57,7 @@ class FactRow(StrictModel):
     regressions: int = Field(ge=0)
 
 
-class FactGroup(StrictModel):
+class CreditSummary(StrictModel):
     attempts: int = Field(ge=0)
     outcomes: dict[str, int] = Field(default_factory=dict)
     outcome_reasons: dict[str, int] = Field(default_factory=dict)
@@ -66,7 +66,7 @@ class FactGroup(StrictModel):
     nudge_rounds: Distribution
     unreached_attempts: int = Field(default=0, ge=0)
     other_problems: int = Field(default=0, ge=0)
-    facts: tuple[FactRow, ...] = ()
+    criteria: tuple[CreditRow, ...] = ()
 
 
 class AttemptTopline(StrictModel):
@@ -175,7 +175,7 @@ class GroupMetrics(StrictModel):
     user_replies: Distribution | None = None
     cost_by_role: dict[str, Distribution] = Field(default_factory=dict)
     price_basis: PriceBasis | None = None
-    facts: FactGroup | None = None
+    credit: CreditSummary | None = None
     topline: GroupTopline | None = None
 
     @model_serializer(mode="wrap")
@@ -184,13 +184,17 @@ class GroupMetrics(StrictModel):
         for name in ("criteria", "metrics"):
             if not getattr(self, name):
                 value.pop(name, None)
-        for name in ("user_replies", "price_basis", "facts", "topline"):
+        for name in ("user_replies", "price_basis", "credit", "topline"):
             if getattr(self, name) is None:
                 value.pop(name, None)
         return value
 
 
+NO_BASELINE = "No baseline: case untested, default budgets."
+
+
 class BaselineVariant(StrictModel):
+    case_id: ObjectId
     run_id: RunId
     label: str = Field(min_length=1, max_length=200)
     budget: RunBudget
@@ -210,8 +214,11 @@ class RunReport(StrictModel):
     input_error: str | None
     attempts: tuple[AttemptReport, ...]
     groups: tuple[GroupMetrics, ...]
+    bench_name: Name | None = None
     budget: RunBudget | None = None
-    baseline: BaselineVariant | None = None
+    budgets: dict[ObjectId, RunBudget] = Field(default_factory=dict)
+    baselines: tuple[BaselineVariant, ...] = ()
+    skipped_baselines: tuple[ObjectId, ...] = ()
     portable: bool = False
     omissions: tuple[str, ...] = ()
     limitations: tuple[str, ...] = (
@@ -254,7 +261,7 @@ class PairChange(StrictModel):
     before_outcome: str
     after_outcome: str
     criterion_changes: dict[str, tuple[str, str]]
-    fact_changes: dict[str, tuple[str, str]] = Field(default_factory=dict)
+    verdict_changes: dict[str, tuple[str, str]] = Field(default_factory=dict)
 
 
 class Comparison(StrictModel):
@@ -276,6 +283,6 @@ class Comparison(StrictModel):
     before_metrics: tuple[GroupMetrics, ...]
     after_metrics: tuple[GroupMetrics, ...]
     limitations: tuple[str, ...] = (
-        "Pairs require identical case, fact, criterion, simulated user, scoring, repetition, seed and execution mode identities.",
+        "Pairs require identical case, criterion, simulated user, scoring, repetition, seed and execution mode identities.",
         "The latest retained attempt per compatible trial is selected; retries never erase prior spend.",
     )

@@ -9,6 +9,7 @@ from dryheave.filesystem import directory_fd
 from dryheave.log_catalog import (
     ExcludedUserEvent,
     LogCatalog,
+    LogSet,
     SessionEvidence,
     TriageDecision,
     TriageEvidence,
@@ -41,7 +42,7 @@ def test_revision_conflict_and_lock_preserve_catalog(tmp_path):
         {"revision": "1"},
         {"unexpected": True},
         {"schema_version": True},
-        {"requests": {"missing": {"name": "missing", "selection_id": "a" * 64}}},
+        {"requests": {"missing": {"name": "missing", "set_id": "a" * 64}}},
     ],
 )
 def test_persisted_catalog_rejects_invalid_schema_without_overwrite(tmp_path, payload):
@@ -191,8 +192,8 @@ def test_voice_evidence_reads_records_without_a_per_session_breakdown():
 @pytest.mark.parametrize(
     ("sessions", "message"),
     [
-        ([session_evidence(genuine=2, user_events=4)], "total the selection counts"),
-        ([session_evidence(harness_injected=0, user_events=2)], "total the selection counts"),
+        ([session_evidence(genuine=2, user_events=4)], "total the set counts"),
+        ([session_evidence(harness_injected=0, user_events=2)], "total the set counts"),
         (
             [
                 session_evidence(unclassified=0, user_events=2),
@@ -208,7 +209,7 @@ def test_voice_evidence_reads_records_without_a_per_session_breakdown():
         ),
     ],
 )
-def test_per_session_evidence_must_total_the_selection_counts(sessions, message):
+def test_per_session_evidence_must_total_the_set_counts(sessions, message):
     with pytest.raises(ValidationError, match=message):
         VoiceEvidence.model_validate_json(json.dumps(voice_evidence_payload(sessions=sessions)))
 
@@ -297,7 +298,7 @@ def test_triage_decision_labels_each_vocabulary_category():
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
-        ({"sessions": 3}, "total the selected sessions"),
+        ({"sessions": 3}, "total the set.s sessions"),
         ({"chosen": 1}, "total the triaged sessions"),
         ({"kinds": {"feature_medium": 1}}, "total the chosen sessions"),
         ({"repositories": {"/repos/alpha": 1}}, "total the chosen sessions"),
@@ -353,12 +354,12 @@ def test_triage_evidence_describes_each_selected_session_once():
         )
 
 
-def test_catalog_triage_must_name_a_known_selection(tmp_path):
+def test_catalog_triage_must_name_a_known_set(tmp_path):
     payload = {
         "triage": {
             "work": {
                 "name": "work",
-                "selection_id": "a" * 64,
+                "set_id": "a" * 64,
                 "decisions": {"a" * 64: triage_decision_payload()},
             }
         }
@@ -366,5 +367,83 @@ def test_catalog_triage_must_name_a_known_selection(tmp_path):
     content = json.dumps(payload).encode()
     (tmp_path / "catalog.json").write_bytes(content)
     with pytest.raises(InputError, match="Invalid schema"), edit_catalog(tmp_path, 0):
-        pytest.fail("unknown selection accepted")
+        pytest.fail("unknown set accepted")
     assert (tmp_path / "catalog.json").read_bytes() == content
+
+
+def suggestion_payload(name, request="tasks", **changes):
+    return {
+        "name": name,
+        "request": request,
+        "title": "Greeting command",
+        "category": "cli",
+        "session_id": "a" * 64,
+        "start_event": "e1",
+        "end_event": "e2",
+        "evidence": [
+            {"session_id": "a" * 64, "event_id": "e1", "visibility": "curator", "excerpt": "Hi"}
+        ],
+        "rationale": "An explicit request.",
+        "boundary_rationale": "One exchange.",
+        "repository": "/fixture/source",
+        "starting_commit": "b" * 40,
+        "starting_rationale": "Recorded in the session.",
+        "dirty_state": "clean",
+        "dirty_state_rationale": "Clean start.",
+    } | changes
+
+
+def catalog_with(suggestions, *, micro_bug=False):
+    log_set = LogSet(name="chosen", session_ids=("a" * 64,))
+    request = {"name": "tasks", "set_id": log_set.identifier, "micro_bug": micro_bug}
+    return {
+        "sets": {"chosen": log_set.model_dump(mode="json")},
+        "requests": {"tasks": request},
+        "suggestions": {item["name"]: item for item in suggestions},
+    }
+
+
+ACCEPTED = {"state": "accepted", "case_path": "cases/one", "repository_id": "d" * 64}
+
+
+def test_catalog_counts_accepted_and_frozen_suggestions_against_their_request():
+    frozen = {
+        "state": "frozen",
+        "case_path": "cases/two",
+        "case_id": "c" * 64,
+        "repository_id": "d" * 64,
+    }
+    catalog = LogCatalog.model_validate_json(
+        json.dumps(
+            catalog_with(
+                [suggestion_payload("one", **ACCEPTED), suggestion_payload("two", **frozen)]
+            )
+        )
+    )
+    assert [item.taken for item in catalog.suggestions.values()] == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("suggestions", "micro_bug", "message"),
+    [
+        ([suggestion_payload("one", request="absent")], False, "name a known request"),
+        ([suggestion_payload("tasks")], False, "names must differ"),
+        (
+            [suggestion_payload("one", **ACCEPTED), suggestion_payload("two", **ACCEPTED)],
+            True,
+            "supported suggestion maximum",
+        ),
+        ([suggestion_payload("one", state="rejected")], False, "rejection reason"),
+        ([suggestion_payload("one", state="accepted")], False, "name their case folder"),
+        ([suggestion_payload("one", case_id="c" * 64, **ACCEPTED)], False, "frozen suggestions"),
+        (
+            [suggestion_payload("one", state="accepted", case_path="cases/one")],
+            False,
+            "name their starting snapshot",
+        ),
+        ([suggestion_payload("one", repository_id="d" * 64)], False, "starting snapshot"),
+    ],
+)
+def test_catalog_rejects_inconsistent_suggestions(suggestions, micro_bug, message):
+    with pytest.raises(ValidationError, match=message):
+        LogCatalog.model_validate_json(json.dumps(catalog_with(suggestions, micro_bug=micro_bug)))

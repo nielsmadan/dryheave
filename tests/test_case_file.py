@@ -26,6 +26,7 @@ from dryheave.case_file import (
     case_folder_files,
     case_root,
     follow_up_id,
+    is_placeholder,
     parse_exclude_file,
     read_case_folder,
     referenced_files,
@@ -108,6 +109,18 @@ def rejection(root: Path) -> str:
     with pytest.raises(InputError) as info:
         read_case_folder(root)
     return str(info.value)
+
+
+def test_written_by_hand_in_any_order_is_read_back_sorted(tmp_path: Path) -> None:
+    extra = (
+        "\n  [[phase.criterion]]\n"
+        '  id = "alpha"\n'
+        '  user_knows = "Also greet Bob."\n'
+        '  pass_if = "greet returns Hello, Bob."\n'
+    )
+    root = folder(tmp_path, HEAD + GREETS + extra, source(written_by_hand=["greets", "alpha"]))
+
+    assert read_case_folder(root).source.written_by_hand == ("alpha", "greets")
 
 
 def line_of(text: str, header: str) -> int:
@@ -435,6 +448,16 @@ def test_follow_up_ids_count_from_one_within_the_phase() -> None:
     assert follow_up_id("layout", 1) == "layout-follow-up-1"
 
 
+def _setup(table: str) -> str:
+    return (
+        HEAD.replace(
+            'opening_prompt = "Fix the greeting."\n',
+            'opening_prompt = "Fix the greeting."\n\n[[start.setup]]\n' + table + "\n",
+        )
+        + GREETS
+    )
+
+
 def _verified(run: str, **lines: str) -> str:
     body = VERIFIED.format(run=run)
     for old, new in lines.items():
@@ -524,6 +547,20 @@ METRIC = """
             "case.toml: phase[1].criterion[1].verifier.pass_env: cannot pass agent credentials to graders: CLAUDE_CODE_OAUTH_TOKEN",
         ),
         (
+            _setup(
+                'argv = ["sh", "-c", "printenv CODEX_API_KEY"]\nenvironment = [{name = "CODEX_API_KEY"}]'
+            ),
+            "case.toml: start.setup[1]: cannot pass agent credentials to setup: CODEX_API_KEY",
+        ),
+        (
+            _setup('argv = ["yes"]\nmax_output_bytes = 1000000000000'),
+            "case.toml: start.setup[1]: max_output_bytes must be at most 16777216",
+        ),
+        (
+            _setup('argv = ["sleep", "9999"]\ntimeout_seconds = 86400'),
+            "case.toml: start.setup[1]: timeout_seconds must be at most 3600",
+        ),
+        (
             _verified('["{script}"]', **{'"PASS"': '"PASS"\n  pass_env = ["HOME", "HOME"]'}),
             "case.toml: phase[1].criterion[1].verifier.pass_env: names must be unique",
         ),
@@ -553,6 +590,10 @@ METRIC = """
             "case.toml: phase[1].follow_up[1]: prompt starts with '$'",
         ),
         (
+            HEAD + GREETS + '\n  [[phase.follow_up]]\n  prompt = "!ls"\n',
+            "case.toml: phase[1].follow_up[1]: prompt starts with '!'",
+        ),
+        (
             HEAD + GREETS + '\n  [[phase.follow_up]]\n  prompt = "/clear now"\n',
             "case.toml: phase[1].follow_up[1]: prompt uses a command with no model turn: /clear",
         ),
@@ -577,6 +618,23 @@ METRIC = """
             )
             + GREETS,
             "case.toml: start.starting_changes: start.patch is not a file in the case folder",
+        ),
+        (
+            HEAD.replace(
+                'opening_prompt = "', 'starting_changes = "workspace/fix.patch"\nopening_prompt = "'
+            )
+            + GREETS,
+            (
+                "case.toml: start.starting_changes: must not use a name the saved files use: "
+                "workspace/, git/, evidence/, final.patch, git-inventory.txt"
+            ),
+        ),
+        (
+            HEAD.replace(
+                'opening_prompt = "', 'starting_changes = "final.patch"\nopening_prompt = "'
+            )
+            + GREETS,
+            "case.toml: start.starting_changes: must not use a name the saved files use",
         ),
         (
             HEAD.replace('"abc1234"', '"ABC"') + GREETS,
@@ -611,6 +669,13 @@ METRIC = """
             + GREETS
             + AFTER.format(keys="", id="late")
             + METRIC.format(id="m", measures="Speed     "),
+            "case.toml: after_the_run.metric[1]: metric m measures must say what it measures",
+        ),
+        (
+            HEAD
+            + GREETS
+            + AFTER.format(keys="", id="late")
+            + METRIC.format(id="m", measures="Speed"),
             "case.toml: after_the_run.metric[1]: metric m measures must say what it measures",
         ),
         (
@@ -722,7 +787,7 @@ def test_byte_order_marks_and_invalid_utf8_are_rejected(tmp_path: Path) -> None:
         ),
         (
             source(written_by_hand=["greets", "greets"]),
-            "source.json: written_by_hand must be sorted and unique",
+            "source.json: written_by_hand: ids must be unique",
         ),
         (source(quotes={"greets": []}), "source.json: quotes need at least one quote: greets"),
         (
@@ -789,6 +854,38 @@ def test_a_solution_patch_must_be_a_regular_file(tmp_path: Path) -> None:
         read_case_folder(root)
 
 
+@pytest.mark.parametrize(
+    ("text", "placeholder"),
+    [
+        ("TODO: write this", True),
+        ("todo", True),
+        ("TODO - later", True),
+        ("Placeholder", True),
+        ("placeholder: describe the check", True),
+        ("Fill in", True),
+        ("fill in - later", True),
+        ("  ", True),
+        ("TODO comments left in the diff are all resolved", False),
+        ("Todos are persisted across restarts", False),
+        ("Placeholders in the template are replaced", False),
+        ("Todo-list items persist across reloads", False),
+        ("Placeholder text shows in the empty search box", False),
+        ("Fill in the missing French translations", False),
+        ("todo-", True),
+        ("TODO- later", True),
+    ],
+)
+def test_one_placeholder_rule_covers_criteria_and_rubrics(text: str, placeholder: bool) -> None:
+    assert is_placeholder(text) is placeholder
+
+
+def test_phase_and_after_run_criteria_accept_the_same_todo_wording() -> None:
+    wording = "TODO comments left in the diff are all resolved"
+    phase = Criterion(id="todos", must=True, user_knows="No TODOs remain.", pass_if=wording)
+    after = AfterRunCriterion(id="todos", pass_if=wording)
+    assert (phase.pass_if, after.pass_if) == (wording, wording)
+
+
 def test_grader_file_names_must_be_portable(tmp_path: Path) -> None:
     root = folder(tmp_path, HEAD + GREETS, files={"graders/a:b.md": "x"})
 
@@ -801,6 +898,15 @@ def test_grader_file_names_must_be_portable(tmp_path: Path) -> None:
 def test_grader_files_are_bounded(tmp_path: Path) -> None:
     files = {f"graders/file-{index}.md": "x" for index in range(MAX_GRADER_FILES + 1)}
     root = folder(tmp_path, HEAD + GREETS, files=files)
+
+    with pytest.raises(LimitError, match=f"more than {MAX_GRADER_FILES} files or folders"):
+        read_case_folder(root)
+
+
+def test_grader_folders_are_bounded(tmp_path: Path) -> None:
+    root = folder(tmp_path, HEAD + GREETS)
+    for index in range(MAX_GRADER_FILES + 1):
+        (root / "graders" / f"folder-{index}").mkdir()
 
     with pytest.raises(LimitError, match=f"more than {MAX_GRADER_FILES} files or folders"):
         read_case_folder(root)

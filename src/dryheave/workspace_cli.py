@@ -2,14 +2,17 @@ import argparse
 import io
 import os
 import sys
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal, TextIO
 
 from pydantic import JsonValue
 
 from dryheave.commands import CommandRegistry
+from dryheave.errors import CancelledError
 from dryheave.init_prompts import choose_install, choose_mode
-from dryheave.skills import refresh_skills
+from dryheave.skills import SkillRefresh, refresh_skills
 from dryheave.storage import ObjectStore
 from dryheave.transport_setup import (
     InstallTarget,
@@ -26,6 +29,7 @@ from dryheave.workspace_git import (
     checkpoint,
     require_git,
     setup_repository,
+    tracked_paths,
     update_gitignore,
     workspace_commit,
 )
@@ -59,6 +63,36 @@ def _existing(path: Path) -> Workspace | None:
         return None
 
 
+def should_confirm_folder(
+    *, has_entries: bool, has_config: bool, interactive: bool, json_output: bool
+) -> bool:
+    return has_entries and not has_config and interactive and not json_output
+
+
+IGNORED_ENTRIES = frozenset({".git", ".DS_Store"})
+
+
+def _has_entries(path: Path) -> bool:
+    return path.is_dir() and any(entry.name not in IGNORED_ENTRIES for entry in path.iterdir())
+
+
+@contextmanager
+def _interrupt_cancels() -> Iterator[None]:
+    try:
+        yield
+    except KeyboardInterrupt:
+        raise CancelledError("init cancelled; nothing was written.") from None
+
+
+def _confirm_folder(path: Path, *, stdin: TextIO, output: TextIO) -> bool:
+    output.write(
+        f"{path.absolute()} is not empty. init will add dryheave.toml, a .dryheave folder,"
+        " a git repository (if none), .gitignore and the operator skills. Continue? [y/N] "
+    )
+    output.flush()
+    return stdin.readline().strip().lower() in {"y", "yes"}
+
+
 def transport_action(
     *, explicit: bool, usable: bool, install: bool, interactive: bool
 ) -> TransportAction:
@@ -88,6 +122,15 @@ def _initialize(args: argparse.Namespace, _store: ObjectStore) -> dict[str, Json
     existing = _existing(args.path)
     stdin: TextIO = io.StringIO() if args.json else sys.stdin
     interactive = stdin.isatty() and sys.stdout.isatty()
+    with _interrupt_cancels():
+        confirmed = not should_confirm_folder(
+            has_entries=_has_entries(args.path),
+            has_config=(args.path / CONFIG_FILE).exists(),
+            interactive=interactive,
+            json_output=args.json,
+        ) or _confirm_folder(args.path, stdin=stdin, output=sys.stderr)
+    if not confirmed:
+        raise CancelledError(f"Not initializing {args.path.absolute()}.")
     cwd = Path.cwd()
     resolved = resolve_transport(None, existing)
     action = transport_action(
@@ -96,15 +139,16 @@ def _initialize(args: argparse.Namespace, _store: ObjectStore) -> dict[str, Json
         install=args.install_tui_test,
         interactive=interactive,
     )
-    target = _install_target(action, stdin=stdin, root=cwd)
-    mode = choose_mode(
-        args.git_commit,
-        existing.config.git_commit if existing else None,
-        interactive=interactive,
-        stdin=stdin,
-        output=sys.stderr,
-        environment=os.environ,
-    )
+    with _interrupt_cancels():
+        target = _install_target(action, stdin=stdin, root=cwd)
+        mode = choose_mode(
+            args.git_commit,
+            existing.config.git_commit if existing else None,
+            interactive=interactive,
+            stdin=stdin,
+            output=sys.stderr,
+            environment=os.environ,
+        )
     require_git(mode)
     installed = (
         install_tui_test(target, environment=os.environ, output=sys.stderr) if target else None
@@ -131,7 +175,7 @@ def _initialize(args: argparse.Namespace, _store: ObjectStore) -> dict[str, Json
             workspace.root / GITATTRIBUTES,
             *(path for item in skills for path in item.owned_paths),
         ),
-        (path for item in skills for path in item.changed_paths),
+        _skill_paths(workspace.root, skills),
     )
     transport = resolve_transport(None, workspace)
     outcome = InitOutcome(
@@ -174,13 +218,18 @@ def _init_json(
     }
 
 
+def _skill_paths(root: Path, skills: Sequence[SkillRefresh]) -> tuple[Path, ...]:
+    removed = tracked_paths(root, (path for item in skills for path in item.removed_paths))
+    return (*(path for item in skills for path in item.changed_paths), *removed)
+
+
 def _update(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValue]:
     workspace = initialized_workspace(missing=NO_WORKSPACE)
     added = update_gitignore(workspace)
     skills = tuple(refresh_skills(target) for target in workspace.skill_targets())
     paths = (
         *((workspace.root / GITIGNORE,) if added else ()),
-        *(path for item in skills for path in item.changed_paths),
+        *_skill_paths(workspace.root, skills),
     )
     outcome = UpdateOutcome(
         path=workspace.root,
@@ -192,7 +241,9 @@ def _update(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValu
 
 
 def register_workspace(registry: CommandRegistry) -> None:
-    parser = registry.add("init", help_text="Initialize a private benchmark workspace.")
+    parser = registry.add(
+        "init", help_text="Initialize a private benchmark workspace.", audiences=("user",)
+    )
     parser.add_argument("path", nargs="?", type=Path, default=Path("."))
     parser.add_argument(
         "--runtime-root", type=Path, help="Short owned runtime directory; relative to PATH."
@@ -217,5 +268,6 @@ def register_workspace(registry: CommandRegistry) -> None:
         "update",
         help_text="Bring this workspace's skills and .gitignore up to the installed dryheave, "
         "committing the changes as [git] commit says.",
+        audiences=("user",),
     )
     registry.handler(update, _update)

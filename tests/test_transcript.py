@@ -19,7 +19,7 @@ from dryheave.benches import create_bench
 from dryheave.cases import load_frozen_case
 from dryheave.cli import main
 from dryheave.journals import RunStore
-from dryheave.judges import DoneCheck, FactJudgment, NudgeEvent
+from dryheave.judges import CriterionJudgment, DoneCheck, NudgeEvent
 from dryheave.models import JournalEvent, ObjectKind
 from dryheave.result_models import CriterionResult, Grading
 from dryheave.role_models import RoleCall, SimulatedUserDecision
@@ -94,7 +94,7 @@ def step(event):
 
 
 def judged(key, verdict, observation):
-    return FactJudgment(
+    return CriterionJudgment(
         criterion_id=key, verdict=verdict, observation=observation, evidence="greet.py:2"
     )
 
@@ -180,8 +180,8 @@ def recorded_attempt():
     )
 
 
-def graded(graded_result, *facts, other_problems=()):
-    return graded_result.model_copy(update={"criteria": facts, "other_problems": other_problems})
+def graded(graded_result, *criteria, other_problems=()):
+    return graded_result.model_copy(update={"criteria": criteria, "other_problems": other_problems})
 
 
 def graded_result(store, graded_run):
@@ -262,7 +262,7 @@ def test_lanes_split_a_recorded_attempt_into_conversation_scenes_and_gaps(
         "The user would say this.",
     )
     assert (done.action, done.purpose) == ("stop", "reply")
-    assert [(item.criterion_id, item.verdict, item.observation) for item in check.facts] == [
+    assert [(item.criterion_id, item.verdict, item.observation) for item in check.criteria] == [
         ("punctuation", "unmet", "Hello has no comma."),
         ("interface", "met", "greet still takes a name."),
     ]
@@ -288,7 +288,7 @@ def test_lanes_split_a_recorded_attempt_into_conversation_scenes_and_gaps(
     assert check.call_ids == ("j-first",)
     assert "      calls: j-first" in render_lanes(lanes)
     assert lanes.gaps.graded
-    assert [(item.criterion_id, item.verdict, item.user_knows) for item in lanes.gaps.facts] == [
+    assert [(item.criterion_id, item.verdict, item.user_knows) for item in lanes.gaps.criteria] == [
         ("punctuation", "unmet", "Use a comma after Hello.")
     ]
     assert lanes.gaps.other_problems == ("The greeting drops the trailing newline.",)
@@ -425,7 +425,7 @@ def test_transcript_prints_the_three_lanes_as_text(store, graded_run, capsys):
     printed = capsys.readouterr().out
     attempt_id = graded_run.attempts[0].attempt_id
     assert printed.startswith(f"Attempt {attempt_id} of run {graded_run.run_id}\n")
-    assert "Outcome: pass (all_met) · stop: simulated_user_stop" in printed
+    assert "Outcome: pass (all met) · stop: simulated_user_stop" in printed
     conversation = printed.split("== Conversation (what the agent saw) ==\n")[1].split("\n\n")[0]
     assert conversation.splitlines()[:2] == [
         "  turn 1 · user (initial):",
@@ -494,7 +494,7 @@ def test_a_real_nudge_round_shows_the_nudged_criterion_and_the_nudge(
         "stop",
     ]
     first = lanes.behind_the_scenes[2]
-    assert {item.criterion_id: item.verdict for item in first.facts} == {
+    assert {item.criterion_id: item.verdict for item in first.criteria} == {
         "punctuation": "unmet",
         "interface": "met",
     }
@@ -535,3 +535,55 @@ def test_a_report_review_loads_the_case_the_attempt_was_graded_against(
         result,
         "Regraded prompt.",
     )
+
+
+def test_rendered_lanes_print_report_words_for_outcomes_and_verdicts():
+    from dryheave.transcript_models import (
+        CheckedCriterion,
+        GapCriterion,
+        Gaps,
+        ReviewLanes,
+        SceneEntry,
+    )
+
+    lanes = ReviewLanes(
+        run_id="a" * 32,
+        attempt_id=ATTEMPT,
+        case_id=None,
+        outcome="indeterminate",
+        outcome_reason="disputed",
+        stop_reason="done_check_passed",
+        conversation=(),
+        behind_the_scenes=(
+            SceneEntry(
+                kind="done_check",
+                turn=2,
+                done_check_id="d1",
+                status="completed",
+                criteria=(
+                    CheckedCriterion(
+                        criterion_id="interface", verdict="unmet", observation="two", evidence=""
+                    ),
+                ),
+            ),
+        ),
+        gaps=Gaps(
+            graded=True,
+            criteria=(
+                GapCriterion(
+                    criterion_id="interface",
+                    must=True,
+                    phase="fix",
+                    verdict="disputed",
+                    user_knows=None,
+                    observation="judges differ",
+                    evidence="",
+                    source="judge",
+                ),
+            ),
+        ),
+    )
+    text = render_lanes(lanes)
+    assert "Outcome: no verdict (conflicting) · stop: done_check_passed" in text
+    assert "      interface: not met — two" in text
+    assert "  interface (must, phase fix): conflicting [judge]" in text

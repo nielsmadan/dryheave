@@ -11,7 +11,7 @@ fabricated verifier result. Grading resumes from that immutable capture.
 
 ## Public commands
 
-Use the case and profile authoring commands to create the `task` and `agent`
+Use the case and profile commands to create the `task` and `agent`
 aliases before this example. The simulated user below is adaptive through literal
 condition matching. Changing the observed question makes it stop on divergence.
 The two fixture prompts must equal the frozen case prompt and simulated user answer.
@@ -58,11 +58,11 @@ Save it as `.cache/bench-spec.json`, with the matching reviewed case and aliases
 uv run dryheave --store .dryheave advanced bench-spec validate .cache/bench-spec.json --json
 uv run dryheave --store .dryheave advanced bench-spec create .cache/bench-spec.json --name greeting --json
 uv run dryheave --store .dryheave advanced bench-spec show greeting --json
-uv run dryheave --store .dryheave run greeting --mode offline-fixture --json
-uv run dryheave --store .dryheave run --status RUN_ID --json
-uv run dryheave --store .dryheave capture CAPTURE_ID --json
-uv run dryheave --store .dryheave run --resume RUN_ID --json
-uv run dryheave --store .dryheave run --resume RUN_ID --retry TRIAL_ID --json
+uv run dryheave --store .dryheave advanced run greeting --mode offline-fixture --json
+uv run dryheave --store .dryheave advanced run --status RUN_ID --json
+uv run dryheave --store .dryheave advanced capture CAPTURE_ID --json
+uv run dryheave --store .dryheave advanced run --resume RUN_ID --json
+uv run dryheave --store .dryheave advanced run --resume RUN_ID --retry TRIAL_ID --json
 ```
 
 `offline-fixture` is explicit and frozen in the run options. It exercises the
@@ -80,14 +80,14 @@ variants share a case/repetition seed. Moving an alias cannot change saved trial
 Validation, creation and frozen bench loading reject any scripted judge recipe.
 Cases with judged criteria (criteria without a verifier) need a JSON-command, Codex or
 Claude judge with `budget.max_calls` greater than zero before execution can begin.
-Quality rubric criteria never gate: `advanced bench-spec create` and `run` accept them
-without a judge and grading records them `not_run`, while `bench` and
+Quality rubric criteria never gate: `advanced bench-spec create` and `advanced run` accept them
+without a judge and grading records them `not_run`, while `bench run` and
 `grade --regrade` refuse a case with rubric criteria or judged criteria and no judge.
 
 ## Native execution
 
 ```sh
-uv run dryheave --store .dryheave run greeting --mode native \
+uv run dryheave --store .dryheave advanced run greeting --mode native \
   --tui-test .tools/tui-test/tui-test --runtime-root .cache/rt --json
 ```
 
@@ -182,7 +182,8 @@ Its only command environment reference is `CLAUDE_CODE_OAUTH_TOKEN`; it has no
 Codex sandbox/auth-file fields. The adapter verifies `2.1.278 (Claude Code)` and
 adds print/JSON/schema/model flags, `--tools ''`, empty setting sources,
 strict empty MCP configuration, disabled hooks/plugins and session persistence.
-Haiku omits effort; supported Sonnet/Opus settings may specify it. Native agents
+Haiku 4.5 omits effort; Haiku 5.5 and later take `low` to `max`, Sonnet `low` to
+`high` and Opus `low` to `max`. Native agents
 remain TUI and receive none of these simulated-user-only print flags.
 
 The Claude result envelope must be a successful `type: "result"` with a valid
@@ -231,9 +232,9 @@ total input (uncached input, cache reads and cache writes) exceeds
 not known to cover a single request of such a model, including every simulated user,
 judge and done-check judge call, stays unpriced. These are saved
 grading inputs, interpreted by explicit `grade` or
-`run --grade`, and are not current market pricing. The convenience flag rejects
+`advanced run --grade`, and are not current market pricing. The convenience flag rejects
 status-only requests, incomplete capture and unresolved cleanup. It preserves
-the run ID and evidence on failure or cancellation; normal `run` stays
+the run ID and evidence on failure or cancellation; normal `advanced run` stays
 capture-only. See [results.md](results.md).
 
 ## Follow-ups and done checks
@@ -241,31 +242,46 @@ capture-only. See [results.md](results.md).
 Done checks and nudges run whenever `RunOptions.budget.max_done_checks` is above 0
 (`feedback_loop.done_checks_enabled`). `RunOptions.follow_ups` (default false,
 dropped from the frozen options when false) adds the case's follow-ups on top
-(`follow_ups_enabled`, which also needs done checks). `run --follow-ups` sets it for
-a plain `run`; `bench` and `baseline` set it by default and `bench --no-follow-ups`
+(`follow_ups_enabled`, which also needs done checks). `advanced run --follow-ups` sets it for
+a plain `advanced run`; bench files and `baseline` set it by default (`baseline` always) and `bench create --no-follow-ups`
 turns it off, so the launch check also skips probing slash follow-ups (bench_run.py).
 Without follow-ups the reached phases still come from the done checks.
-`max_done_checks: 0` (`bench --max-done-checks 0` or `run --max-done-checks 0`)
+`max_done_checks: 0` (`bench create --max-done-checks 0` or `advanced run --max-done-checks 0`)
 turns the whole loop off: no done check, nudge or follow-up runs, no done-check
 judge is loaded, every phase counts as reached and the simulated user's done ends
 the attempt with `simulated_user_stop`.
 
 `RunOptions.budget` (`RunBudget`, always recorded) holds the attempt budgets:
 `max_turns` (60) caps accepted agent turns, `max_user_replies` (40) caps simulated user
-calls and `max_done_checks` (20, 0 to 1000) caps done checks. `bench --max-turns`,
-`--max-user-replies` and `--max-done-checks` set them; a plain `run` uses the
-defaults except for `run --max-done-checks`. `bench --budget-from-baseline BASELINE_RUN` instead derives each figure as
-ceil(used × 1.5) + 5 (capped at the field's maximum) from the baseline's single attempt,
-refuses unless that attempt passed, prints the derivation, and records the baseline in
-`RunOptions.baseline_run`; it cannot be combined with the three flags. Exhausting one ends the attempt with `turn_budget`, `simulated_user_budget` or
+calls and `max_done_checks` (20, 0 to 1000) caps done checks. `bench create --max-turns`,
+`--max-user-replies` and `--max-done-checks` write them to the bench file's `budget`; a plain
+`advanced run` uses the defaults except for `advanced run --max-done-checks`. A bench file
+with `"budget": {"from_baseline": true}` (`bench create --budget-from-baseline`; setting a
+figure as well is refused) instead derives each figure, per case, as ceil(used × 1.5) + 5
+(capped at the field's maximum) from that case's baseline's single attempt, refuses unless
+that attempt passed and counted (each refusal names a remedy that clears it: grade the run,
+resolve its cheat-check finding, or run `dryheave baseline CASE --agent AGENT` again and
+then recreate the bench with `bench create --replace`, so the bench file records the new
+baseline run), prints the derivation, and records it in
+`RunOptions.budgets` keyed by frozen case ID; a case whose baseline is `"skipped"` keeps
+`RunOptions.budget`, and a bench where every case is skipped is refused. Each attempt runs
+on `RunOptions.for_case(case_id)`. `RunOptions.baseline_runs` records each case's baseline
+run, which the report shows as a baseline row (`reports.baseline_differences` decides
+whether it still matches: same case, simulated user, done-check judge and follow-up
+setting). A bench-file run (`FrozenBench.bench_file`) with a skipped case reports
+`RunReport.skipped_baselines` with "No baseline: case untested, default budgets."
+Exhausting one ends the attempt with `turn_budget`, `simulated_user_budget` or
 `done_check_budget`; the simulated user recipe's own call and time limits still end it
-with `role_budget`. `bench` freezes its simulated user recipe with a fixed ceiling
+with `role_budget`. `bench run` freezes its simulated user recipe with a fixed ceiling
 of 100 calls, so the reply budget is not part of the bench ID. Neither the
-follow-up setting nor the budget is part of the bench ID: `bench` resumes or
-reports only an earlier run of the same bench whose frozen `RunOptions.follow_ups`
-and `RunOptions.budget` both match this invocation.
+follow-up setting nor the budgets and baselines are part of the bench ID: `bench run`
+resumes or reports only an earlier run of the same bench whose frozen
+`RunOptions.follow_ups`, `budget`, `budgets`, `baseline_runs` and `baseline_of` all match
+(`bench_run.resume_key`). Before a fresh run it finds the newest run of a bench with the
+same name; when that run is unfinished and the current bench or options differ, it refuses
+and lists what changed (`bench_run.bench_changes`) unless `--new-run` is passed; a change only in the price table or derived per-case budgets is reported as an input change with the file unchanged.
 
-`bench --done-check-judge MODEL[@EFFORT]` sets `ScoringConfig.done_check_judge`; without it,
+`bench create --done-check-judge MODEL[@EFFORT]` sets `ScoringConfig.done_check_judge`; without it,
 done checks fall back to the judge, and a done-check judge is needed only when
 `max_done_checks` is above 0. Bench creation already refuses judged
 criteria when there is no judge. A run with follow-ups on is refused before
@@ -276,7 +292,7 @@ slash follow-up names a skill with no `skills/<name>/SKILL.md` (or bundled
 `_prepare_live_config` returns the run's manifests, `run_bench` repeats that
 check against the Codex snapshot manifest's `skills` (`require_snapshot_skills`);
 this check is authoritative and also covers resumed runs. Every one of these checks,
-and `bench`'s launch check against its check snapshot, takes each variant's
+and `bench run`'s launch check against its check snapshot, takes each variant's
 required skills from `codex_follow_up_skills(follow_up_plan(...))`. Both refusals name every blocked variant and every
 missing skill. `_prepare_live_config` takes a resumed run's manifests from the
 journal's first `live-config` event per agent, not from the snapshot's
@@ -287,8 +303,8 @@ snapshot directory left without an event is verified against its own
 every attempt through `LaunchOptions.live` (`LiveSnapshots`), and each attempt
 materializes from its agent's journaled manifest and checks again; a live
 profile with no recorded manifest is refused. A missing skill raises
-`MissingSkillError` (`missing_skill`, exit 2); `bench` adds `--new-run` advice
-to either error when it was resuming a run. With done checks off the loop below never runs; with follow-ups off or a case
+`MissingSkillError` (`missing_skill`, exit 2); `bench run` and `baseline` add `--new-run`
+advice to either error when they were resuming a run. With done checks off the loop below never runs; with follow-ups off or a case
 without follow-ups it runs without `deliver_prompt`.
 
 A decision may carry `stop_kind` (`"done"`, the default, or `"declined"` when the
@@ -300,18 +316,18 @@ carry `stop_kind: "declined"` and end the run with `stop_reason: "simulated_user
 as today. With `max_done_checks: 0` every stop ends the run as `simulated_user_stop`.
 
 At a done point the runner runs a done check on the live workspace (done_checks.py): every
-criterion of the case's phases gets a `FactJudgment` (`criterion_id`, `met`, `unmet`
+criterion of the case's phases gets a `CriterionJudgment` (`criterion_id`, `met`, `unmet`
 or `unclear`, an observation of at most 600 characters and evidence). Criteria with a
 verifier run
 it on a snapshot and share final grading's classifier (`result_models.verifier_verdict`):
 a pass is met; a failure, crash, import or syntax error, signal, kill at its output
-bound or timeout before the done-check deadline is unmet; a verifier that could not be
+bound or timeout before the done-check deadline is not met; a verifier that could not be
 launched or restored is unclear, and a done check that leaves a must verifier
 unclear without nudging is journaled as an `unavailable` step (the run continues, but
 it never counts as a right-first-time pass); an unconfirmed cleanup, changed hidden inputs or the
 done-check deadline make the done check unavailable. The other criteria go to one
 done-check judge call (with `pass_if` and the case's `[graders] context`) whose output bound
-grows with the criterion count (`fact_judge_recipe`); a malformed call or a missing
+grows with the criterion count (`criterion_judge_recipe`); a malformed call or a missing
 criterion ID is
 retried once, then the done check is unavailable. A judgment without evidence counts
 as unclear, and unclear criteria are judged once more in a second call holding only
@@ -333,7 +349,7 @@ done check in the attempt. Then `next_feedback_action` (feedback_loop.py) decide
   Every later done point runs a done check again, so the last follow-up is always
   followed by a closing done check.
 - `nudge`: the simulated user is asked to nudge the agent. `SimulatedUserInput.nudges` holds the
-  blocking phase's unmet criteria as `NudgedCriterion`s (`criterion_id`, `user_knows`
+  blocking phase's criteria not met as `NudgedCriterion`s (`criterion_id`, `user_knows`
   and a fixed `outcome`, `not met` or `check crashed`; never `pass_if`, a verifier's
   output or the judge's observation), and the instruction replaces
   "stop when the work is done" with the describe-what-you-saw nudge rules. Citations
@@ -374,7 +390,8 @@ only; links and special files are skipped) live under
 `runs/RUN_ID/done-checks/ATTEMPT_ID/` (`done_checks.DONE_CHECKS_DIR`), outside the attempt tree, and are copied into
 the capture's `evidence/done-checks/` once the agent has stopped.
 
-Journal events: `done-check-intent` (done-check ID, turn and private paths) before
+Journal events: `done-check-intent` (done-check ID, turn and private paths, relative to
+the store root) before
 each done check and `done-check` (`DoneCheck`: ID, turn, snapshot and input
 digests, `completed` or `unavailable`, the judgments) after it; `nudge` (`NudgeEvent`:
 the simulated user call, phase, handed criterion IDs, the simulated user's own citations, cause
@@ -387,8 +404,8 @@ no result is unknown (`feedback_loop.done_check_records`). None of them reuse gr
 event names, so grading after a done-checked run still invokes its own judge.
 `AttemptState.follow_up_position` (dropped when None) counts delivered follow-ups
 and is the only feedback field in the attempt state. `done_check` `FeedbackEvent`s use the
-done-check ID as `follow_up_id` and record `passed`, `failed` (an unmet must
-criterion) or `unavailable`, the unmet criterion IDs, the judge call IDs and the done-check wall
+done-check ID as `follow_up_id` and record `passed`, `failed` (a must criterion not met)
+or `unavailable`, the IDs of the criteria not met, the judge call IDs and the done-check wall
 time; each accepted nudge reply adds a `nudged` event whose `follow_up_id` is
 the nudged phase, naming its simulated user calls. Delivered follow-ups are
 `follow_up` events. The capture's `feedback`
@@ -472,19 +489,21 @@ reason). A screen left after at least one sent key records its own `dialog`
 dialog, as soon as the next screen appears, even if that one is then judged an
 approval; leaving through cancellation, timeout, agent exit or a lost key
 acknowledgement records none, and a lost acknowledgement stops with `needs_input`.
-Screen decisions never count as simulated user exchanges for elicited credit, answered or
+Screen decisions never count as simulated user exchanges for mentioned credit, answered or
 not. Calls count against the simulated user budget as usual. Screens that appear before
 Enter was sent, or at startup, still stop as before.
 
 ## Durable recovery and grading integration
 
 `run_bench`, `run_status` and `load_capture` in `runner.py` are reusable
-services. `benches.py` supplies validate/create/load/expand services. Runner
+services. `benches.py` supplies validate/create/load/expand services; `bench_file.py` reads
+and writes `benches/NAME.json` (`BenchFile`), which `bench_cli.py` freezes into a bench. Runner
 state is in `runner_models.py`, and `ExecutionJournal` in `runner_state.py` owns
 transitions through reserved → preparing → launching → interacting → stopping →
 captured. It always replays durable events, including events ahead of a checkpoint.
 A stable run lock is acquired before the store native lock. Both remain held
-through execution, cleanup and capture.
+through execution, cleanup and capture. `bench run`'s launch checks hold the store
+native lock too, so `clean` never prunes a launch check in progress.
 
 Before execution, the native-lock holder reconciles recorded ownership in every
 run in the store. Other run locks are acquired nonblocking; contention refuses
@@ -508,7 +527,9 @@ interaction coverage is explicitly partial. A terminal launch whose ownership
 was never observed remains an unresolved cleanup failure; automatic continuation
 is refused. Explicit `--retry TRIAL_ID` creates another retained attempt and never
 erases the prior attempt's possible spending. Unstarted trials can continue after
-reconciliation. Resume pins execution options and rejects a conflicting bench.
+reconciliation. Resume pins execution options except the runtime root and `tui-test`,
+which follow the store when it moves (see [moved stores](storage.md#moved-stores)), and
+rejects a conflicting bench.
 
 Fresh `ownership-reconciled` events determine whether later execution is safe.
 They preserve historical capture cleanup failures and grading exclusions; they
@@ -543,7 +564,7 @@ restore its files with `saved_files.materialize_files(destination,
 capture.workspace.files, blobs, directories=capture.workspace.directories)`.
 Supply `store.read_blobs(capture_id)` bytes in `blobs` keyed by blob path, and use
 a fresh destination. The batch verifies the complete closure once and hashes each
-returned blob, avoiding repeated closure traversal per captured file. `load_capture` validates the domain
+returned blob, avoiding repeated closure traversal per saved file. `load_capture` validates the domain
 identities, hashes, sizes and exact file/reference maps. For the tampered-input cheat check,
 retain validation failures as evidence rather than declaring the capture valid.
 
@@ -551,7 +572,7 @@ After cheat checking and grading, the grading service opens `RunStore.open(run_i
 `ExecutionJournal(journal)` and saves the selected `AttemptState` through checked,
 grading and finished. `capture_id` is immutable across these transitions;
 `grading_id` names the retained result object. Its service must validate its own
-grading objects before saving the result ID. `run --resume` skips all those
+grading objects before saving the result ID. `advanced run --resume` skips all those
 stages, and pending grading excludes finished attempts. These transitions
 require no agent or simulated user call. The journal remains the source of truth;
 checkpoint/result files are derived snapshots.

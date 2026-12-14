@@ -203,8 +203,7 @@ def _exceeds_depth(profile: FrozenProfile) -> bool:
 
 
 def load_profile(store: ObjectStore, reference: str) -> FrozenProfile:
-    profile = store.load(reference, FrozenProfile, kind=ObjectKind.PROFILE)
-    manifest = store.get(reference, kind=ObjectKind.PROFILE)
+    profile, manifest = store.load_with_manifest(reference, FrozenProfile, kind=ObjectKind.PROFILE)
     if manifest.references != (() if profile.parent_id is None else (profile.parent_id,)):
         raise IntegrityError("Profile parent references do not match its manifest.")
     if manifest.files != {item.blob: item.sha256 for item in profile.assets}:

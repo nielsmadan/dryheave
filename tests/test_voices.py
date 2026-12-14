@@ -1,16 +1,20 @@
 import pytest
 
 from dryheave.errors import ConflictError, InputError
+from dryheave.logs.base import EvidenceExcerpt
 from dryheave.models import ObjectKind
 from dryheave.voices import Voice, agent_safe_voice, freeze_voice, resolve_voice_id
 
 VOICE = Voice(
     name="terse",
     instructions="Answer in as few words as possible.",
-    disclosure_policy="Share approved facts only when asked.",
+    disclosure_policy="Share what the user knows only when asked.",
     unknown_answer_policy="Say you do not know.",
     reviewed_agent_safe=True,
     safety_review="Hand-written test voice.",
+)
+CURATOR_EXAMPLE = EvidenceExcerpt(
+    session_id="a" * 64, event_id="e1", visibility="curator", excerpt="Keep it short."
 )
 
 
@@ -36,6 +40,7 @@ def test_a_different_voice_under_a_taken_name_needs_an_explicit_replace(store):
         ({"safety_review": " "}, "Record a safety_review"),
         ({"reviewed_agent_safe": False}, "marked reviewed_agent_safe"),
         ({"disclosure_policy": ""}, "disclosure_policy requires curator-authored content"),
+        ({"examples": (CURATOR_EXAMPLE,)}, "only curated agent-safe evidence"),
     ],
 )
 def test_an_unreviewed_voice_is_refused_before_it_is_stored(store, change, message):

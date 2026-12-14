@@ -14,7 +14,7 @@ from dryheave.feedback_loop import (
 )
 from dryheave.judges import DoneCheck, NudgeEvent
 from dryheave.models import JournalEvent, ObjectKind
-from dryheave.result_models import Grading
+from dryheave.result_models import Grading, report_word
 from dryheave.role_models import RoleCall, SimulatedUserDecision
 from dryheave.runner_models import (
     CapturedAttempt,
@@ -29,7 +29,7 @@ from dryheave.transcript_models import (
     Author,
     CheckedCriterion,
     ConversationLine,
-    GapFact,
+    GapCriterion,
     Gaps,
     ReviewLanes,
     SceneEntry,
@@ -110,7 +110,7 @@ def _done_check_scene(check: DoneCheck, turn: int) -> SceneEntry:
         done_check_id=check.done_check_id,
         status=check.status,
         detail=check.error,
-        facts=tuple(
+        criteria=tuple(
             CheckedCriterion(
                 criterion_id=item.criterion_id,
                 verdict=item.verdict,
@@ -442,8 +442,8 @@ def _gaps(grading: Grading | None, case: CaseFile | None) -> Gaps:
     )
     return Gaps(
         graded=True,
-        facts=tuple(
-            GapFact(
+        criteria=tuple(
+            GapCriterion(
                 criterion_id=item.criterion_id,
                 must=item.must,
                 phase=item.phase,
@@ -460,8 +460,8 @@ def _gaps(grading: Grading | None, case: CaseFile | None) -> Gaps:
             and item.source != "rubric"
         ),
         other_problems=grading.other_problems,
-        unreached_phases=grading.fact_account.unreached_phases
-        if grading.fact_account is not None
+        unreached_phases=grading.criterion_account.unreached_phases
+        if grading.criterion_account is not None
         else (),
     )
 
@@ -554,11 +554,14 @@ def _done_check_lines(entry: SceneEntry) -> list[str]:
     if entry.call_ids:
         rendered.append(f"      calls: {_ids(entry.call_ids)}")
     if entry.handed:
-        rendered.append(f"      unmet: {_ids(entry.handed)}")
-    for fact in entry.facts:
-        rendered.append(f"      {fact.criterion_id}: {fact.verdict} — {fact.observation}")
-        if fact.evidence:
-            rendered.append(f"        evidence: {fact.evidence}")
+        rendered.append(f"      not met: {_ids(entry.handed)}")
+    for criterion in entry.criteria:
+        rendered.append(
+            f"      {criterion.criterion_id}: {report_word(criterion.verdict)} — "
+            f"{criterion.observation}"
+        )
+        if criterion.evidence:
+            rendered.append(f"        evidence: {criterion.evidence}")
     return rendered
 
 
@@ -593,10 +596,11 @@ def _gap_lines(gaps: Gaps) -> list[str]:
     if not gaps.graded:
         return ["  (not graded yet)"]
     rendered: list[str] = []
-    for gap in gaps.facts:
+    for gap in gaps.criteria:
         kind = "must" if gap.must else "nice-to-have"
         rendered.append(
-            f"  {gap.criterion_id} ({kind}, phase {gap.phase}): {gap.verdict} [{gap.source}]"
+            f"  {gap.criterion_id} ({kind}, phase {gap.phase}): {report_word(gap.verdict)} "
+            f"[{gap.source}]"
         )
         if gap.user_knows:
             rendered.append(f"      wanted: {gap.user_knows}")
@@ -615,7 +619,8 @@ def render_lanes(lanes: ReviewLanes) -> str:
     outcome = (
         "not graded"
         if lanes.outcome is None
-        else lanes.outcome + (f" ({lanes.outcome_reason})" if lanes.outcome_reason else "")
+        else report_word(lanes.outcome)
+        + (f" ({report_word(lanes.outcome_reason)})" if lanes.outcome_reason else "")
     )
     rendered = [
         f"Attempt {lanes.attempt_id} of run {lanes.run_id}",

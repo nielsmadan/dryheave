@@ -21,7 +21,7 @@ from dryheave.runner_state import ExecutionJournal
 
 @pytest.mark.integration
 @pytest.mark.parametrize("requested", [None, "different-requested-model"])
-@pytest.mark.parametrize("invalid", ["decision", "fact", "judge-ids"])
+@pytest.mark.parametrize("invalid", ["decision", "criterion", "judge-ids"])
 def test_failed_roles_retain_observed_metadata_through_durable_report_pricing(
     store, benchmark, tmp_path, requested, invalid
 ):
@@ -49,7 +49,7 @@ def test_failed_roles_retain_observed_metadata_through_durable_report_pricing(
             else {
                 "action": "reply",
                 "text": "Answer.",
-                "criterion_ids": ["unavailable-fact"],
+                "criterion_ids": ["unavailable-criterion"],
                 "reason": "Unavailable disclosure.",
             }
         )

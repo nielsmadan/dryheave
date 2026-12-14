@@ -127,24 +127,24 @@ class Demo:
         return repo, starting, future
 
     def curate(self, repo: Path, starting: str) -> dict[str, str]:
-        self.run("collect", "scan", "--agent", "codex", "--root", str(self.output / "logs"))
+        self.run("logs", "find", "--agent", "codex", "--root", str(self.output / "logs"))
         session = self.run(
-            "collect", "import", str(self.output / "logs/synthetic.jsonl"), "--agent", "codex"
+            "logs", "find", "--file", str(self.output / "logs/synthetic.jsonl"), "--agent", "codex"
         )["id"]
-        self.run("collect", "show", session)
+        self.run("logs", "show", "--session", session)
         voice_path = self.output / "voice.json"
         write_json(
             voice_path,
             {
                 "name": "synthetic-concise",
                 "instructions": "Give concise factual replies.",
-                "disclosure_policy": "Give approved facts only when asked.",
-                "unknown_answer_policy": "Say when a requested fact is unknown.",
+                "disclosure_policy": "Share what the user knows only when asked.",
+                "unknown_answer_policy": "Say when what was asked is not something the user knows.",
                 "reviewed_agent_safe": True,
                 "safety_review": "Hand-written synthetic text; no solution, secret or injected block.",
             },
         )
-        voice_id = self.run("voice", "create", str(voice_path), "--no-workspace")["id"]
+        voice_id = self.run("voice", "save", str(voice_path), "--no-workspace")["id"]
         case_path = self.output / "case"
         drafted = self.run(
             "case",
@@ -185,13 +185,13 @@ class Demo:
             'print("GREETING_CHECK_PASSED", flush=True)\n'
         )
         shutil.copyfile(self.output / "solution.patch", case_path / "solution.patch")
-        self.run("case", "validate", str(case_path))
+        self.run("case", "check", str(case_path))
         checked = self.run("case", "red-green", str(case_path))
         if checked["red_green"]["status"] != "passed":
             raise ValueError("The red/green check did not pass.")
         case_id = self.run("case", "freeze", str(case_path))["id"]
-        self.run("case", "inspect", case_id)
-        self.run("store", "verify", drafted["repository_id"])
+        self.run("case", "show", case_id)
+        self.run("advanced", "store", "verify", drafted["repository_id"])
         return {
             "session_id": session,
             "voice_id": voice_id,
@@ -238,16 +238,26 @@ class Demo:
         }
         capture_path = self.output / "capture.json"
         write_json(capture_path, spec)
-        baseline = self.run("profile", "capture", "base", "--spec", str(capture_path))["id"]
-        self.run("profile", "inspect", baseline)
+        baseline = self.run("advanced", "profile", "capture", "base", "--spec", str(capture_path))[
+            "id"
+        ]
+        self.run("advanced", "profile", "inspect", baseline)
         derive_path = self.output / "derive.json"
         write_json(derive_path, {"recipe_changes": {"model": "synthetic-model-variant"}})
         changed = self.run(
-            "profile", "derive", baseline, "--spec", str(derive_path), "--name", "changed"
+            "advanced",
+            "profile",
+            "derive",
+            baseline,
+            "--spec",
+            str(derive_path),
+            "--name",
+            "changed",
         )["id"]
-        self.run("profile", "diff", baseline, changed)
+        self.run("advanced", "profile", "diff", baseline, changed)
         (self.output / "preflight-workspace").mkdir()
         self.run(
+            "advanced",
             "profile",
             "preflight",
             changed,
@@ -277,7 +287,7 @@ class Demo:
                             "action": "reply",
                             "text": ANSWER,
                             "criterion_ids": ["punctuation"],
-                            "reason": "The approved fact answers the question.",
+                            "reason": "What the user knows answers the question.",
                         },
                     },
                     {
@@ -323,12 +333,12 @@ class Demo:
         return identifier
 
     def execute(self, bench: str) -> dict[str, Any]:
-        run = self.run("run", bench, "--mode", "offline-fixture")
+        run = self.run("advanced", "run", bench, "--mode", "offline-fixture")
         run_id = run["run_id"]
-        self.run("run", "--status", run_id)
+        self.run("advanced", "run", "--status", run_id)
         for capture in run["pending_grading"]:
-            self.run("capture", capture)
-        self.run("run", "--resume", run_id)
+            self.run("advanced", "capture", capture)
+        self.run("advanced", "run", "--resume", run_id)
         self.run("grade", run_id)
         report = self.run("report", run_id)
         comparison = self.run(

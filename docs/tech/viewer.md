@@ -154,8 +154,8 @@ A run list with a text filter, offset paging and a portable-report lookup drives
 eight sections: overview (report identities, variant groups, per-group
 distributions, aggregate role usage and cost), results (a per-variant quality
 and cost comparison — cost per role and total with its price basis, token and
-turn and duration distributions, simulated user replies, the Facts summary (outcomes,
-pass rate, unaided score, nudge rounds, phases unreached, other problems and per-fact rows), per-criterion pass rate and
+turn and duration distributions, simulated user replies, the Credit by criterion summary (outcomes,
+pass rate, unaided score, nudge rounds, phases unreached, other problems and per-criterion rows), per-criterion pass rate and
 mean score, and per-metric distribution, each union-ed across variants and keyed by case so a variant
 missing a measure another has renders `not measured` rather than a blank cell;
 a case ID in any of those rows is a clickable chip that opens the case
@@ -163,16 +163,16 @@ section), attempts (search plus variant, stage and counting facets), attempt
 detail (identities including the grading's `graded_case_id` and
 `rubric_set`, a Review card with the three lanes side by side — conversation
 with each user message's author, behind-the-scenes entries with simulated user purpose,
-handed set, citations, rejections and each done check's per-fact verdicts, and
+handed set, citations, rejections and each done check's per-criterion verdicts, and
 the gaps left at the end — cheat check, every criterion result (source, role, outcome,
-verdict, score, red/green check and the judge's rationale), the facts with a verdict and
-the fact account, case metrics, a Done checks card (declared/delivered follow-ups, done-check, nudge
+verdict, score, red/green check and the judge's rationale), the criteria with a verdict and
+the criterion account, case metrics, a Done checks card (declared/delivered follow-ups, done-check, nudge
 and dialog counts, first/final done-check verdict, done-check time and the
-feedback events in order — ID, kind, outcome, turn, unmet facts — or
+feedback events in order — ID, kind, outcome, turn, criteria not met — or
 a plain note when the attempt carries no done checks), per-role usage records,
 dialogue, final patch and verifier evidence —
 the judge's rationale is read from a dedicated bounded route; without it a rubric
-row shows `reasoning not included`, a judged fact row its observation, and a
+row shows `reasoning not included`, a judged criterion row its observation, and a
 verifier row `not judged (deterministic)`; a case chip for a
 regraded attempt opens the case that was actually graded (`graded_case_id`
 when the attempt was regraded, otherwise `case_id`)), case (the frozen case

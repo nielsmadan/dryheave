@@ -3,20 +3,27 @@ import shutil
 import stat
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from dryheave.attempt_layout import AGENT_HOME, GRADING, REGRADES, WORKSPACE
-from dryheave.errors import DryheaveError, InputError
+from dryheave.bench_models import FrozenBench
+from dryheave.errors import DryheaveError, InputError, LockBusyError
 from dryheave.journals import RunStore
-from dryheave.models import TrialStage
-from dryheave.runner_state import ExecutionJournal
+from dryheave.models import ObjectKind, TrialStage
+from dryheave.runner_models import AttemptState
+from dryheave.runner_state import ExecutionJournal, open_regrade
 from dryheave.storage import ObjectStore
 
 WORKING_DIRECTORIES = (WORKSPACE, GRADING, REGRADES)
 PRUNED_PROFILE_DIRECTORY_NAMES = frozenset({"plugins", "skills", "cache"})
 PROFILE_CREDENTIAL_NAMES = frozenset({"auth.json", ".credentials.json"})
+COMPACTION_INTENT_EVENT = "compaction-intent"
 COMPACTED_EVENT = "compacted"
-CHECK_MINIMUM_AGE_SECONDS = 3600.0
-UNGRADED_STAGES = frozenset({TrialStage.CAPTURED, TrialStage.CHECKED, TrialStage.GRADING})
+FAILED_LAUNCHES = "failed-launches"
+SKIP_LOCK_BUSY = "run lock busy"
+SKIP_OPEN_REGRADE = "open regrade"
+SKIP_UNFINISHED = "unfinished run"
+SKIP_UNRESOLVED = "unresolved cleanup"
 
 
 @dataclass(frozen=True)
@@ -25,6 +32,14 @@ class Compaction:
     attempts: int
     removed: tuple[str, ...]
     bytes_freed: int
+    skipped: str | None = None
+
+
+@dataclass(frozen=True)
+class FailedLaunches:
+    status: Literal["pruned", "busy"]
+    removed: tuple[str, ...] = ()
+    bytes_freed: int = 0
 
 
 def _size(path: Path) -> int:
@@ -37,27 +52,39 @@ def _size(path: Path) -> int:
     return total
 
 
+def _unresolved(execution: ExecutionJournal, state: AttemptState) -> bool:
+    report = execution.cleanup_reports.get(state.attempt_id)
+    stopped = report is not None and report.terminal_closed and report.known_writers_stopped
+    return state.attempt_id in execution.unreconciled or (state.launch_attempted and not stopped)
+
+
+def _skip_reason(store: ObjectStore, execution: ExecutionJournal) -> str | None:
+    if open_regrade(execution.journal.events) is not None:
+        return SKIP_OPEN_REGRADE
+    bench = store.read_payload(
+        execution.journal.metadata.bench_id, FrozenBench, kind=ObjectKind.BENCH
+    )
+    trials = {trial.trial_id for trial in bench.trials}
+    states = execution.attempts.values()
+    if trials - {state.trial_id for state in states} or any(
+        state.stage != TrialStage.FINISHED for state in states
+    ):
+        return SKIP_UNFINISHED
+    if any(_unresolved(execution, state) for state in states):
+        return SKIP_UNRESOLVED
+    return None
+
+
 def _require_retained(store: ObjectStore, execution: ExecutionJournal) -> None:
+    with store.verified_once():
+        _verify_retained(store, execution)
+
+
+def _verify_retained(store: ObjectStore, execution: ExecutionJournal) -> None:
     for state in execution.attempts.values():
-        if state.stage in UNGRADED_STAGES:
-            raise InputError(
-                f"Attempt {state.attempt_id} is captured but not graded; grade it first."
-            )
-        if state.stage != TrialStage.FINISHED:
-            raise InputError(
-                f"Attempt {state.attempt_id} is {state.stage.value}; only runs whose attempts "
-                "have all finished can be compacted."
-            )
-        retained = [
-            identifier
-            for identifier in (state.capture_id, state.quarantine_id, state.grading_id)
-            if identifier is not None
-        ]
-        if state.grading_id is None and (state.capture_id or state.quarantine_id):
-            raise InputError(
-                f"Attempt {state.attempt_id} is captured but not graded; grade it first."
-            )
-        for identifier in retained:
+        for identifier in (state.capture_id, state.quarantine_id, state.grading_id):
+            if identifier is None:
+                continue
             try:
                 store.verify(identifier)
             except DryheaveError as error:
@@ -123,33 +150,38 @@ def _remove(path: Path) -> int:
 
 
 def compact_run(store: ObjectStore, run_id: str) -> Compaction:
-    with RunStore(store.root).open(run_id) as journal:
-        execution = ExecutionJournal(journal)
-        _require_retained(store, execution)
-        removed = []
-        freed = 0
-        roots = [execution.attempt_root(state) for state in execution.attempts.values()]
-        for root in roots:
-            _require_owned(journal.path, root)
-        for root in roots:
-            for path in _attempt_removals(root):
-                freed += _remove(path)
-                removed.append(str(path.relative_to(journal.path)))
-        journal.append(COMPACTED_EVENT, {"removed": list(removed), "bytes_freed": freed})
-        return Compaction(run_id, len(execution.attempts), tuple(removed), freed)
+    try:
+        with RunStore(store.root).open(run_id) as journal:
+            execution = ExecutionJournal(journal)
+            skipped = _skip_reason(store, execution)
+            if skipped is not None:
+                return Compaction(run_id, len(execution.attempts), (), 0, skipped)
+            roots = [execution.attempt_root(state) for state in execution.attempts.values()]
+            for root in roots:
+                _require_owned(journal.path, root)
+            paths = [path for root in roots for path in _attempt_removals(root)]
+            removed = tuple(str(path.relative_to(journal.path)) for path in paths)
+            if not paths:
+                return Compaction(run_id, len(execution.attempts), (), 0)
+            _require_retained(store, execution)
+            journal.append(COMPACTION_INTENT_EVENT, {"removed": list(removed)})
+            freed = sum(_remove(path) for path in paths)
+            journal.append(COMPACTED_EVENT, {"removed": list(removed), "bytes_freed": freed})
+            return Compaction(run_id, len(execution.attempts), removed, freed)
+    except LockBusyError:
+        return Compaction(run_id, 0, (), 0, SKIP_LOCK_BUSY)
 
 
-def prune_checks(
-    store: ObjectStore, now: float, minimum_age: float = CHECK_MINIMUM_AGE_SECONDS
-) -> tuple[str, ...]:
-    root = store.root / "failed-launches"
-    if not root.is_dir():
-        return ()
-    stale = sorted(
-        path
-        for path in root.iterdir()
-        if path.is_dir() and not path.is_symlink() and now - path.stat().st_mtime >= minimum_age
-    )
-    for path in stale:
-        shutil.rmtree(path)
-    return tuple(path.name for path in stale)
+def prune_failed_launches(store: ObjectStore) -> FailedLaunches:
+    root = store.root / FAILED_LAUNCHES
+    try:
+        with store.native_lock():
+            if not root.is_dir() or root.is_symlink():
+                return FailedLaunches("pruned")
+            stale = sorted(
+                path for path in root.iterdir() if path.is_dir() and not path.is_symlink()
+            )
+            freed = sum(_remove(path) for path in stale)
+            return FailedLaunches("pruned", tuple(path.name for path in stale), freed)
+    except LockBusyError:
+        return FailedLaunches("busy")

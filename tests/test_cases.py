@@ -7,10 +7,11 @@ from unittest.mock import Mock
 import pytest
 from pydantic import ValidationError
 
-from conftest import fake_judge, write_case
-from dryheave.case_file import Criterion, Phase
+from conftest import fake_judge, put_changed, replace_criteria, write_case
+from dryheave.case_file import Criterion, Phase, Start
 from dryheave.cases import (
     FrozenCase,
+    _start_problems,
     check_case_folder,
     draft_case,
     load_frozen_case,
@@ -34,8 +35,8 @@ CHECK = (
 VOICE = Voice(
     name="precise-user",
     instructions="Ask for the details needed to implement the greeting.",
-    disclosure_policy="Reveal only the supplied allowed facts.",
-    unknown_answer_policy="Say when the supplied facts do not answer a question.",
+    disclosure_policy="Reveal only the supplied allowed criteria.",
+    unknown_answer_policy="Say when the user does not know the answer.",
     reviewed_agent_safe=True,
     safety_review="Hand-written test voice.",
 )
@@ -65,7 +66,7 @@ def punctuation_phase(**criterion) -> Phase:
 
 
 def freeze(store: ObjectStore, folder: Path, voices, judge=None) -> str:
-    run_red_green(store, folder, voices, judge=judge)
+    run_red_green(store, folder, voices, judge=judge, inherited={})
     return freeze_case(store, folder, voices, name=folder.name)
 
 
@@ -142,6 +143,48 @@ def test_a_fresh_draft_is_a_folder_freeze_refuses_until_curated(
         freeze(store, folder, {})
     with pytest.raises(InputError, match="at or after"):
         draft_case(store, session_id, repository_id=repo_id, voice="v", end="missing")
+
+
+COMMIT = "abcdef0" + "1" * 33
+
+
+@pytest.mark.parametrize(
+    ("start", "patch", "files", "message"),
+    [
+        (
+            {"starting_commit": "1234567"},
+            None,
+            {},
+            f"start.starting_commit 1234567 is not the snapshot's commit {COMMIT}",
+        ),
+        (
+            {"starting_changes": "start.patch"},
+            None,
+            {"start.patch": b"diff"},
+            "start.starting_changes is set but the snapshot has no starting changes",
+        ),
+        ({}, b"diff", {}, "start.starting_changes is missing; the snapshot starts from"),
+        (
+            {"starting_changes": "start.patch"},
+            b"diff",
+            {"start.patch": b"other"},
+            "start.starting_changes differs from the snapshot's starting changes",
+        ),
+    ],
+)
+def test_start_problems_compare_the_case_start_with_the_snapshot(start, patch, files, message):
+    case_start = Start.model_validate(
+        {"starting_commit": "abcdef0", "opening_prompt": "Fix it."} | start
+    )
+    (problem,) = _start_problems(case_start, COMMIT, patch, files)
+    assert message in problem
+
+
+def test_start_problems_accept_a_matching_start():
+    case_start = Start(
+        starting_commit="abcdef0", starting_changes="start.patch", opening_prompt="Fix it."
+    )
+    assert _start_problems(case_start, COMMIT, b"diff", {"start.patch": b"diff"}) == []
 
 
 @pytest.mark.integration
@@ -245,6 +288,7 @@ def test_freeze_names_both_commits_and_refuses_a_quote_outside_the_range(
             "code-quality is a default rubric id",
         ),
         ({}, {"graders/check.py": "  \n"}, "graders/check.py is empty"),
+        ({}, {"solution.patch": ""}, "solution.patch is empty; write the fix as a diff"),
         (
             {"after_the_run": {"criterion": [{"id": "style", "rubric_file": "graders/style.md"}]}},
             {"graders/style.md": "TODO: write this rubric"},
@@ -330,6 +374,35 @@ def test_freeze_resolves_the_voice_by_catalog_name_alias_or_id(
     assert load_frozen_case(store, by_id).voice_id == voice
 
 
+@pytest.mark.parametrize(
+    "wording",
+    [
+        "Todo-list items persist across reloads",
+        "Placeholder text shows in the empty search box",
+        "Fill in the missing French translations",
+    ],
+)
+def test_a_frozen_case_whose_criteria_start_with_a_placeholder_word_still_loads(
+    store: ObjectStore, benchmark, wording: str
+) -> None:
+    case_id = store.resolve(benchmark.cases[0])
+    phase = load_frozen_case(store, case_id).case.phase[0]
+    changed = put_changed(
+        store,
+        case_id,
+        lambda case: replace_criteria(
+            case,
+            phase.name,
+            phase.criterion[0].model_copy(
+                update={"pass_if": wording, "verifier": None, "user_knows": wording}
+            ),
+            *phase.criterion[1:],
+        ),
+    )
+    criterion = load_frozen_case(store, changed).case.phase[0].criterion[0]
+    assert (criterion.pass_if, criterion.user_knows) == (wording, wording)
+
+
 @pytest.mark.integration
 def test_load_rejects_a_bad_closure_and_needs_no_session(
     store: ObjectStore, historical_repo, tmp_path: Path
@@ -393,7 +466,7 @@ def test_agent_projections_exclude_hidden_inputs(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("invalid", ["archive", "pack", "extra_blob", "reference"])
-def test_authoring_rejects_invalid_repository_inputs_before_publication(
+def test_freeze_rejects_invalid_repository_inputs_before_publication(
     invalid: str,
     store: ObjectStore,
     historical_repo,
@@ -428,7 +501,7 @@ def test_authoring_rejects_invalid_repository_inputs_before_publication(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("invalid", ["blob", "reference"])
-def test_authoring_rejects_invalid_voice_inputs_before_publication(
+def test_freeze_rejects_invalid_voice_inputs_before_publication(
     invalid: str,
     store: ObjectStore,
     historical_repo,
@@ -550,8 +623,8 @@ def _freeze_with_edit(store, historical_repo, tmp_path, sentinel, replacement):
 @pytest.mark.parametrize(
     ("edit", "place"),
     [
-        ({"SENTINELPASSIF": "Todo items"}, "pass_if"),
-        ({"SENTINELMEASURES": "Todo list render time"}, "measures"),
+        ({"SENTINELPASSIF": "TODO: items"}, "pass_if"),
+        ({"SENTINELMEASURES": "TODO - list render time"}, "measures"),
         ({"SENTINELBACKGROUND": "b" * 8001}, "background"),
         ({"SENTINELPHASE": "p" * 117}, "phase"),
     ],

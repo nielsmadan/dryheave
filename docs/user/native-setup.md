@@ -96,8 +96,12 @@ Linux can use `sha256sum -c -` for the verification step.
 
 Doctor checks the running Python/platform, locates Git and an optional agent, and
 runs only the selected tui-test executable's `--version` with five-second/4096-byte
-limits. It checks neither auth state nor selected configuration. `data.ready`
-means those runtime availability checks passed; agent versions remain unverified.
+limits. It does not check selected configuration. `data.agents` reports Claude and Codex:
+`installed` (found on `PATH`) and `credential` (`visible` when `CLAUDE_CODE_OAUTH_TOKEN`
+is set, or when Codex's `auth.json` exists; presence only, no value or file content is
+read; otherwise `not-visible` with an action saying "credential not visible to this
+process"). `data.ready` means the runtime availability checks passed; it does not
+include `data.agents`, and agent versions remain unverified.
 `data.checks` contains actions for missing/mismatched tools; for tui-test the
 action points to `init` for the newest release and gives the tested-version
 command above (doctor itself makes no network request). The tui-test check also
@@ -105,22 +109,22 @@ reports `supported_versions` as a version specifier (`>=0.1.0,<0.2.0`),
 `observed_version` (the raw `--version` output), `outcome` and `exit_code`;
 `data.tui_test_install_command` is the tested-version install command. The diagnostic command
 itself exits successfully when it can report missing tools, so automation must
-check `data.ready`. Use `profile preflight --probe-version` to explicitly verify
+check `data.ready`. Use `advanced profile preflight --probe-version` to explicitly verify
 the selected agent version and retain its exact generated argv.
 
 ## Prepare a native run
 
-Freeze selected settings/instructions/skill resources with `profile capture`,
+Freeze selected settings/instructions/skill resources with `advanced profile capture`,
 inspect the saved profile, then preflight. Pin the agent executable/version,
 model, effort, native arguments, trust/permission choices and launcher explicitly.
 Do the same for simulated user and optional judge recipes. See the
-[packaged real workflow](../../src/dryheave/resources/examples/real-workflow.md).
+[packaged real bench guide](../../src/dryheave/resources/examples/real-bench.md).
 
 ```sh
 mkdir preview-workspace
-dryheave --store bench-store profile preflight PROFILE_ID \
+dryheave --store bench-store advanced profile preflight PROFILE_ID \
   --destination preview-profile --workspace preview-workspace --probe-version --json
-dryheave --store bench-store run BENCH_ID --mode native \
+dryheave --store bench-store advanced run BENCH_ID --mode native \
   --tui-test .tools/tui-test/tui-test --runtime-root rt --json
 ```
 
@@ -154,7 +158,7 @@ reads auth files or inventories environment/config state. Choose an existing
 supported launcher, named inherited environment references, or an explicitly
 acknowledged opaque Codex auth-file symlink. Its source-path environment variable
 is looked up only at execution; Dryheave does not read/copy credential bytes.
-Only a reference with `default_source: "codex-home"` has a default; `bench`
+Only a reference with `default_source: "codex-home"` has a default; `bench run`
 gives its `CODEX_AUTH_FILE` reference one. It binds `auth.json` under
 `$CODEX_HOME` or `~/.codex` (your own Codex login) when its variable is unset,
 and accepts a `~/` value. A relative or `~user/` value, or a file that does not

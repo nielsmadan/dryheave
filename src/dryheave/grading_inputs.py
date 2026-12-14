@@ -88,7 +88,7 @@ def load_grading_inputs(
         if state.capture_id:
             inputs.capture = load_capture(store, state.capture_id)
         elif inputs.error is None:
-            inputs.error = "Stopped attempt has no validated final capture."
+            inputs.error = "Stopped attempt has no validated saved files."
     except (DryheaveError, OSError, StopIteration) as error:
         inputs.error = str(error) or type(error).__name__
     if inputs.error:

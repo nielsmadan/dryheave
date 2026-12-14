@@ -12,7 +12,15 @@ from pathlib import Path
 from typing import Annotated, Literal, NamedTuple, Self
 from uuid import uuid4
 
-from pydantic import AfterValidator, Field, JsonValue, TypeAdapter, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from dryheave.constants import CLAUDE_CREDENTIALS
 from dryheave.errors import ConflictError, InputError, LimitError, PathError
@@ -39,6 +47,10 @@ GRADER_FILE_LIMIT = 4 * 1024 * 1024
 PATCH_FILE_LIMIT = 16 * 1024 * 1024
 MAX_GRADER_FILES = 200
 MAX_EXCLUDE_PATHS = 20000
+MAX_SETUP_SECONDS = 3600
+SAVED_FILES_PREFIXES = ("workspace/", "git/", "evidence/")
+SAVED_FILES_NAMES = ("final.patch", "git-inventory.txt")
+MAX_SETUP_OUTPUT_BYTES = 16 * 1024 * 1024
 ALLOWED_SCRIPT_FLAGS = ("-I", "-B", "-E", "-s", "-S", "-u", "-bb")
 DEFAULT_RUBRIC_IDS = ("code-quality", "codebase-consistency", "test-quality")
 REFUSED_PASS_ENV = frozenset({*CLAUDE_CREDENTIALS, "OPENAI_API_KEY", "CODEX_API_KEY"})
@@ -52,8 +64,7 @@ NO_TURN_COMMANDS = (
     "/login",
     "/logout",
 )
-PLACEHOLDER_PREFIXES = ("todo:", "todo -", "placeholder", "fill in")
-STRICT_PLACEHOLDER_PREFIXES = ("todo", "placeholder", "fill in")
+PLACEHOLDER = re.compile(r"(?:todo|placeholder|fill in)(?:\s*:|\s*-(?:\s|$)|$)")
 MAX_BACKGROUND_LINE = 8000
 MAX_NAME_LENGTH = 128
 MIN_MEASURES_LENGTH = 10
@@ -79,15 +90,13 @@ def _not_blank(value: str) -> str:
     return value
 
 
+def is_placeholder(text: str) -> bool:
+    lowered = text.strip().lower()
+    return not lowered or PLACEHOLDER.match(lowered) is not None
+
+
 def _substantive(value: str) -> str:
-    text = value.strip().lower()
-    if not text or text == "todo" or text.startswith(PLACEHOLDER_PREFIXES):
-        raise ValueError("must be substantive text, not blank or a placeholder")
-    return value
-
-
-def _strictly_substantive(value: str) -> str:
-    if value.strip().lower().startswith(STRICT_PLACEHOLDER_PREFIXES):
+    if is_placeholder(value):
         raise ValueError("must be substantive text, not blank or a placeholder")
     return value
 
@@ -121,18 +130,34 @@ def _pass_env(value: tuple[str, ...]) -> tuple[str, ...]:
     return value
 
 
+def _setup_command(value: CommandSpec) -> CommandSpec:
+    if value.timeout_seconds > MAX_SETUP_SECONDS:
+        raise ValueError(f"timeout_seconds must be at most {MAX_SETUP_SECONDS}")
+    if value.max_output_bytes > MAX_SETUP_OUTPUT_BYTES:
+        raise ValueError(f"max_output_bytes must be at most {MAX_SETUP_OUTPUT_BYTES}")
+    refused = sorted(REFUSED_PASS_ENV.intersection(item.name for item in value.environment))
+    if refused:
+        raise ValueError(f"cannot pass agent credentials to setup: {', '.join(refused)}")
+    return value
+
+
 def _starting_changes(value: str) -> str:
     if value in {CASE_FILE, SOURCE_FILE, SOLUTION_PATCH} or value.startswith(f"{GRADERS_DIR}/"):
         raise ValueError(f"must be its own file, outside {GRADERS_DIR}/")
+    if value in SAVED_FILES_NAMES or value.startswith(SAVED_FILES_PREFIXES):
+        raise ValueError(
+            "must not use a name the saved files use: "
+            + ", ".join((*SAVED_FILES_PREFIXES, *SAVED_FILES_NAMES))
+        )
     return value
 
 
 NotBlank = Annotated[str, AfterValidator(_not_blank)]
 Substantive = Annotated[str, AfterValidator(_substantive)]
-StrictlySubstantive = Annotated[Substantive, AfterValidator(_strictly_substantive)]
 GradersPath = Annotated[RelativePath, AfterValidator(_graders_path)]
 ScriptRun = Annotated[tuple[str, ...], Field(min_length=1), AfterValidator(_script_run)]
 PassEnv = Annotated[tuple[EnvName, ...], AfterValidator(_pass_env)]
+SetupCommand = Annotated[CommandSpec, AfterValidator(_setup_command)]
 
 
 class Verifier(StrictModel):
@@ -221,7 +246,7 @@ class Start(StrictModel):
     starting_changes: Annotated[RelativePath, AfterValidator(_starting_changes)] | None = None
     opening_prompt: NotBlank = Field(min_length=1, max_length=32000)
     required_tools: tuple[NotBlank, ...] = ()
-    setup: tuple[CommandSpec, ...] = ()
+    setup: tuple[SetupCommand, ...] = ()
 
 
 class User(StrictModel):
@@ -234,7 +259,7 @@ class Graders(StrictModel):
 
 class AfterRunCriterion(StrictModel):
     id: Name
-    pass_if: StrictlySubstantive | None = Field(default=None, min_length=1, max_length=4000)
+    pass_if: Substantive | None = Field(default=None, min_length=1, max_length=4000)
     verifier: Verifier | None = None
     rubric_file: GradersPath | None = None
 
@@ -250,7 +275,7 @@ class AfterRunCriterion(StrictModel):
 
 class Metric(StrictModel):
     id: Name
-    measures: StrictlySubstantive = Field(min_length=10, max_length=4000)
+    measures: Substantive = Field(max_length=4000)
     script: GradersPath
     run: ScriptRun
     timeout_seconds: int = Field(default=600, gt=0, le=7200)
@@ -303,17 +328,25 @@ class SavedFilesSection(StrictModel):
     include_ignored: tuple[RelativePath, ...] = ()
 
 
-def _criterion_places(case: "CaseFile") -> list[tuple[str, str]]:
-    phases = [
-        (criterion.id, f"phase[{phase_index}].criterion[{index}]")
+def phase_places(case: "CaseFile") -> list[tuple[str, Criterion]]:
+    return [
+        (f"phase[{phase_index}].criterion[{index}]", criterion)
         for phase_index, phase in enumerate(case.phase, 1)
         for index, criterion in enumerate(phase.criterion, 1)
     ]
-    after = [
-        (criterion.id, f"after_the_run.criterion[{index}]")
+
+
+def after_run_places(case: "CaseFile") -> list[tuple[str, AfterRunCriterion]]:
+    return [
+        (f"after_the_run.criterion[{index}]", criterion)
         for index, criterion in enumerate(case.after_the_run.criterion, 1)
     ]
-    return phases + after
+
+
+def _criterion_places(case: "CaseFile") -> list[tuple[str, str]]:
+    return [(place, criterion.id) for place, criterion in phase_places(case)] + [
+        (place, criterion.id) for place, criterion in after_run_places(case)
+    ]
 
 
 class CaseFile(StrictModel):
@@ -334,10 +367,10 @@ class CaseFile(StrictModel):
         if duplicates:
             raise ValueError(f"phase names must be unique: {', '.join(duplicates)}")
         places = _criterion_places(self)
-        for criterion_id, place in places:
+        for place, criterion_id in places:
             if criterion_id == OPENING_PROMPT:
                 raise ValueError(f"{place}: {OPENING_PROMPT} is reserved and cannot be an id")
-            others = [other for other_id, other in places if other_id == criterion_id]
+            others = [other for other, other_id in places if other_id == criterion_id]
             if len(others) > 1:
                 raise ValueError(f"criterion id {criterion_id} is used by {' and '.join(others)}")
         return self
@@ -363,9 +396,14 @@ class CaseSource(StrictModel):
         empty = sorted(key for key, quotes in self.quotes.items() if not quotes)
         if empty:
             raise ValueError(f"quotes need at least one quote: {', '.join(empty)}")
-        if tuple(sorted(set(self.written_by_hand))) != self.written_by_hand:
-            raise ValueError("written_by_hand must be sorted and unique")
         return self
+
+    @field_validator("written_by_hand", mode="after")
+    @classmethod
+    def sorted_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("ids must be unique")
+        return tuple(sorted(value))
 
 
 class CaseFolder(NamedTuple):
@@ -509,11 +547,7 @@ def _parse_source(content: bytes) -> CaseSource:
 
 
 def _check_source(case: CaseFile, source: CaseSource) -> None:
-    places = [
-        (criterion_id, place)
-        for criterion_id, place in _criterion_places(case)
-        if place.startswith("phase")
-    ]
+    places = [(criterion.id, place) for place, criterion in phase_places(case)]
     phase_ids = {criterion_id for criterion_id, _ in places}
     problems = [
         *(
@@ -537,22 +571,18 @@ def _check_source(case: CaseFile, source: CaseSource) -> None:
 
 def _references(case: CaseFile) -> list[tuple[str, str | None]]:
     phase_scripts = [
-        (
-            f"phase[{phase_index}].criterion[{index}].verifier.script",
-            criterion.verifier.script if criterion.verifier else None,
-        )
-        for phase_index, phase in enumerate(case.phase, 1)
-        for index, criterion in enumerate(phase.criterion, 1)
+        (f"{place}.verifier.script", criterion.verifier.script if criterion.verifier else None)
+        for place, criterion in phase_places(case)
     ]
     after = [
         reference
-        for index, criterion in enumerate(case.after_the_run.criterion, 1)
+        for place, criterion in after_run_places(case)
         for reference in (
             (
-                f"after_the_run.criterion[{index}].verifier.script",
+                f"{place}.verifier.script",
                 criterion.verifier.script if criterion.verifier else None,
             ),
-            (f"after_the_run.criterion[{index}].rubric_file", criterion.rubric_file),
+            (f"{place}.rubric_file", criterion.rubric_file),
         )
     ]
     metrics = [

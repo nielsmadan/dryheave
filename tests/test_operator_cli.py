@@ -12,7 +12,7 @@ from dryheave.skills import SKILL_NAMES
 
 def test_public_skill_lifecycle_json_and_conflict_error(tmp_path, capsys):
     target = tmp_path / "operator skills ü"
-    prefix = ["--json", "--store", str(tmp_path / "store"), "skills"]
+    prefix = ["--json", "--store", str(tmp_path / "store"), "advanced", "skills"]
     for action in ("install", "doctor", "list", "update", "uninstall"):
         assert main([*prefix, action, "--target", str(target)]) == 0
         response = json.loads(capsys.readouterr().out)
@@ -33,10 +33,10 @@ def test_public_skill_lifecycle_json_and_conflict_error(tmp_path, capsys):
 @pytest.mark.parametrize(
     "arguments",
     [
-        ["skills", "install"],
-        ["skills", "doctor"],
-        ["example", "write"],
-        ["skills", "install", "--target", "unused", "other-skill"],
+        ["advanced", "skills", "install"],
+        ["advanced", "skills", "doctor"],
+        ["advanced", "example", "write"],
+        ["advanced", "skills", "install", "--target", "unused", "other-skill"],
     ],
 )
 def test_explicit_targets_and_bundled_names_are_required(arguments, capsys):
@@ -50,32 +50,46 @@ def test_runtime_doctor_cli_returns_diagnostics_without_initializing_store(
     tmp_path, capsys, monkeypatch
 ):
     monkeypatch.setattr("dryheave.doctor.shutil.which", lambda _name: None)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "reference-only")
+    monkeypatch.delenv("CODEX_AUTH_FILE", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     assert main(["--store", str(tmp_path / "store"), "doctor", "--agent", "codex", "--json"]) == 0
     response = json.loads(capsys.readouterr().out)
     assert response["data"]["ready"] is False
     assert response["data"]["checks"][-1]["tool"] == "codex"
+    assert [(item["agent"], item["credential"]) for item in response["data"]["agents"]] == [
+        ("claude", "visible"),
+        ("codex", "not-visible"),
+    ]
     assert list(tmp_path.iterdir()) == []
 
 
 def test_example_copy_uses_packaged_bytes_and_refuses_overwrite_or_symlink(tmp_path, capsys):
     target = tmp_path / "examples"
-    assert main(["example", "write", "--target", str(target), "--json"]) == 0
+    assert main(["advanced", "example", "write", "--target", str(target), "--json"]) == 0
     response = json.loads(capsys.readouterr().out)
     for name in response["data"]["files"]:
         assert (target / name).read_bytes() == files("dryheave").joinpath(
             "resources", "examples", name
         ).read_bytes()
-    (target / "real-workflow.md").write_bytes(b"User edits")
-    assert main(["example", "write", "--target", str(target), "--json"]) == 1
+    (target / "real-bench.md").write_bytes(b"User edits")
+    assert main(["advanced", "example", "write", "--target", str(target), "--json"]) == 1
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "conflict"
-    assert (target / "real-workflow.md").read_bytes() == b"User edits"
+    assert (target / "real-bench.md").read_bytes() == b"User edits"
     link = tmp_path / "linked"
     link.symlink_to(target, target_is_directory=True)
-    assert main(["example", "write", "--target", str(link / "child"), "--json"]) == 2
+    assert main(["advanced", "example", "write", "--target", str(link / "child"), "--json"]) == 2
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "unsafe_path"
     assert (
         main(
-            ["example", "write", "--target", str(tmp_path / "unused" / ".." / "escaped"), "--json"]
+            [
+                "advanced",
+                "example",
+                "write",
+                "--target",
+                str(tmp_path / "unused" / ".." / "escaped"),
+                "--json",
+            ]
         )
         == 2
     )
@@ -86,7 +100,7 @@ def test_example_copy_uses_packaged_bytes_and_refuses_overwrite_or_symlink(tmp_p
 @pytest.mark.integration
 def test_packaged_offline_example_runs_only_public_cli_and_preserves_source(tmp_path, capsys):
     copied = tmp_path / "examples"
-    assert main(["example", "write", "--target", str(copied), "--json"]) == 0
+    assert main(["advanced", "example", "write", "--target", str(copied), "--json"]) == 0
     capsys.readouterr()
     executable = Path(sys.executable).parent / "dryheave"
     output = tmp_path / "demo ü"

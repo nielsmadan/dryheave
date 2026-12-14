@@ -2,11 +2,12 @@ import html as html_lib
 from collections.abc import Callable, Mapping, Sequence
 
 from dryheave.report_models import (
+    NO_BASELINE,
     AttemptReport,
     AttemptTopline,
+    CreditSummary,
     CriterionSummary,
     Distribution,
-    FactGroup,
     GroupMetrics,
     GroupTopline,
     MetricSummary,
@@ -15,7 +16,7 @@ from dryheave.report_models import (
     RunReport,
     RunSetup,
 )
-from dryheave.result_models import CriterionResult, Grading, PhaseNudgeRounds
+from dryheave.result_models import CriterionResult, Grading, PhaseNudgeRounds, report_word
 from dryheave.runner_models import RunBudget
 from dryheave.viewer_models import (
     CaseCriterionView,
@@ -199,8 +200,8 @@ OUTCOME_CLASSES = {"pass": "pass", "fail": "fail", "indeterminate": ""}
 DONE_CHECK_MARKS = {"passed": "✓", "failed": "✗", "unavailable": "?"}
 DONE_CHECK_CLASSES = {"passed": "pass", "failed": "fail", "unavailable": "unavailable"}
 TOPLINE_LEGEND = (
-    "Outcome comes from final grading: ✓ every must criterion met, ✗ a must criterion unmet "
-    "at the end, ? indeterminate (disputed, unclear, a phase never reached, or a grading error); "
+    "Outcome comes from final grading: ✓ every must criterion met, ✗ a must criterion not met "
+    "at the end, ? no verdict (conflicting, unclear, a phase never reached, or a grading error); "
     "variant rows count passes, unaided score and nudge rounds over counted attempts. "
     "Unaided score is the mean credit over "
     "the must criteria the user did not volunteer: 1 unprompted, 0.75 mentioned by the user "
@@ -209,7 +210,7 @@ TOPLINE_LEGEND = (
     "without the simulated user and the judge, and time excludes done checks; tokens include "
     "cache reads and writes, and cost is an API list-price estimate. Right first time is the "
     f"first done check's result (✓ passed, ✗ failed, ? unavailable, {DASH} no done check); "
-    "nudge rounds count rounds in which the user pointed out unmet criteria; follow-ups "
+    "nudge rounds count rounds in which the user pointed out criteria not met; follow-ups "
     f"shows delivered over declared follow-ups, off when follow-ups are off, or {DASH} without done checks. Variant rows "
     "average the attempts below them; retried attempts are left out. A baseline row is the "
     "baseline run the budget was derived from."
@@ -276,7 +277,9 @@ def _nudge_rounds_cell(value: int | None) -> str:
 def _outcome_cell(outcome: str | None, reason: str | None) -> str:
     if outcome is None:
         return _cell(DASH)
-    text = OUTCOME_MARKS[outcome] + (f" {reason}" if reason and outcome != "pass" else "")
+    text = OUTCOME_MARKS[outcome] + (
+        f" {report_word(reason)}" if reason and outcome != "pass" else ""
+    )
     return _cell(text, f"check {OUTCOME_CLASSES[outcome]}".strip())
 
 
@@ -353,12 +356,17 @@ def _variant_row(label: str, topline: GroupTopline, run_cell: str) -> str:
     )
 
 
-def _baseline_row(report: RunReport, run_column: bool) -> list[str]:
-    baseline = report.baseline
-    if baseline is None or baseline.group.topline is None:
-        return []
-    label = f"{baseline.label} · baseline · budget {_budget_text(baseline.budget)}"
-    return [_variant_row(label, baseline.group.topline, "<td></td>" if run_column else "")]
+def _baseline_rows(report: RunReport, run_column: bool) -> list[str]:
+    return [
+        _variant_row(
+            f"{baseline.label} · baseline for case {_short(baseline.case_id, RUN_ID_CHARS)} · "
+            f"budget {_budget_text(baseline.budget)}",
+            baseline.group.topline,
+            "<td></td>" if run_column else "",
+        )
+        for baseline in report.baselines
+        if baseline.group.topline is not None
+    ]
 
 
 def _group_rows(report: RunReport, setup: RunSetup | None, run_column: bool) -> list[str]:
@@ -404,7 +412,7 @@ def _group_rows(report: RunReport, setup: RunSetup | None, run_column: bool) -> 
             + "</tr>"
             for attempt_id, item in members
         )
-    return [*rows, *_baseline_row(report, run_column)]
+    return [*rows, *_baseline_rows(report, run_column)]
 
 
 def _topline_section(entries: Sequence[tuple[RunReport, RunSetup | None]]) -> str:
@@ -544,12 +552,21 @@ def _report_header(report: RunReport) -> str:
         ("Scheduled trials", _fmt_count(report.scheduled_trials)),
         ("Retained attempts", _fmt_count(len(report.attempts))),
         ("Budget", _budget_text(report.budget) if report.budget else UNKNOWN),
-        (
-            "Baseline",
-            f"{report.baseline.label} from run {report.baseline.run_id}, budget "
-            f"{_budget_text(report.baseline.budget)}"
-            if report.baseline
-            else "none",
+        *(
+            (f"Budget for case {_short(case_id, RUN_ID_CHARS)}", _budget_text(budget))
+            for case_id, budget in sorted(report.budgets.items())
+        ),
+        *(
+            (
+                f"Baseline for case {_short(baseline.case_id, RUN_ID_CHARS)}",
+                f"{baseline.label} from run {baseline.run_id}, "
+                + f"budget {_budget_text(baseline.budget)}",
+            )
+            for baseline in report.baselines
+        ),
+        *(
+            (f"Baseline for case {_short(case_id, RUN_ID_CHARS)}", NO_BASELINE)
+            for case_id in report.skipped_baselines
         ),
         ("Portable report", "yes" if report.portable else "no"),
         (
@@ -647,26 +664,30 @@ def _phase_nudge_rounds(rounds: Sequence[PhaseNudgeRounds]) -> str:
     )
 
 
-def _fact_group_text(facts: FactGroup | None) -> list[str]:
-    if facts is None:
+def _credit_text(credit: CreditSummary | None) -> list[str]:
+    if credit is None:
         return [UNKNOWN] * 6
-    outcomes = ", ".join(f"{key} {value}" for key, value in sorted(facts.outcomes.items()))
-    reasons = ", ".join(f"{key} {value}" for key, value in sorted(facts.outcome_reasons.items()))
+    outcomes = ", ".join(
+        f"{report_word(key)} {value}" for key, value in sorted(credit.outcomes.items())
+    )
+    reasons = ", ".join(
+        f"{report_word(key)} {value}" for key, value in sorted(credit.outcome_reasons.items())
+    )
     return [
         f"{outcomes or 'none'}" + (f" ({reasons})" if reasons else ""),
-        UNKNOWN if facts.pass_rate is None else _fmt_rate(facts.pass_rate),
-        _fmt_distribution(facts.unaided_score),
-        _fmt_distribution(facts.nudge_rounds, _whole),
-        _fmt_count(facts.unreached_attempts),
-        _fmt_count(facts.other_problems),
+        UNKNOWN if credit.pass_rate is None else _fmt_rate(credit.pass_rate),
+        _fmt_distribution(credit.unaided_score),
+        _fmt_distribution(credit.nudge_rounds, _whole),
+        _fmt_count(credit.unreached_attempts),
+        _fmt_count(credit.other_problems),
     ]
 
 
-def _fact_cell(facts: FactGroup | None, case_id: str, criterion_id: str) -> str:
+def _credit_cell(credit: CreditSummary | None, case_id: str, criterion_id: str) -> str:
     row = next(
         (
             item
-            for item in (facts.facts if facts else ())
+            for item in (credit.criteria if credit else ())
             if item.case_id == case_id and item.criterion_id == criterion_id
         ),
         None,
@@ -689,15 +710,15 @@ def _fact_cell(facts: FactGroup | None, case_id: str, criterion_id: str) -> str:
             f"nudged in {nudged}",
             f"right first time met {first}",
             f"regressions {row.regressions}",
-            f"disputed {row.disputed}, unclear {row.unclear}",
+            f"conflicting {row.disputed}, unclear {row.unclear}",
         ]
     )
 
 
-def _facts_section(report: RunReport) -> str:
+def _credit_section(report: RunReport) -> str:
     groups = report.groups
     if not groups:
-        return _section("Facts", _note("This report has no variant groups."))
+        return _section("Credit by criterion", _note("This report has no variant groups."))
     measures = [
         "Outcomes",
         "Pass rate",
@@ -706,44 +727,44 @@ def _facts_section(report: RunReport) -> str:
         "Phases unreached",
         "Other problems",
     ]
-    columns = [_fact_group_text(group.facts) for group in groups]
+    columns = [_credit_text(group.credit) for group in groups]
     rows = [[label, *(column[index] for column in columns)] for index, label in enumerate(measures)]
     keys = list(
         dict.fromkeys(
             (item.case_id, item.criterion_id, _must_label(item.must), item.phase or DASH)
             for group in groups
-            if group.facts
-            for item in group.facts.facts
+            if group.credit
+            for item in group.credit.criteria
         )
     )
-    fact_rows = [
+    criterion_rows = [
         [
             case_id,
             criterion_id,
             kind,
             phase,
-            *(_fact_cell(group.facts, case_id, criterion_id) for group in groups),
+            *(_credit_cell(group.credit, case_id, criterion_id) for group in groups),
         ]
         for case_id, criterion_id, kind, phase in keys
     ]
     headers = [_group_label(group) for group in groups]
     return _section(
-        "Facts",
+        "Credit by criterion",
         _table(
-            "Outcomes over the latest attempt per trial; unaided score, nudge rounds and facts "
+            "Outcomes over the latest attempt per trial; unaided score, nudge rounds and criteria "
             "over counted attempts.",
             ["Measure", *headers],
             rows,
         )
         + (
             _table(
-                "Per fact: final verdicts, how each met fact was reached, how often the "
+                "Per criterion: final verdicts, how each met criterion was reached, how often the "
                 "simulated user nudged it, and whether it was right first time.",
-                ["Case", "Fact", "Kind", "Phase", *headers],
-                fact_rows,
+                ["Case", "Criterion", "Kind", "Phase", *headers],
+                criterion_rows,
             )
-            if fact_rows
-            else _note("No fact results are retained for any variant.")
+            if criterion_rows
+            else _note("No credit results are retained for any variant.")
         ),
     )
 
@@ -835,8 +856,8 @@ def _attempt_outcome(result: Grading | None) -> str:
     if result is None:
         return "no grading"
     if result.outcome_reason is None or result.outcome == "pass":
-        return result.outcome
-    return f"{result.outcome} ({result.outcome_reason})"
+        return report_word(result.outcome)
+    return f"{report_word(result.outcome)} ({report_word(result.outcome_reason)})"
 
 
 def _criteria_rationale(items: Sequence[CriterionReasoning]) -> dict[str, str]:
@@ -872,7 +893,7 @@ def _criteria_card(result: Grading | None, reasoning_view: JudgeReasoningView | 
                 criterion.source,
                 _criterion_role(criterion),
                 criterion.outcome,
-                criterion.verdict or DASH,
+                report_word(criterion.verdict) if criterion.verdict else DASH,
                 UNKNOWN if criterion.score is None else _fmt_number(criterion.score, 3),
                 criterion.error or "none",
                 _criterion_rationale(criterion, rationale),
@@ -915,23 +936,23 @@ def _metrics_card(result: Grading | None) -> str:
     return _section("Metrics", "".join(parts))
 
 
-def _facts_card(result: Grading | None) -> str:
+def _credit_card(result: Grading | None) -> str:
     graded = {
         item.criterion_id: item for item in (result.criteria if result else ()) if item.verdict
     }
-    if result is None or (not graded and result.fact_account is None):
-        return _section("Facts", _note("No fact results are retained for this attempt."))
-    account = result.fact_account
-    progress = {item.criterion_id: item for item in account.facts} if account else {}
+    if result is None or (not graded and result.criterion_account is None):
+        return _section("Credit", _note("No criterion results are retained for this attempt."))
+    account = result.criterion_account
+    progress = {item.criterion_id: item for item in account.criteria} if account else {}
     rows = [
         [
             criterion_id,
-            (graded[criterion_id].verdict or "not graded")
+            report_word(graded[criterion_id].verdict or "not graded")
             if criterion_id in graded
             else "not graded",
             progress[criterion_id].credit if criterion_id in progress else UNKNOWN,
             _fmt_count(progress[criterion_id].nudges) if criterion_id in progress else UNKNOWN,
-            (progress[criterion_id].right_first_time or DASH)
+            report_word(progress[criterion_id].right_first_time or DASH)
             if criterion_id in progress
             else UNKNOWN,
             graded[criterion_id].observation if criterion_id in graded else "",
@@ -969,11 +990,19 @@ def _facts_card(result: Grading | None) -> str:
         "<h3>Other problems</h3>" + _bullets(result.other_problems) if result.other_problems else ""
     )
     return _section(
-        "Facts",
+        "Credit",
         _definitions(summary)
         + _table(
-            "Final verdict, credit, times nudged and right first time per fact.",
-            ["Fact", "Verdict", "Credit", "Nudges", "Right first time", "Observation", "Evidence"],
+            "Final verdict, credit, times nudged and right first time per criterion.",
+            [
+                "Criterion",
+                "Verdict",
+                "Credit",
+                "Nudges",
+                "Right first time",
+                "Observation",
+                "Evidence",
+            ],
             rows,
         )
         + other_problems,
@@ -1007,7 +1036,7 @@ def _feedback_card(result: Grading | None) -> str:
         if not feedback.events
         else _table(
             "Follow-up, done-check, nudge and dialog events in order.",
-            ["ID", "Kind", "Outcome", "Turn", "Unmet facts"],
+            ["ID", "Kind", "Outcome", "Turn", "Criteria not met"],
             [
                 [
                     event.follow_up_id,
@@ -1033,7 +1062,7 @@ def _attempts_section(report: RunReport, reasoning: Mapping[str, JudgeReasoningV
         )
         detail = "".join(
             [
-                _facts_card(attempt.result),
+                _credit_card(attempt.result),
                 _criteria_card(attempt.result, reasoning_view),
                 _metrics_card(attempt.result),
                 _feedback_card(attempt.result),
@@ -1093,8 +1122,8 @@ def _case_follow_ups(view: CaseView) -> str:
         for item in view.follow_ups
     ]
     caption = (
-        "Prompts the simulated user sends once no phase up to the follow-up's phase has an "
-        "unmet must criterion."
+        "Prompts the simulated user sends once no phase up to the follow-up's phase has a "
+        "must criterion not met."
     )
     headers = ["Follow-up", "Phase", "Sent as", "Prompt"]
     return _section("Follow-ups", _table(caption, headers, rows))
@@ -1232,7 +1261,7 @@ def _run_sections(report: RunReport, reasoning: Mapping[str, JudgeReasoningView]
         [
             _report_header(report),
             _results_section(report),
-            _facts_section(report),
+            _credit_section(report),
             _criteria_summary_section(report),
             _metrics_summary_section(report),
             _attempts_section(report, reasoning),

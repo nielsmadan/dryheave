@@ -685,33 +685,33 @@ def test_resumed_grading_never_repeats_a_journaled_judge_call(
     ]
 
 
-FACT = {
+CRITERION = {
     "criterion_id": "comma",
     "user_knows": "Use a comma.",
     "pass_if": "greet('Ada') is 'Hello, Ada'.",
 }
 
 
-def fact_request():
-    from dryheave.judges import FactJudgeInput, JudgeCriterion
+def criterion_request():
+    from dryheave.judges import CriterionJudgeInput, JudgeCriterion
 
-    return FactJudgeInput(
+    return CriterionJudgeInput(
         opening_prompt="Fix the greeting.",
         context="The greeting is used in the welcome banner.",
-        criteria=(JudgeCriterion(**FACT),),
+        criteria=(JudgeCriterion(**CRITERION),),
         files={"greet.py": 'return "Hello, " + name'},
         omitted_binary_files=(),
     )
 
 
-def fact_context(tmp_path):
+def criterion_context(tmp_path):
     import threading
     import time
 
     from dryheave.role_calls import CallContext
 
     return CallContext(
-        call_id="fact-call",
+        call_id="criterion-call",
         index=0,
         deadline=time.monotonic() + 3,
         cancelled=threading.Event(),
@@ -739,29 +739,29 @@ def fact_context(tmp_path):
         ),
     ],
 )
-def test_claude_fact_judge_uses_structured_judgments(tmp_path, judged, expected):
+def test_claude_criterion_judge_uses_structured_judgments(tmp_path, judged, expected):
     from dryheave.drivers.artifacts import ArtifactWriter
-    from dryheave.judges import invoke_fact_judge
+    from dryheave.judges import invoke_criterion_judge
     from test_claude_role import FIXTURE, fake_executable, recipe_for
 
     payload = json.loads(FIXTURE.read_bytes())
     payload["structured_output"] = {
         "judgments": [judged | {"observation": "Running it prints Hello, Ada."}]
     }
-    call, judgments = invoke_fact_judge(
+    call, judgments = invoke_criterion_judge(
         recipe_for(fake_executable(tmp_path, payload)),
-        fact_request(),
+        criterion_request(),
         ArtifactWriter(tmp_path / "evidence", 1000000),
-        fact_context(tmp_path),
+        criterion_context(tmp_path),
     )
     assert (call.status, judgments[0].verdict if judgments else None) == expected
     assert call.usage.output == 12
 
 
 @pytest.mark.integration
-def test_fact_judge_request_carries_criteria_grader_context_and_files(tmp_path):
+def test_criterion_judge_request_carries_criteria_grader_context_and_files(tmp_path):
     from dryheave.drivers.artifacts import ArtifactWriter
-    from dryheave.judges import invoke_fact_judge
+    from dryheave.judges import invoke_criterion_judge
 
     response = {
         "judgments": [
@@ -774,22 +774,26 @@ def test_fact_judge_request_carries_criteria_grader_context_and_files(tmp_path):
         ]
     }
     scoring = json_judge(tmp_path, response)
-    call, judgments = invoke_fact_judge(
+    call, judgments = invoke_criterion_judge(
         scoring.judge,
-        fact_request(),
+        criterion_request(),
         ArtifactWriter(tmp_path / "evidence", 1000000),
-        fact_context(tmp_path),
+        criterion_context(tmp_path),
     )
     assert (call.status, [item.verdict for item in judgments]) == ("completed", ["met"])
     request = json.loads((tmp_path / "request.json").read_bytes())
-    assert request["criteria"] == [FACT]
+    assert request["criteria"] == [CRITERION]
     assert request["context"] == "The greeting is used in the welcome banner."
     assert request["files"] == {"greet.py": 'return "Hello, " + name'}
     assert "verdict met, unmet or unclear" in request["instruction"]
 
 
-def test_the_fact_judge_output_bound_grows_with_the_fact_count():
-    from dryheave.judges import FACT_OUTPUT_BASE_BYTES, FACT_OUTPUT_BYTES, fact_judge_recipe
+def test_the_criterion_judge_output_bound_grows_with_the_criterion_count():
+    from dryheave.judges import (
+        CRITERION_OUTPUT_BASE_BYTES,
+        CRITERION_OUTPUT_BYTES,
+        criterion_judge_recipe,
+    )
     from dryheave.role_models import RoleBudget
 
     recipe = RoleRecipe(
@@ -798,14 +802,16 @@ def test_the_fact_judge_output_bound_grows_with_the_fact_count():
         command=CommandSpec(argv=(sys.executable, "-c", "pass")),
         budget=RoleBudget(max_output_bytes=65536),
     )
-    assert fact_judge_recipe(recipe, 2) == recipe
-    grown = fact_judge_recipe(recipe, 10)
-    assert grown.budget.max_output_bytes == FACT_OUTPUT_BASE_BYTES + 10 * FACT_OUTPUT_BYTES
-    assert fact_judge_recipe(recipe, 1000).budget.max_output_bytes == 1024 * 1024
+    assert criterion_judge_recipe(recipe, 2) == recipe
+    grown = criterion_judge_recipe(recipe, 10)
+    assert (
+        grown.budget.max_output_bytes == CRITERION_OUTPUT_BASE_BYTES + 10 * CRITERION_OUTPUT_BYTES
+    )
+    assert criterion_judge_recipe(recipe, 1000).budget.max_output_bytes == 1024 * 1024
 
 
-def inspection_values(**changes):
-    from dryheave.judges import FactJudgment
+def done_check_values(**changes):
+    from dryheave.judges import CriterionJudgment
 
     return {
         "done_check_id": "i-1",
@@ -813,7 +819,9 @@ def inspection_values(**changes):
         "snapshot_digest": "s",
         "input_digest": "d",
         "status": "completed",
-        "judgments": (FactJudgment(criterion_id="a", verdict="met", observation="", evidence="x"),),
+        "judgments": (
+            CriterionJudgment(criterion_id="a", verdict="met", observation="", evidence="x"),
+        ),
         "error": None,
     } | changes
 
@@ -833,15 +841,15 @@ def test_a_done_check_rejects_an_inconsistent_status(changes):
     from dryheave.judges import DoneCheck
 
     with pytest.raises(ValidationError):
-        DoneCheck(**inspection_values(**changes))
+        DoneCheck(**done_check_values(**changes))
 
 
 def test_an_unavailable_done_check_names_its_error_without_judgments():
     from dryheave.judges import DoneCheck
 
-    inspection = DoneCheck(
-        **inspection_values(
+    done_check = DoneCheck(
+        **done_check_values(
             status="unavailable", error="judge_unavailable", judgments=(), input_digest=None
         )
     )
-    assert (inspection.status, inspection.error) == ("unavailable", "judge_unavailable")
+    assert (done_check.status, done_check.error) == ("unavailable", "judge_unavailable")

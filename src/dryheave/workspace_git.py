@@ -192,6 +192,24 @@ def relative_paths(root: Path, paths: Iterable[Path]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(inside))
 
 
+def tracked_paths(root: Path, paths: Iterable[Path]) -> tuple[Path, ...]:
+    relative = relative_paths(root, paths)
+    if not relative:
+        return ()
+    try:
+        result = _run(root, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *relative)
+    except OSError:
+        return ()
+    if result.returncode != 0:
+        return ()
+    listed = [item.decode("utf-8", errors="replace") for item in result.stdout.split(b"\0")]
+    return tuple(
+        root / path
+        for path in relative
+        if any(entry == path or entry.startswith(f"{path}/") for entry in listed)
+    )
+
+
 def case_paths(path: Path) -> tuple[Path, ...]:
     root = case_root(path)
     fixed = (root / CASE_FILE, root / SOURCE_FILE)
@@ -407,7 +425,17 @@ def case_alias(
         store.set_alias(name, identifier, replace=True)
     except (DryheaveError, OSError) as error:
         retry = shlex.join(
-            ("dryheave", "--store", str(store.root), "store", "alias", "set", name, identifier)
+            (
+                "dryheave",
+                "--store",
+                str(store.root),
+                "advanced",
+                "store",
+                "alias",
+                "set",
+                name,
+                identifier,
+            )
         )
         raise ConflictError(
             f"Froze case {identifier}, but the alias {name!r} was not set: {error}. "

@@ -1,20 +1,22 @@
-import os
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 from typing import NamedTuple
 from uuid import uuid4
 
-from pydantic import TypeAdapter, ValidationError
-
-from dryheave.case_file import CaseFile, digest_fingerprint, fingerprint, verifier_command
+from dryheave.case_file import (
+    SCRIPT_ROOT,
+    CaseFile,
+    digest_fingerprint,
+    fingerprint,
+    verifier_command,
+)
 from dryheave.cases import (
     FrozenCase,
     GradedCriterion,
     LoadedCase,
-    SavedFilesLimits,
     after_run_checks,
     check_case_folder,
     criterion_verifier,
@@ -30,13 +32,13 @@ from dryheave.drivers.models import CleanupReport
 from dryheave.errors import DryheaveError, InputError, IntegrityError, NotFoundError
 from dryheave.filesystem import file_lock
 from dryheave.judges import (
-    FactJudgment,
-    fact_judge_recipe,
-    fact_projection,
-    invoke_fact_judge,
+    CriterionJudgment,
+    criterion_judge_recipe,
+    criterion_projection,
+    invoke_criterion_judge,
     judge_files,
 )
-from dryheave.models import CommandSpec, Name, ObjectKind
+from dryheave.models import CommandSpec, ObjectKind, checked_name
 from dryheave.native_recovery import reconcile_store_ownership
 from dryheave.red_green_models import (
     CriterionRedGreen,
@@ -52,16 +54,27 @@ from dryheave.result_models import CheckExecution
 from dryheave.role_calls import CallContext
 from dryheave.role_models import RoleCall, RoleRecipe
 from dryheave.runner import cancellation_signals
-from dryheave.saved_files import IgnoreSelection, SavedFilesBuilder, save_files
+from dryheave.saved_files import (
+    EVIDENCE_LIMITS,
+    IgnoreSelection,
+    SavedFilesBuilder,
+    save_files,
+)
 from dryheave.serialization import canonical_json, digest, parse_model
 from dryheave.storage import ObjectStore
-from dryheave.verifiers import VerifierContext, check_copy, check_path, materialize_check
+from dryheave.verifiers import (
+    CheckKind,
+    VerifierContext,
+    check_copy,
+    check_path,
+    expected_marker,
+    materialize_check,
+)
 
 CHECK_CONTENT_DEPTH = 4
 JUDGE_CONTENT_DEPTH = 2
 RED_GREEN_ALIAS = "red-green/"
-NAME = TypeAdapter(Name)
-JudgedSides = dict[str, dict[str, FactJudgment]]
+JudgedSides = dict[str, dict[str, CriterionJudgment]]
 
 
 class RedGreenCheck(NamedTuple):
@@ -74,13 +87,7 @@ def red_green_alias(name: str) -> str:
 
 
 def case_name(root: Path) -> str:
-    try:
-        return str(NAME.validate_python(root.name))
-    except ValidationError as error:
-        raise InputError(
-            f"Case folder name {root.name!r} must be 1-128 letters, digits, dots, "
-            "underscores or hyphens."
-        ) from error
+    return checked_name("Case folder name", root.name)
 
 
 def red_green_items(frozen: FrozenCase) -> tuple[GradedCriterion, ...]:
@@ -97,7 +104,7 @@ def needs_red_green_judge(case: CaseFile) -> bool:
     ) or any(item.pass_if is not None for item in case.after_the_run.criterion)
 
 
-def _sides(case: LoadedCase) -> tuple[str, ...]:
+def _sides(case: LoadedCase) -> tuple[CheckKind, ...]:
     return ("red", "green") if solution_patch(case.frozen) else ("red",)
 
 
@@ -152,10 +159,11 @@ def _judge_side(
     context: VerifierContext,
     recipe: RoleRecipe,
     criteria: tuple[GradedCriterion, ...],
-    side: str,
+    side: CheckKind,
     ownership: RedGreenOwnership,
-) -> tuple[RoleCall, dict[str, FactJudgment]]:
-    recipe = fact_judge_recipe(recipe, len(criteria))
+    inherited: Mapping[str, str],
+) -> tuple[RoleCall, dict[str, CriterionJudgment]]:
+    recipe = criterion_judge_recipe(recipe, len(criteria))
     root = context.root.parent / "judge" / side
     workspace = root / "workspace"
     materialize_check(context, side, workspace)
@@ -166,11 +174,11 @@ def _judge_side(
         saved_files_limits(context.case),
         root,
     )
-    request = fact_projection(
+    request = criterion_projection(
         context.case.frozen.case, criteria, judge_files(snapshot.files, blobs)
     )
     call_id = "j-" + uuid4().hex
-    call, judgments = invoke_fact_judge(
+    call, judgments = invoke_criterion_judge(
         recipe,
         request,
         ArtifactWriter(
@@ -181,7 +189,7 @@ def _judge_side(
             index=0 if side == "red" else 1,
             deadline=time.monotonic() + recipe.budget.call_seconds,
             cancelled=context.cancelled,
-            inherited=os.environ,
+            inherited=inherited,
             on_identities=ownership.own,
             runtime_root=root / "runtime" / call_id,
         ),
@@ -195,6 +203,7 @@ def _judge_sides(
     recipe: RoleRecipe | None,
     items: tuple[GradedCriterion, ...],
     ownership: RedGreenOwnership,
+    inherited: Mapping[str, str],
 ) -> tuple[tuple[RoleCall, ...], JudgedSides]:
     judged_criteria = judged_items(items)
     if recipe is None or not judged_criteria:
@@ -205,7 +214,9 @@ def _judge_sides(
         if context.cancelled.is_set():
             raise KeyboardInterrupt
         try:
-            call, judged[side] = _judge_side(context, recipe, judged_criteria, side, ownership)
+            call, judged[side] = _judge_side(
+                context, recipe, judged_criteria, side, ownership, inherited
+            )
         except (DryheaveError, OSError) as error:
             call = RoleCall(
                 call_id="j-" + uuid4().hex,
@@ -224,9 +235,7 @@ def _evidence(
     cleanup = ownership.state.cleanup
     if cleanup is None or not cleanup.known_writers_stopped or cleanup.errors:
         raise InputError("Red/green evidence capture requires stopped owned writers.")
-    builder = SavedFilesBuilder(
-        SavedFilesLimits(max_bytes=128 * 1024 * 1024, max_files=30000, max_depth=32)
-    )
+    builder = SavedFilesBuilder(EVIDENCE_LIMITS)
 
     def select(paths: dict[str, int]) -> IgnoreSelection:
         return IgnoreSelection(
@@ -281,6 +290,7 @@ def run_red_green(
     voices: Mapping[str, str],
     *,
     judge: RoleRecipe | None = None,
+    inherited: Mapping[str, str],
 ) -> str:
     name = case_name(root)
     frozen, blobs = check_case_folder(store, root, voices)
@@ -309,7 +319,7 @@ def run_red_green(
                     if cancelled.is_set():
                         raise KeyboardInterrupt
                     verified[item.criterion.id] = _verified(context, item, ownership)
-                calls, judged = _judge_sides(context, judge, items, ownership)
+                calls, judged = _judge_sides(context, judge, items, ownership, inherited)
             finally:
                 ownership.reconcile()
             if cancelled.is_set():
@@ -317,7 +327,7 @@ def run_red_green(
             results = tuple(
                 verified.get(item.criterion.id) or _judged(context, item, judged) for item in items
             )
-            store.verify(frozen.source.repository)
+            store.verify(frozen.source.repository, fresh=True)
             cleanup, files, omissions = _evidence(context.root, ownership)
             _cleanup(cleanup)
             evidence_id = store.put(
@@ -377,7 +387,7 @@ def freeze_case(store: ObjectStore, root: Path, voices: Mapping[str, str], *, na
     return put_frozen_case(store, checked, files)
 
 
-def _evidence_prefix(item: GradedCriterion, side: str) -> str:
+def _evidence_prefix(item: GradedCriterion, side: CheckKind) -> str:
     return (
         Path("checks") / check_path(item, side) / (item.criterion.id + "-evidence")
     ).as_posix() + "/"
@@ -394,7 +404,7 @@ def _command_evidence(item: GradedCriterion, retained: dict[str, bytes], *, comp
     if complete and len(commands) != 1:
         raise IntegrityError("Red/green check omits its executed verifier command.")
     for command in commands:
-        index = spec.argv.index("{verifier}/" + verifier.script)
+        index = spec.argv.index(f"{SCRIPT_ROOT}/{verifier.script}")
         if len(command.argv) != len(spec.argv):
             raise IntegrityError("Red/green command differs from its verifier.")
         entrypoint = command.argv[index]
@@ -402,7 +412,7 @@ def _command_evidence(item: GradedCriterion, retained: dict[str, bytes], *, comp
         if not Path(entrypoint).is_absolute() or not entrypoint.endswith(suffix):
             raise IntegrityError("Red/green command has an invalid hidden entrypoint.")
         hidden = entrypoint.removesuffix(suffix)
-        expected = tuple(argument.replace("{verifier}", hidden) for argument in spec.argv)
+        expected = tuple(argument.replace(SCRIPT_ROOT, hidden) for argument in spec.argv)
         if index > 0:
             expected = (command.argv[0], *expected[1:])
         if command != spec.model_copy(update={"argv": expected}):
@@ -411,7 +421,7 @@ def _command_evidence(item: GradedCriterion, retained: dict[str, bytes], *, comp
 
 def _execution_evidence(
     item: GradedCriterion,
-    side: str,
+    side: CheckKind,
     execution: CheckExecution,
     files: Mapping[str, bytes],
     *,
@@ -441,11 +451,6 @@ def _execution_evidence(
         return
     _command_evidence(item, retained, complete=complete)
     stdout = retained.get("stdout.bin")
-    expected = (
-        verifier.pass_marker
-        if execution.outcome == "pass"
-        else verifier.fail_marker or verifier.pass_marker
-    )
     if (
         not execution.execution_observed
         or execution.stdout_sha256 is None
@@ -454,7 +459,10 @@ def _execution_evidence(
         or execution.returncode is None
         or (execution.returncode != 0 if execution.outcome == "pass" else execution.returncode <= 0)
         or execution.error is not None
-        or (stdout is not None and expected.encode() not in stdout)
+        or (
+            stdout is not None
+            and expected_marker(verifier, execution.returncode).encode() not in stdout
+        )
     ):
         raise IntegrityError("Red/green pass/fail lacks observed verifier execution evidence.")
     cleanup = [
@@ -475,8 +483,9 @@ def _cleanup(content: bytes) -> None:
 
 
 def load_red_green(store: ObjectStore, reference: str) -> RedGreenRecord:
-    record = store.load(reference, RedGreenRecord, kind=ObjectKind.RED_GREEN)
-    manifest = store.get(reference, kind=ObjectKind.RED_GREEN)
+    record, manifest = store.load_with_manifest(
+        reference, RedGreenRecord, kind=ObjectKind.RED_GREEN
+    )
     if manifest.references != (record.repository_id,) or set(manifest.files) != {"cleanup.json"}:
         raise IntegrityError("Red/green manifest differs from its repository or cleanup report.")
     _cleanup(store.read_blob(reference, "cleanup.json"))
@@ -484,8 +493,9 @@ def load_red_green(store: ObjectStore, reference: str) -> RedGreenRecord:
 
 
 def load_red_green_evidence(store: ObjectStore, reference: str) -> RedGreenEvidence:
-    evidence = store.load(reference, RedGreenEvidence, kind=ObjectKind.RED_GREEN_EVIDENCE)
-    manifest = store.get(reference, kind=ObjectKind.RED_GREEN_EVIDENCE)
+    evidence, manifest = store.load_with_manifest(
+        reference, RedGreenEvidence, kind=ObjectKind.RED_GREEN_EVIDENCE
+    )
     if manifest.references or manifest.files != evidence.files:
         raise IntegrityError("Red/green evidence map differs from its manifest.")
     return evidence
@@ -538,7 +548,7 @@ def load_case_red_green(store: ObjectStore, reference: str) -> RedGreenRecord | 
     return check_red_green(store, frozen.red_green_id, frozen, store.read_blobs(case_id)).record
 
 
-def _judgment_consistency(result: CriterionRedGreen, failed: set[str]) -> None:
+def _judgment_consistency(result: CriterionRedGreen, failed: Collection[str]) -> None:
     for side, judgment in (
         ("red", result.red_judgment),
         ("green", result.green_judgment),
@@ -593,10 +603,11 @@ def _validate_red_green(
             raise IntegrityError("Red/green criterion differs from the case's criterion.")
         if (result.green is None) != (solution_patch(case.frozen) is None):
             raise IntegrityError("Red/green sides differ from the available solution patch.")
-        for side, execution in (
+        executions: tuple[tuple[CheckKind, CheckExecution | None], ...] = (
             ("red", result.red_execution),
             ("green", result.green_execution),
-        ):
+        )
+        for side, execution in executions:
             if execution is not None:
                 _execution_evidence(
                     item,

@@ -3,7 +3,7 @@
 Dryheave turns coding-agent sessions into reusable interactive benchmarks. Import
 Codex, Claude, Droid, Pi or OpenCode logs, curate a task and simulated user, freeze its
 historical Git repository and selected native configuration, then compare repeated
-runs with retained evidence. Agents use their real terminal UI. Hidden checks
+runs with retained evidence. Agents use their real terminal UI. Verifiers
 and optional model judgments run after the agent stops; reports keep cheat-check results,
 counting, quality, missing observations and spending separate.
 
@@ -28,7 +28,7 @@ From a source checkout with [uv](https://docs.astral.sh/uv/) installed:
 uv tool install .
 dryheave --version
 dryheave --help
-dryheave example write --target .cache/example
+dryheave advanced example write --target .cache/example
 python3 .cache/example/offline_demo.py \
   --dryheave "$(command -v dryheave)" --output .cache/demo
 ```
@@ -36,7 +36,7 @@ python3 .cache/example/offline_demo.py \
 Both directories must be new. The script uses only the explicit installed CLI
 for Dryheave operations. It creates a disposable synthetic repository with a
 historical starting commit and future solution, imports synthetic logs, saves a
-hand-written voice with `voice create --no-workspace` and curates hidden checks, captures configuration and a skill, derives a model variant,
+hand-written voice with `voice save --no-workspace` and curates verifiers, captures configuration and a skill, derives a model variant,
 runs two repetitions per variant, grades, compares and exports/imports results.
 All Git mutations are confined to that new disposable repository. Its source
 state is then checked unchanged. Generated files are ignored.
@@ -52,7 +52,7 @@ a fresh output directory. Build a distributable wheel/sdist with `uv build`.
 
 Start a dedicated workspace with `dryheave init ./bench2`. It prints a short summary
 and the next steps: enter the workspace, start Claude Code, Codex or your coding agent
-there and run the `dryheave-voice-profile` skill. Workspace discovery also works from nested directories.
+there and run the `dryheave-create-voice` skill. Workspace discovery also works from nested directories.
 Setup creates private logs/store/running directories under `.dryheave/`, a git
 repository and `.gitignore`, installs the operator skills into `.agents/skills`
 (Codex) and `.claude/skills` (Claude Code) and, unless commits are `off`, makes the
@@ -68,17 +68,20 @@ See [workspace setup](docs/user/workspaces.md) for config, ownership and resume 
 When no supported tui-test is found, `init` on a terminal offers to install it or stops
 so you can install it yourself ([native setup](docs/user/native-setup.md#install-the-terminal-driver));
 `init --tui-test PATH` records one that is not on PATH.
+On a terminal, `init` asks before using a folder that already has files and no
+`dryheave.toml`; answering anything but `y` or `yes` exits without writing. Off a terminal
+or with `--json` it does not ask.
 After upgrading dryheave, run `dryheave update` anywhere in the workspace: it
 refreshes the skills in both folders and adds missing `.gitignore` lines, then
 commits them as your `[git] commit` mode says.
 
-For selected-log mining, use `collect select NAME FILE --agent codex` (or
+To find cases in your own sessions, use `logs pick NAME FILE --agent codex` (or
 `--agent claude`, `--agent droid`, `--agent pi`, `--agent opencode`), then
-`problem request [DESCRIPTION] --selection NAME [--micro-bug]`. The packaged
-voice/problem/profile skills curate internal drafts and retain supported tasks,
-rejections and gaps. Follow [selected-log authoring](docs/user/selected-log-authoring.md)
+`case suggest [DESCRIPTION] --set NAME [--micro-bug]`. The packaged
+`dryheave-create-case` skill records what it finds as suggestions you accept or
+reject; accepting writes the case folder, which you check, red/green and freeze. Follow [logs to cases](docs/user/logs-to-cases.md)
 for the exact commands and Codex/Claude invocation sequences; no hand-authored JSON is
-needed for this operator-guided workflow.
+needed for this operator-guided path.
 
 ## Walkthrough: from logs to a benchmark
 
@@ -89,7 +92,7 @@ how much the simulated user has to point out. Placeholders in capitals are yours
 fill in. Steps 1 to 3 make no model calls. Checking judged criteria, the baseline and
 the benchmark call models: they need `CLAUDE_CODE_OAUTH_TOKEN` (the simulated user and
 judge are Claude), tui-test for the native agent, and Codex authentication for
-`codex:` variants; `bench` names what is missing before it spends anything.
+`codex:` variants; `bench run` names what is missing before it spends anything.
 
 1. Create the workspace; it installs the operator skills. `--git-commit` decides
    what the checkpoint commands do with the files they write: `ask` reports
@@ -101,14 +104,14 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
    ```
 
 2. Select the sessions that show how you work and curate a voice from them. The
-   `dryheave-voice-profile` skill fills in `voices/me.json`.
+   `dryheave-create-voice` skill fills in `voices/me.json`.
 
    ```sh
-   dryheave collect scan --agent codex --root /path/to/session-logs
-   dryheave collect select work /path/to/session.jsonl --agent codex
-   dryheave voice draft --selection work --name me --json
-   dryheave collect selections --json
-   dryheave voice create me voices/me.json --expect-revision REVISION
+   dryheave logs find --agent codex --root /path/to/session-logs
+   dryheave logs pick work /path/to/session.jsonl --agent codex
+   dryheave voice draft --set work --name me --json
+   dryheave logs show --json
+   dryheave voice save me voices/me.json --expect-revision REVISION
    ```
 
 3. Draft a case from one session at a verified starting commit. It lands in the
@@ -119,12 +122,12 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
    condition, seen only by graders) or a `verifier` script under `graders/` decides
    it, and `must = true` lets it fail the run. `[[phase.follow_up]]` prompts follow
    the phase. Criteria with no quote in `source.json` are listed in its
-   `written_by_hand`. The `dryheave-case` skill walks through every field.
+   `written_by_hand`. The `dryheave-create-case` skill walks through every field.
 
    ```sh
-   dryheave collect selection work --json
-   dryheave collect evidence work --session SESSION_ID --kind user --json
-   dryheave voice inspect me --json
+   dryheave logs show work --json
+   dryheave logs read work --session SESSION_ID --kind user --json
+   dryheave voice show me --json
    dryheave case draft SESSION_ID --repo /path/to/source-repo --commit FULL_SHA --start EVENT_ID --end EVENT_ID --name my-case --voice me
    ```
 
@@ -144,7 +147,7 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
 
    Then validate it and run its red/green check before freezing. The check grades
    every phase criterion, and every after-the-run criterion with `pass_if` or a
-   verifier, on the starting snapshot (red: it must be unmet) and with
+   verifier, on the starting snapshot (red: it must not be met) and with
    `solution.patch` applied (green: it must be met). Rubric files and the default
    rubrics are not checked. Criteria without a verifier are judged, so name a judge;
    a case whose checked criteria all have verifiers needs none. Inspect `data.flagged`
@@ -160,26 +163,37 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
    check as `red_green_id`. Freezing `cases/my-case` also points the alias `my-case`
    at the new case ID (replacing an earlier target), so the other commands take
    `my-case`. If the alias cannot be set, the case is still frozen and the error
-   names the `dryheave store alias set my-case CASE_ID --replace` command to retry.
+   names the `dryheave advanced store alias set my-case CASE_ID --replace` command to retry.
    Inside a workspace these commands also take the folder name.
 
    ```sh
-   dryheave case validate cases/my-case
+   dryheave case check cases/my-case
    dryheave case red-green cases/my-case --judge claude-sonnet-4-6@low --json
    dryheave case red-green --show RED_GREEN_ID --json
    dryheave case freeze cases/my-case --json
    ```
 
-5. Baseline on a weak model. A baseline is a normal `bench` run with one variant named
-   `baseline`, one repetition and the generous default budget (60 turns, 40 simulated user
-   replies, 20 done checks). Haiku 4.5 is the default suggestion; for a hard case
-   baseline on `baseline=claude-sonnet-4-6@low`, so a failure points at the case rather
-   than at a model that cannot do the task. Use the simulated user (`--simulated-user`) and
-   judge you will benchmark with (and the same `--done-check-judge`, `--no-follow-ups` and `--max-done-checks`
-   settings, if you use them).
+5. Baseline on a model sized to the case. `baseline my-case --agent claude|codex` sizes
+   the case as small, medium or large and prints one reason line per signal: the source
+   session's genuine user messages and active minutes (gaps capped at 10 minutes) are
+   the main signals, and the highest tier either reaches wins; when both are unknown
+   (no session in the store, or its range is missing), the highest tier at least two of the
+   solution patch's changed lines, the must criteria and the phases reach. It suggests
+   the tier's model from the packaged table
+   (`src/dryheave/resources/baseline/tiers.json`: Claude Haiku 5.5, Sonnet 5.5 low or
+   high; Codex gpt-5.6-luna low, gpt-5.6-terra low or high); `--model MODEL[@EFFORT]`
+   overrides it. It checks every credential the run needs (agent under test,
+   simulated user, judge) and names each one missing before any launch check, then
+   runs one variant named `baseline` with one repetition, follow-ups on and the
+   default budget (60 turns, 40 simulated user replies, 20 done checks), and grades
+   it. The simulated user defaults to `claude-sonnet-4-6@low` and the judge to
+   `claude-sonnet-4-6@medium`; pass `--simulated-user` and `--judge` to match the
+   bench you will run. Running it again starts another run; an interrupted one
+   resumes. `--check-only` stops after the launch check. Like `bench run`, it refuses
+   a case folder edited since its freeze.
 
    ```sh
-   dryheave bench my-case --variant baseline=claude-haiku-4-5 --judge claude-sonnet-4-6@low --repetitions 1 --json
+   dryheave baseline my-case --agent claude --json
    ```
 
 6. Review what happened. `transcript` prints the three lanes (the conversation the
@@ -199,7 +213,7 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
    change to the case, including a fixed `pass_if`, makes a new case ID, so the benchmark then needs a
    fresh baseline on it; replay and re-grade only show whether that is worth doing.
    Adopting a replayed voice means setting the draft's `voice` to `me-2`
-   (`dryheave voice inspect me-2 --json` shows its `id`), then checking,
+   (`dryheave voice show me-2 --json` shows its `id`), then checking,
    freezing and running the baseline again.
 
    ```sh
@@ -209,51 +223,62 @@ judge are Claude), tui-test for the native agent, and Codex authentication for
    ```
 
 8. Freeze and benchmark. The case that passed the baseline is the one to benchmark.
-   `--budget-from-baseline` derives ceil(used x 1.5) + 5 turns, simulated user replies and
-   done checks from the passed baseline, prints them first, and adds the baseline to the
-   summary as a baseline row (`baseline (n=1)`). Use the same case, simulated user, judge,
-   done-check judge and follow-up setting as the baseline. `bench` writes `reports/run-DATE-ID6.json` and `.html`.
+   `bench create` writes `benches/NAME.json`: the cases, the variants, the simulated user,
+   judges, repetitions, follow-up setting and budget, and for each case the newest passed
+   baseline run, or `"skipped"` when there is none. `bench run` refuses a case folder edited
+   since its freeze, and a baseline that did not pass, is for an older version of the case,
+   or used another simulated user or done-check judge (the judge may differ). A baseline
+   runs with follow-ups on and still serves as the reference row for a bench with them off.
+   `bench create --budget-from-baseline` is refused with follow-ups off. With
+   `--budget-from-baseline` each case with a baseline gets
+   ceil(used x 1.5) + 5 turns, simulated user replies and done checks from it, printed
+   first; each baseline joins the summary as a baseline row (`baseline (n=1)`). A case
+   without a baseline keeps the default budgets, and every report then says "No baseline:
+   case untested, default budgets." `bench run` writes `reports/NAME-DATE-ID6.json` and `.html`.
 
    ```sh
-   dryheave bench my-case --variant base=claude-sonnet-4-6@low --variant changed=claude-sonnet-4-6@high --judge claude-sonnet-4-6@low --budget-from-baseline RUN_ID
+   dryheave bench create models --case my-case --variant base=claude-sonnet-4-6@low --variant changed=claude-sonnet-4-6@high --budget-from-baseline
+   dryheave bench run models --check-only
+   dryheave bench run models
    dryheave report RUN_ID
    dryheave view RUN_ID --open
    ```
 
-Outcomes read `pass` (every must criterion met), `fail` (a must criterion unmet, or
-the turn or simulated user budget ran out) or `indeterminate` (disputed or unclear
-verdicts, or a phase the harness never reached); an unmet nice-to-have never fails a
-run. The unaided score is the mean credit over the must criteria the user does
+Outcomes read pass (every must criterion met), fail (a must criterion not met, or
+the turn or simulated user budget ran out) or no verdict (conflicting or unclear
+verdicts, or a phase the harness never reached); a nice-to-have not met never fails a
+run. Verdicts read met, not met, unclear or conflicting. Report JSON keeps the stored
+values: `indeterminate` for no verdict, `unmet` for not met and `disputed` for conflicting. The unaided score is the mean credit over the must criteria the user does
 not volunteer, in reached phases: `unprompted` 1.0, `mentioned` 0.75 (the simulated user
 voiced it in an ordinary reply before any nudge), `nudged` 0.25 (met only after the
 simulated user pointed it out, however many nudges it took, even one the agent's terminal
-never accepted) and `missed` 0. The `dryheave-results` skill explains the split.
+never accepted) and `missed` 0. The `dryheave-explain-results` skill explains the split.
 
-Follow the packaged [real workflow](src/dryheave/resources/examples/real-workflow.md)
-(also written by `example write`) for complete JSON shapes and commands:
+Follow the packaged [real bench guide](src/dryheave/resources/examples/real-bench.md)
+(also written by `advanced example write`) for complete JSON shapes and commands:
 
-1. `collect scan/import/show` finds candidate log evidence; `case draft` requires
+1. `logs find` (`--root` / `--file`) and `logs show` find candidate log evidence; `case draft` requires
    an explicitly verified historical SHA. Curate phases and criteria (each with a
-   `pass_if` or a hidden `verifier`), the voice and optional `metrics`, then
-   `case validate`, `case red-green CASE --judge MODEL[@EFFORT]` and `case freeze`
+   `pass_if` or a hidden `verifier`), the voice and optional `[[after_the_run.metric]]`, then
+   `case check`, `case red-green CASE --judge MODEL[@EFFORT]` and `case freeze`
    before agent spend. Inspect the red/green record with `case red-green --show
-   RED_GREEN_ID`; `passed` requires every checked criterion unmet on red and met
+   RED_GREEN_ID`; `passed` requires every checked criterion not met on red and met
    on green. The three default rubrics (`code-quality`,
    `codebase-consistency`, `test-quality`) score quality without gating and can be
-   overridden by id or dropped via `disabled_rubrics`. See
-   [case authoring](docs/tech/authoring.md).
-2. `profile create NAME --agent codex|claude --model MODEL` freezes selected
-   inputs without a JSON spec; legacy `profile capture` remains supported.
+   overridden by id or dropped via `skip_defaults`. See
+   [case contracts](docs/tech/cases.md).
+2. `advanced profile create NAME --agent codex|claude --model MODEL` freezes selected
+   inputs without a JSON spec; legacy `advanced profile capture` remains supported.
    Both freeze explicitly selected native config, instruction,
-   skill and plugin bytes. `profile derive/diff` records one model, skill or
-   workflow change while historical inputs remain immutable.
+   skill and plugin bytes. `advanced profile derive/diff` records one model, skill or
+   label change while historical inputs remain immutable.
 3. `advanced bench-spec create DRAFT.json --name NAME` freezes a JSON draft with its
    cases, profile variants and a bounded adaptive simulated user (`advanced bench-spec
    validate` checks it first, `show` prints it).
-   `run NAME --grade` captures and grades fresh workspaces after owned cleanup
+   `advanced run NAME --grade` captures and grades fresh workspaces after owned cleanup
    (done checks and nudges run by default; add `--follow-ups` for the case's
-   follow-ups or `--max-done-checks 0` for a first-shot run; `run` takes no baseline);
-   `run --resume` reconciles durable
+   follow-ups or `--max-done-checks 0` for a first-shot run; `advanced run` takes no baseline);
+   `advanced run --resume` reconciles durable
    progress, and explicit retries preserve all earlier attempts.
 4. `grade` cheat-checks stopped outputs and runs hidden verifiers and optional judges.
    `report` and `compare` show counted performance, cost by role and total
@@ -274,30 +299,32 @@ Follow the packaged [real workflow](src/dryheave/resources/examples/real-workflo
    binds loopback on an OS-selected port, prints the URL before opening anything,
    and runs in the foreground until Ctrl-C; `--open` also launches a browser.
    The packaged page covers runs, variant groups, attempts and retries, attempt
-   detail with dialogue, patches, outcome, unaided score, the per-fact split,
+   detail with dialogue, patches, outcome, unaided score, the per-criterion split,
    criteria, metrics, the Review card, red/green check, cheat checks and judge reasoning in a Results tab (per-variant
    comparison) and a Case tab (the frozen case), plus role usage and cost.
    `report RUN_ID --html PATH` writes the same results as one self-contained
    file; several run IDs give one summary table across the runs. Inside a workspace,
-   plain `report RUN_ID` writes `reports/RUN_ID.json` and `.html`. Viewing never
+   plain `report RUN_ID` writes `reports/NAME-DATE-ID6.json` and `.html`
+   (`run-DATE-ID6` for a run without a bench name, `combined-DATE-HASH6` for several runs). Viewing never
    runs, grades or calls a model.
 7. `export/import` transports curated inputs and structured results, including each
    case's red/green summary. Raw captures, source sessions, grading artifacts and
    raw red/green verifier and judge output require explicit sensitive-class flags.
 
-A case captures one person's real workflow, not an idealized task: each phase's
+A case captures one person's real work, not an idealized task: each phase's
 `[[phase.follow_up]]` entries record the reviews, manual testing, QA and
 documentation habits they actually followed, sent in order, with every criterion
 checked automatically at each done point, until every must criterion is met or a
-budget runs out. `bench CASE --variant NAME=MODEL[@EFFORT] [--judge
-MODEL[@EFFORT]]` runs that by default. `--no-follow-ups` skips the follow-ups while done checks
-and nudges still run; `--max-done-checks 0` runs no done check at all, so the
-simulated user's done ends the attempt, for a first-shot comparison.
-`--done-check-judge MODEL[@EFFORT]` runs the done-checks with a separate model instead
-of the judge's. `bench` resumes an unfinished earlier run of the same bench,
-and the bench includes the built-in price table, so after an update that
-changes that table the same command starts and pays for a new run, while the
-earlier run stays reportable. Its JSON result's `live_config` maps each agent
+budget runs out. `bench run NAME` runs that by default. `bench create --no-follow-ups`
+records a bench that skips the follow-ups while done checks and nudges still run;
+`--max-done-checks 0` runs no done check at all, so the simulated user's done ends the
+attempt, for a first-shot comparison. `--done-check-judge MODEL[@EFFORT]` runs the
+done-checks with a separate model instead of the judge's. `bench run` resumes an
+unfinished earlier run of the same bench; when `benches/NAME.json` changed since that
+run started, it refuses and lists what changed unless `--new-run` is passed. The frozen
+bench includes the built-in price table, so after an update that changes that table an
+unfinished run is refused as changed even though the file is the same; `--new-run`
+starts a fresh run, and the earlier run stays reportable. Its JSON result's `live_config` maps each agent
 with a live snapshot in the run, `claude` and `codex`, to the manifest recorded
 in the run journal's first `live-config` event for that agent (`source`,
 `entries`, `files`, `bytes`, `tree_sha256`, `settings_sha256`,
@@ -308,7 +335,7 @@ agent, so no value carries an `agent` key. A Claude manifest also carries
 
 A variant is `NAME=[AGENT:]MODEL[@EFFORT][,-mcp:SERVER...]` with `AGENT` either
 `claude` (the default) or `codex`, so `luna-high=codex:gpt-5.6-luna@high` runs
-Codex (`--codex PATH`, default `codex`) beside Claude variants on the same case.
+Codex beside Claude variants on the same case.
 Any other letters-only prefix, such as `codx:` or `Codex:`, is refused as a
 mistyped agent; a prefix with digits, dots or dashes is read as part of a Claude
 model name instead, since a model ID such as a Bedrock
@@ -380,8 +407,9 @@ does. The launch check types each command in that form and clears it unsent, so
 it cannot show that Enter submits a `$name` mention; watch the first paid
 trial's review step.
 
-Haiku profiles omit effort. Derive Sonnet with `--model MODEL --effort low`;
-derive back to Haiku with `--clear-effort`. This is a configuration comparison,
+Haiku 4.5 profiles omit effort; Haiku 5.5 and later take `low` to `max`, Sonnet
+`low` to `high`. Derive Sonnet with `--model MODEL --effort low`; derive back to
+Haiku 4.5 with `--clear-effort`. This is a configuration comparison,
 not effort-only. Claude 2.1.278 roles use tool-disabled print mode and the
 named `CLAUDE_CODE_OAUTH_TOKEN` runtime reference; agents remain native TUI.
 Codex 0.154.0 roles remain trusted-native, not tool-free. Setup never
@@ -389,7 +417,7 @@ inspects credentials or launches models; native prompts are never auto-approved.
 
 ```sh
 dryheave doctor --agent codex --tui-test /path/to/tui-test --runtime-root rt --json
-dryheave --store bench-store run BENCH_ID --mode native \
+dryheave --store bench-store advanced run BENCH_ID --mode native \
   --tui-test /path/to/tui-test --runtime-root rt --json
 dryheave --store bench-store grade RUN_ID --json
 dryheave --store bench-store compare RUN_ID RUN_ID \
@@ -412,35 +440,42 @@ degraded view. Local processes that can
 already read the store are outside this boundary. See [viewer](docs/tech/viewer.md).
 
 `doctor` checks availability and the supported transport range without downloading,
-launching agents, inspecting config/auth state or making model calls. Inspect
-`data.ready` and each diagnostic; a successful diagnostic command can still report
-missing tools. Preflight adds exact profile argv, native roots and fidelity issues.
+launching agents, inspecting config or making model calls. `data.agents` reports
+Claude and Codex: installed (found on `PATH`) and whether a credential is visible
+(`CLAUDE_CODE_OAUTH_TOKEN` is set; Codex's `auth.json` exists), checked for
+presence only, never read; a missing one says "credential not visible to this
+process". Inspect `data.ready` and each diagnostic; a successful diagnostic command
+can still report missing tools. Preflight adds exact profile argv, native roots and fidelity issues.
 
 ## Optional operator skills
 
-The wheel bundles six agent-neutral skills: `dryheave-collect`, `dryheave-case`,
-`dryheave-results`, `dryheave-voice-profile`, `dryheave-generate-problem` and
-`dryheave-agent-profile`. They guide evidence collection, voice/task curation,
-profile setup and analysis. New CLI captures disable all six names when no
-explicit list is supplied; old frozen recipes retain their historical defaults.
+The wheel bundles six agent-neutral skills, one per step of the process:
+`dryheave-create-voice` (your voice, from your sessions), `dryheave-create-case` (find a
+session or commit, build the case, red/green check, freeze), `dryheave-run-baseline` (one
+cheap run that shows whether the case and voice hold up), `dryheave-create-bench` (what to
+compare, saved as `benches/NAME.json`), `dryheave-run-bench` (show the plan, run, open the
+viewer) and the optional `dryheave-explain-results` (read, compare, share). Each teaches every
+command `dryheave help agents` lists for it. Bench and baseline agents run with all six, and
+the six retired names, disabled unless a profile names its own list.
 
 ```sh
-dryheave skills list --json
-dryheave skills install --json
-dryheave skills install --target .agents/skills --json
-dryheave skills doctor --target .agents/skills --json
-dryheave skills update --target .agents/skills --json
-dryheave skills uninstall --target .agents/skills --json
+dryheave advanced skills list --json
+dryheave advanced skills install --json
+dryheave advanced skills install --target .agents/skills --json
+dryheave advanced skills doctor --target .agents/skills --json
+dryheave advanced skills update --target .agents/skills --json
+dryheave advanced skills uninstall --target .agents/skills --json
 ```
 
 In a workspace, `dryheave update` does the install and update for both skill
-folders at once. Installation defaults to the initialized workspace's `.agents/skills`; use
+folders at once, and removes the skills earlier versions installed under their old names
+when they are unedited; an edited one is kept and reported. Installation defaults to the initialized workspace's `.agents/skills`; use
 `--target` to select another directory your agent discovers. Optional positional
 skill names limit an operation; omission selects all six. Repeated installation
 skips matching owned skills and refuses foreign, edited or outdated collisions.
 Update/uninstall verify the per-skill ownership manifest and exact
 bytes first, refusing edited, foreign, incomplete or unsafe content. Update adds
-missing bundled skills to an existing target, including upgrades from three to six.
+missing bundled skills to an existing target.
 Symlink target
 components are rejected. Save and review a conflict manually or select a new
 target; no force mode discards it. See [skill ownership](docs/tech/skills.md).
@@ -471,6 +506,12 @@ unobserved descendants remain repeatability limits even with frozen input bytes.
 
 ## CLI and storage
 
+`dryheave --help` lists the commands you run yourself: `init`, `update`, `doctor`,
+`bench`, `view` and `clean`. `dryheave help agents` lists the commands your agent runs
+through the skills, grouped by skill with the situation each one is for.
+`dryheave advanced --help` lists debugging and recovery commands (`store`,
+`profile`, `bench-spec`, `run`, `capture`, `skills`, `example`) that no skill calls.
+
 `--store PATH` and `--json` work before or after subcommands. Store selection uses
 explicit `--store`, then the nearest `dryheave.toml` workspace, then
 `$XDG_DATA_HOME/dryheave` or `~/.local/share/dryheave`. JSON success uses `ok` and
@@ -478,23 +519,36 @@ explicit `--store`, then the nearest `dryheave.toml` workspace, then
 Help/version remain plain text. Runs announce their ID on stderr at reservation.
 
 Objects are canonical SHA-256 manifests and content-addressed blobs. Aliases point
-to immutable IDs; moving one cannot change a frozen bench. `store inspect`,
-`store verify` and `store alias` expose these contracts. Hashes detect accidental
+to immutable IDs; moving one cannot change a frozen bench. `advanced store inspect`,
+`advanced store verify` and `advanced store alias` expose these contracts. Hashes detect accidental
 changes; they are not signatures or access control. Stores and even curated
 exported inputs can contain sensitive task text and should be reviewed before sharing.
 
 Runs keep each attempt's working copies (the agent's workspace, its native profile and
 the grading workspaces) next to the journal, about 700 MB per attempt for an Xcode
-project. `store compact RUN_ID [--report DIR]` deletes the workspace, grading and
+project. `dryheave clean` deletes, for every finished run, the workspace, grading and
 regrade copies, plus the `plugins`, `skills` and `cache` directories inside the native
 profile and every `auth.json` and `.credentials.json` file or link in it (never
 a link's target), once every attempt is finished and graded and its capture and
 grading verify; the profile's session logs, file history and backups stay, and
 results, captures and evidence stay in the store, so reports, the viewer and
-regrades keep working.
-`store prune-checks` deletes failed launch-check evidence older than an hour.
+regrades keep working. It also deletes the evidence failed launch checks left behind.
+`dryheave clean RUN` cleans that run only and leaves failed launch checks alone. A run that is in use, has an unfinished
+regrade, has unfinished attempts or recorded processes not yet confirmed stopped is
+skipped and named; failed launch checks are skipped while another dryheave command (run, grade,
+red/green or launch check) holds the store's native lock. It prints what it removed and the bytes freed, and exits non-zero when a
+run fails for any other reason; with `--json` the error's `data` then holds what was
+cleaned and which items failed.
 
-Read the contracts for the [facts model](docs/tech/facts.md), [authoring](docs/tech/authoring.md),
+A workspace can be moved or copied: run journals record attempt paths relative to the
+run, so `bench run`, `grade --regrade` and `clean` work in the new place. They act only
+on paths under the current store; a process recorded under the old location is never
+stopped from the copy but reported as unresolved cleanup. `bench run` resumes a moved
+native run with the runtime folder and `tui-test` of its new workspace. A run started by
+`bench run` or `baseline` can only be resumed that way; `advanced run --resume` with
+`--runtime-root` and `--tui-test` resumes only runs started by `advanced run`.
+
+Read the contracts for the [criteria model](docs/tech/criteria.md), [cases](docs/tech/cases.md),
 [profiles](docs/tech/profiles.md), [runner](docs/tech/runner.md),
 [results and bundles](docs/tech/results.md), [drivers](docs/tech/drivers.md),
 [viewer](docs/tech/viewer.md) and [storage](docs/tech/storage.md). Design

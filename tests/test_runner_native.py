@@ -23,6 +23,7 @@ def test_native_wiring_builds_log_source_before_launch_and_preserves_plan(
     source = FakeEventSource([])
     order = []
     launched = []
+    runtimes = []
 
     class Owner:
         def publish(self, on_identities, *, force=False):
@@ -35,6 +36,7 @@ def test_native_wiring_builds_log_source_before_launch_and_preserves_plan(
             self.owner = Owner()
             self.session = "synthetic-native"
             self.runtime = runtime
+            runtimes.append(runtime)
             assert executable.name == "tui-test"
 
         def start(self, plan, environment):
@@ -83,7 +85,7 @@ def test_native_wiring_builds_log_source_before_launch_and_preserves_plan(
     assert plan == captured.launch_plan
     assert environment["CODEX_HOME"] == plan.config_roots["config"]
     assert result.attempts[0].terminal_session == "synthetic-native"
-    assert Path(result.attempts[0].runtime).parent == runtime.absolute()
+    assert runtimes == [runtime.absolute() / (result.attempts[0].runtime or "")]
 
 
 @pytest.mark.integration

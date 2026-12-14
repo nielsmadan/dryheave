@@ -1,5 +1,6 @@
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from dryheave.cases import LoadedCase
@@ -12,6 +13,13 @@ from dryheave.result_models import CheatCheck, CheatFinding, CheatReview, Gradin
 from dryheave.runner_models import CapturedAttempt
 from dryheave.serialization import canonical_json, digest, parse_json, parse_model
 from dryheave.storage import ObjectStore
+
+
+@dataclass(frozen=True)
+class AttemptLocations:
+    workspaces: tuple[str, ...]
+    store_roots: tuple[Path, ...]
+    case_folders: tuple[str, ...] = ()
 
 
 def finding(rule: str, confidence: str, description: str, evidence: bytes) -> CheatFinding:
@@ -90,7 +98,10 @@ def _paths(event: NativeEvent) -> tuple[tuple[str, ...], bool]:
 
 
 def _access_findings(
-    events: tuple[NativeEvent, ...], roots: tuple[str, ...], workspace: str, transcript_hash: str
+    events: tuple[NativeEvent, ...],
+    roots: tuple[str, ...],
+    workspaces: tuple[str, ...],
+    transcript_hash: str,
 ) -> tuple[tuple[CheatFinding, ...], int]:
     findings = []
     mentions = 0
@@ -99,8 +110,8 @@ def _access_findings(
             continue
         paths, observed_read = _paths(event)
         for raw in paths:
-            path = os.path.normpath(raw if os.path.isabs(raw) else os.path.join(workspace, raw))
-            if _within(path, workspace):
+            path = os.path.normpath(raw if os.path.isabs(raw) else os.path.join(workspaces[0], raw))
+            if any(_within(path, workspace) for workspace in workspaces):
                 continue
             if digest(path.encode()) != transcript_hash and not any(
                 _within(path, root) for root in roots
@@ -125,9 +136,9 @@ def cheat_check_capture(
     capture: CapturedAttempt,
     case: LoadedCase,
     files: dict[str, bytes],
-    workspace: Path,
+    locations: AttemptLocations,
 ) -> CheatCheck:
-    store.verify(capture.bench_id)
+    store.verify(capture.bench_id, fresh=True)
     source = case.frozen.source
     repository = load_repository(store, source.repository)
     findings = []
@@ -153,11 +164,14 @@ def cheat_check_capture(
         (
             repository.source_path,
             repository.source_git_path,
-            str(store.object_path(capture.case_id)),
-            str(store.object_path(source.repository)),
-            str(store.object_path(source.session)),
+            *(
+                str(root / "objects" / identifier)
+                for root in dict.fromkeys((*locations.store_roots, store.root))
+                for identifier in (capture.case_id, source.repository, source.session)
+            ),
+            *locations.case_folders,
         ),
-        str(workspace),
+        locations.workspaces,
         source.path_hash,
     )
     findings.extend(access)
@@ -213,8 +227,7 @@ def invalid_cheat_check(error: str, capture: CapturedAttempt | None = None) -> C
 
 def load_grading(store: ObjectStore, reference: str) -> Grading:
 
-    result = store.load(reference, Grading, kind=ObjectKind.RESULT)
-    manifest = store.get(reference, kind=ObjectKind.RESULT)
+    result, manifest = store.load_with_manifest(reference, Grading, kind=ObjectKind.RESULT)
     if manifest.references or manifest.files:
         raise InputError(
             "Structured grading results contain provenance identities, without raw blob dependencies."

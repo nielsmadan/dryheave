@@ -53,7 +53,7 @@ def split_source(path: Path) -> tuple[Path, str | None]:
         return path, None
     if not database or not session_id:
         raise InputError(
-            "An OpenCode source is DATABASE#SESSION_ID; collect scan --agent opencode lists them."
+            "An OpenCode source is DATABASE#SESSION_ID; logs find --agent opencode --root DIRECTORY lists them."
         )
     return Path(database), session_id
 
@@ -504,7 +504,7 @@ def parse(path: Path, limits: ImportLimits | None = None) -> Session:
         if session_id is None:
             raise InputError(
                 f"{database} is an OpenCode database; pass DATABASE#SESSION_ID, "
-                "which collect scan --agent opencode --root DIRECTORY lists."
+                "which logs find --agent opencode --root DIRECTORY lists."
             )
         found = connection.execute(storage.session, (session_id,)).fetchone()
         if found is None:

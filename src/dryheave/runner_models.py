@@ -16,10 +16,14 @@ from dryheave.role_models import DialogueMessage, RoleCall
 from dryheave.saved_files_models import SavedFiles
 
 
-class RunBudget(StrictModel):
+class BudgetFigures(StrictModel):
     max_turns: int = Field(default=60, ge=1, le=1000)
     max_user_replies: int = Field(default=40, ge=1, le=100)
     max_done_checks: int = Field(default=20, ge=0, le=1000)
+
+
+class RunBudget(BudgetFigures):
+    pass
 
 
 class RunOptions(StrictModel):
@@ -29,19 +33,34 @@ class RunOptions(StrictModel):
     transport: str | None = None
     follow_ups: bool = False
     budget: RunBudget = Field(default_factory=RunBudget)
-    baseline_run: RunId | None = None
+    budgets: dict[ObjectId, RunBudget] = Field(default_factory=dict)
+    baseline_runs: dict[ObjectId, RunId] = Field(default_factory=dict)
+    baseline_of: ObjectId | None = None
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
         if not self.follow_ups:
             value.pop("follow_ups", None)
-        if self.baseline_run is None:
-            value.pop("baseline_run", None)
+        for name in ("budgets", "baseline_runs"):
+            if not getattr(self, name):
+                value.pop(name, None)
+        if self.baseline_of is None:
+            value.pop("baseline_of", None)
         return value
+
+    def for_case(self, case_id: str) -> "RunOptions":
+        return self.model_copy(update={"budget": self.budgets.get(case_id, self.budget)})
 
 
 MAX_OWNED_PER_EVENT = 1024
+
+
+class RunLocation(StrictModel):
+    store_root: str = Field(min_length=1)
+    case_folders: tuple[str, ...] = ()
+    runtime_root: str | None = None
+    transport: str | None = None
 
 
 class OwnedProcesses(StrictModel):
@@ -87,7 +106,8 @@ class AttemptState(StrictModel):
     stage: TrialStage = TrialStage.RESERVED
     created_at: AwareDatetime
     workspace: str
-    runtime: str | None = None
+    runtime: Name | None = None
+    runtime_parent: str | None = None
     terminal_session: str | None = None
     launch_plan: LaunchPlan | None = None
     launch_attempted: bool = False

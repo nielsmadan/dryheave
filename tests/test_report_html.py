@@ -1,6 +1,8 @@
 import re
 from datetime import UTC, datetime
 
+import pytest
+
 from dryheave.case_file import Limits
 from dryheave.models import CommandSpec, TokenUsage
 from dryheave.report_html import DASH, render_report_html
@@ -8,9 +10,9 @@ from dryheave.report_models import AttemptReport, ModelSetup, RunReport, RunSetu
 from dryheave.reports import group_metrics, with_derived
 from dryheave.result_models import (
     CheatCheck,
+    CriterionAccount,
+    CriterionProgress,
     CriterionResult,
-    FactAccount,
-    FactProgress,
     FeedbackOutcome,
     Grading,
     MetricsResult,
@@ -145,7 +147,7 @@ def _case_page(title: str = "Case title") -> CaseView:
     )
 
 
-def _fact(key: str = "right-view", verdict: str = "met") -> CriterionResult:
+def _criterion(key: str = "right-view", verdict: str = "met") -> CriterionResult:
     return CriterionResult(
         criterion_id=key,
         phase="fix",
@@ -160,8 +162,8 @@ def _fact(key: str = "right-view", verdict: str = "met") -> CriterionResult:
 
 def _account(
     key: str = "right-view", unaided_score: float = 0.75, nudge_rounds: int = 0
-) -> FactAccount:
-    return FactAccount(
+) -> CriterionAccount:
+    return CriterionAccount(
         unaided_score=unaided_score,
         user_replies=1,
         nudge_rounds=nudge_rounds,
@@ -169,8 +171,8 @@ def _account(
         nudge_rounds_by_phase=(
             PhaseNudgeRounds(phase="fix", rounds=nudge_rounds, criterion_ids=(key,)),
         ),
-        facts=(
-            FactProgress(
+        criteria=(
+            CriterionProgress(
                 criterion_id=key,
                 must=True,
                 phase="fix",
@@ -194,7 +196,7 @@ def _build_report(verdict: str = "met") -> RunReport:
                 outcome="pass",
                 score=0.8,
             ),
-            _fact(verdict=verdict),
+            _criterion(verdict=verdict),
         ),
         other_problems=("The empty state shows no message.",),
         metrics=(
@@ -208,7 +210,7 @@ def _build_report(verdict: str = "met") -> RunReport:
                 ),
             ),
         ),
-        fact_account=_account(),
+        criterion_account=_account(),
     )
     attempts = (_attempt("attempt-1", result),)
     groups = group_metrics(attempts)
@@ -234,19 +236,19 @@ def test_render_report_html_has_no_script_and_no_external_resource_references() 
         assert match.group(1).startswith("#") or match.group(1) == ""
 
 
-def test_render_report_html_shows_backend_derived_facts_and_counting() -> None:
+def test_render_report_html_shows_backend_derived_credit_and_counting() -> None:
     html = render_report_html([(_build_report(), None)], {CASE_ID: _case_page()})
-    facts = html[html.index("<h2>Facts</h2>") :]
+    criteria = html[html.index("<h2>Credit by criterion</h2>") :]
     assert (
         f"<td>{CASE_ID}</td><td>right-view</td><td>must</td><td>fix</td><td>met 1/1 · "
         "unprompted 0, mentioned 1, nudged 0, missed 0"
-    ) in facts
-    assert "right first time met 0.0%" in facts
-    assert "<td>Unaided score</td><td>n=1 · min 0.75" in facts
-    assert "<td>Other problems</td><td>1</td>" in facts
+    ) in criteria
+    assert "right first time met 0.0%" in criteria
+    assert "<td>Unaided score</td><td>n=1 · min 0.75" in criteria
+    assert "<td>Other problems</td><td>1</td>" in criteria
     assert "<dt>Nudge rounds by phase</dt><dd>fix: 0 rounds (right-view)</dd>" in html
     assert "<li>The empty state shows no message.</li>" in html
-    assert "<td>right-view</td><td>met</td><td>mentioned</td><td>0</td><td>unmet</td>" in html
+    assert "<td>right-view</td><td>met</td><td>mentioned</td><td>0</td><td>not met</td>" in html
     assert "<td>finished</td><td>unknown</td><td>pass</td><td>counted</td>" in html
     assert "cost kinds none · model basis none · currencies unrecorded" in html
 
@@ -286,7 +288,7 @@ def test_render_report_html_escapes_hostile_values_across_interpolation_paths() 
         evidence_hash=None,
         error=None,
     )
-    fact = CriterionResult.model_construct(
+    judged = CriterionResult.model_construct(
         criterion_id=hostile,
         phase="fix",
         must=True,
@@ -306,7 +308,7 @@ def test_render_report_html_escapes_hostile_values_across_interpolation_paths() 
         outcome="completed",
         values=(MetricValue(metric_id="tests_passed", label=hostile, value=1),),
     )
-    result = _grading(criteria=(criterion, fact), metrics=(metric,))
+    result = _grading(criteria=(criterion, judged), metrics=(metric,))
     attempt = AttemptReport.model_construct(
         attempt_id=hostile,
         trial_id=hostile,
@@ -373,9 +375,9 @@ def _variant_attempt(attempt_id: str, variant: str) -> AttemptReport:
             CriterionResult(
                 criterion_id="code-quality", phase=None, must=False, source="rubric", outcome="pass"
             ),
-            _fact(),
+            _criterion(),
         ),
-        fact_account=_account(),
+        criterion_account=_account(),
     )
     return AttemptReport(
         attempt_id=attempt_id,
@@ -388,7 +390,7 @@ def _variant_attempt(attempt_id: str, variant: str) -> AttemptReport:
     )
 
 
-def test_render_report_html_contains_each_variant_column_and_fact_row() -> None:
+def test_render_report_html_contains_each_variant_column_and_criterion_row() -> None:
     attempts = (
         _variant_attempt("attempt-1", "base"),
         _variant_attempt("attempt-2", "treatment"),
@@ -421,9 +423,9 @@ def test_render_report_html_includes_reasoning_only_when_provided() -> None:
     html_without = render_report_html([(report, None)], {CASE_ID: _case_page()})
     assert "reasoning not included" in html_without
     assert "<td>code-quality</td><td>rubric</td><td>rubric</td>" in html_without
-    fact_row = re.search(r"<tr><td>right-view</td><td>judge</td>.*?</tr>", html_without)
-    assert fact_row is not None
-    assert fact_row.group(0).endswith("<td>The view shows the right branch.</td></tr>")
+    criterion_row = re.search(r"<tr><td>right-view</td><td>judge</td>.*?</tr>", html_without)
+    assert criterion_row is not None
+    assert criterion_row.group(0).endswith("<td>The view shows the right branch.</td></tr>")
     assert "the judge decided this because" not in html_without
 
     reasoning = {
@@ -464,8 +466,8 @@ def test_render_report_html_opens_with_an_agent_summary_of_outcome_and_unaided_s
             _role("simulated_user", TokenUsage(provenance="x")),
             _role("judge", TokenUsage(provenance="x")),
         ),
-        criteria=(_fact(),),
-        fact_account=_account(nudge_rounds=2),
+        criteria=(_criterion(),),
+        criterion_account=_account(nudge_rounds=2),
     )
     attempts = (_attempt("a-4ff975651a324a13893fb9edf14b4bef", result),)
     report = with_derived(
@@ -543,7 +545,7 @@ def test_render_report_html_renders_feedback_topline_cells_and_the_per_attempt_c
         accepted_turns=2,
         agent_seconds=20.0,
         feedback=feedback,
-        fact_account=_account(nudge_rounds=1),
+        criterion_account=_account(nudge_rounds=1),
     )
     attempts = (_attempt("attempt-feedback", result),)
     report = with_derived(
@@ -759,26 +761,82 @@ def test_render_report_html_shows_each_runs_own_reasoning_for_a_shared_attempt_i
     assert "after the regrade" in new_section
 
 
-def test_render_report_html_shows_the_baseline_row_with_its_budget() -> None:
+def test_render_report_html_shows_each_case_baseline_row_and_budget() -> None:
     from dryheave.report_models import BaselineVariant
     from dryheave.runner_models import RunBudget
 
     baseline = _variant_report(OLD_RUN, "a-baseline", variant="baseline")
+    case_id = "c" * 64
     report = _variant_report(NEW_RUN, "a-new").model_copy(
         update={
-            "budget": RunBudget(max_turns=11, max_user_replies=8, max_done_checks=8),
-            "baseline": BaselineVariant(
-                run_id=OLD_RUN,
-                label="baseline (n=1)",
-                budget=RunBudget(),
-                group=baseline.groups[0],
+            "budget": RunBudget(),
+            "budgets": {case_id: RunBudget(max_turns=11, max_user_replies=8, max_done_checks=8)},
+            "baselines": (
+                BaselineVariant(
+                    case_id=case_id,
+                    run_id=OLD_RUN,
+                    label="baseline (n=1)",
+                    budget=RunBudget(),
+                    group=baseline.groups[0],
+                ),
             ),
         }
     )
     html = render_report_html([(report, None)], {})
     summary = html[html.index("<h2>Summary</h2>") : html.index("<h2>Report</h2>")]
     assert (
-        '<td class="label">baseline (n=1) · baseline · budget 60 turns, 40 simulated user replies, '
-        "20 done checks</td>"
+        '<td class="label">baseline (n=1) · baseline for case cccccccc · budget 60 turns, '
+        "40 simulated user replies, 20 done checks</td>"
     ) in summary
-    assert "<dd>11 turns, 8 simulated user replies, 8 done checks</dd>" in html
+    assert (
+        "<dt>Budget for case cccccccc</dt><dd>11 turns, 8 simulated user replies, "
+        "8 done checks</dd>"
+    ) in html
+    assert (
+        f"<dt>Baseline for case cccccccc</dt><dd>baseline (n=1) from run {OLD_RUN}, budget 60 "
+        "turns, 40 simulated user replies, 20 done checks</dd>"
+    ) in html
+
+
+def test_render_report_html_says_a_case_without_a_baseline_is_untested() -> None:
+    report = _variant_report(NEW_RUN, "a-new").model_copy(update={"skipped_baselines": ("d" * 64,)})
+    html = render_report_html([(report, None)], {})
+    assert (
+        "<dt>Baseline for case dddddddd</dt><dd>No baseline: case untested, default budgets.</dd>"
+    ) in html
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason", "verdict", "mark", "words", "said"),
+    [
+        ("fail", "unmet", "unmet", "✗", "not met", "fail (not met)"),
+        ("indeterminate", "disputed", "disputed", "?", "conflicting", "no verdict (conflicting)"),
+    ],
+)
+def test_render_report_html_says_outcomes_and_verdicts_in_the_report_words(
+    outcome: str, reason: str, verdict: str, mark: str, words: str, said: str
+) -> None:
+    result = _grading(
+        outcome=outcome,
+        outcome_reason=reason,
+        counted=outcome != "indeterminate",
+        criteria=(_criterion(verdict=verdict),),
+    )
+    attempts = (_attempt("attempt-1", result),)
+    report = with_derived(
+        RunReport(
+            run_id="a" * 32,
+            created_at=datetime(2026, 12, 12, tzinfo=UTC),
+            bench_id="a" * 64,
+            durable_sequence=1,
+            scheduled_trials=1,
+            unstarted_trials=(),
+            input_error=None,
+            attempts=attempts,
+            groups=group_metrics(attempts),
+        )
+    )
+    html = render_report_html([(report, None)], {CASE_ID: _case_page()})
+    assert f"{mark} {words}</td>" in html
+    assert f"<dt>Outcome</dt><dd>{said}</dd>" in html
+    assert f"<td>right-view</td><td>judge</td><td>must</td><td>fail</td><td>{words}</td>" in html

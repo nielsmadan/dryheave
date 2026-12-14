@@ -13,9 +13,9 @@ from dryheave.bench_models import (
     TrialSpec,
     done_check_judge_recipe,
 )
-from dryheave.benches import inspect_bench, load_role
+from dryheave.benches import inspect_bench, load_bench, load_role
+from dryheave.criterion_metrics import credit_summary
 from dryheave.errors import DryheaveError, InputError
-from dryheave.fact_metrics import fact_group
 from dryheave.feedback_loop import follow_ups_enabled
 from dryheave.grading_inputs import load_grading_inputs, role_metrics, saved_judge_calls
 from dryheave.integrity import load_grading
@@ -49,6 +49,7 @@ from dryheave.result_models import (
     UsageCharge,
 )
 from dryheave.role_models import RoleRecipe
+from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
 from dryheave.serialization import canonical_json, digest
 from dryheave.storage import ObjectStore
@@ -206,7 +207,7 @@ def attempt_topline(item: AttemptReport, *, latest: bool) -> AttemptTopline:
     agent = _agent_role(item)
     result = item.result
     feedback = result.feedback if result else None
-    account = result.fact_account if result else None
+    account = result.criterion_account if result else None
     finished = result is not None and result.phase == "finished"
     return AttemptTopline(
         latest=latest,
@@ -267,7 +268,7 @@ def _derived_group(group: GroupMetrics, members: list[AttemptReport]) -> GroupMe
                 for role in _attempt_roles(item)
                 for record in role.records
             ),
-            "facts": fact_group(_latest_finished(members), _latest_counted(members)),
+            "credit": credit_summary(_latest_finished(members), _latest_counted(members)),
             "topline": group_topline(
                 [item.topline for item in members if item.topline and item.topline.latest]
             ),
@@ -391,7 +392,8 @@ def _group(
         criteria=_criteria_summary(latest_counted),
         metrics=_metrics_summary(latest_counted),
         user_replies=distribution(
-            item.fact_account.user_replies if item.fact_account else None for item in latest_counted
+            item.criterion_account.user_replies if item.criterion_account else None
+            for item in latest_counted
         ),
         cost_by_role={role: distribution(values) for role, values in role_costs.items()},
     )
@@ -421,6 +423,20 @@ def report_run(
     journal_limit: int | None = None,
     execution: ExecutionJournal | None = None,
     baseline: bool = True,
+) -> RunReport:
+    with store.verified_once():
+        return _report_run(
+            store, reference, journal_limit=journal_limit, execution=execution, baseline=baseline
+        )
+
+
+def _report_run(
+    store: ObjectStore,
+    reference: str,
+    *,
+    journal_limit: int | None,
+    execution: ExecutionJournal | None,
+    baseline: bool,
 ) -> RunReport:
     if not re.fullmatch(r"[0-9a-f]{32}", reference):
         return with_derived(store.load(reference, RunReport, kind=ObjectKind.PORTABLE_REPORT))
@@ -507,49 +523,94 @@ def report_run(
             groups=group_metrics(
                 tuple(rows), scheduled, execution.options.mode if execution.options else "pending"
             ),
+            bench_name=bench.name if bench is not None and bench.bench_file else None,
             budget=execution.options.budget if execution.options else None,
-            baseline=_baseline(store, bench, execution) if baseline else None,
+            budgets=execution.options.budgets if execution.options else {},
+            baselines=_baselines(store, bench, execution) if baseline else (),
+            skipped_baselines=_skipped_baselines(bench, execution.options),
         )
     )
 
 
-def identities(bench: FrozenBench, follow_ups: bool) -> tuple[object, ...]:
-    return (
-        sorted(bench.case_ids),
-        bench.simulated_user_id,
-        bench.scoring_id,
-        follow_ups,
+def _done_check_judge(store: ObjectStore, bench: FrozenBench) -> RoleRecipe | None:
+    return done_check_judge_recipe(
+        load_role(store, bench.scoring_id, ScoringConfig, ObjectKind.SCORING)
     )
 
 
-def _baseline(
-    store: ObjectStore, bench: FrozenBench | None, execution: ExecutionJournal
+def baseline_differences(
+    store: ObjectStore,
+    baseline: ExecutionJournal,
+    bench: FrozenBench,
+    case_id: str,
+    *,
+    follow_ups: bool | None,
+) -> tuple[str, ...]:
+    options = baseline.options
+    baseline_bench = load_bench(store, baseline.journal.metadata.bench_id)
+    checks = (
+        ("case", options is not None and options.baseline_of == case_id),
+        ("case", baseline_bench.case_ids == (case_id,)),
+        ("simulated user", baseline_bench.simulated_user_id == bench.simulated_user_id),
+        (
+            "done-check judge",
+            _done_check_judge(store, baseline_bench) == _done_check_judge(store, bench),
+        ),
+        (
+            "follow-up setting",
+            follow_ups is None
+            or (options is not None and follow_ups_enabled(options) == follow_ups),
+        ),
+    )
+    return tuple(dict.fromkeys(name for name, same in checks if not same))
+
+
+def _baseline_row(
+    store: ObjectStore, bench: FrozenBench, options: RunOptions, case_id: str, run_id: str
 ) -> BaselineVariant | None:
-    options = execution.options
-    if bench is None or options is None or options.baseline_run is None:
-        return None
     try:
-        baseline = ExecutionJournal(RunStore(store.root).inspect(options.baseline_run))
+        baseline = ExecutionJournal(RunStore(store.root).inspect(run_id))
+        if baseline_differences(
+            store,
+            baseline,
+            bench,
+            case_id,
+            follow_ups=None,
+        ):
+            return None
     except (DryheaveError, OSError):
         return None
-    baseline_bench, _ = inspect_bench(store, baseline.journal.metadata.bench_id)
-    if (
-        baseline_bench is None
-        or baseline.options is None
-        or identities(baseline_bench, follow_ups_enabled(baseline.options))
-        != identities(bench, follow_ups_enabled(options))
-    ):
-        return None
-    report = report_run(store, options.baseline_run, execution=baseline, baseline=False)
+    report = report_run(store, run_id, execution=baseline, baseline=False)
     group = next(iter(report.groups), None)
-    if group is None or len(report.groups) != 1:
+    if group is None or len(report.groups) != 1 or baseline.options is None:
         return None
     return BaselineVariant(
+        case_id=case_id,
         run_id=report.run_id,
         label=f"{group.variant} (n={group.attempts})",
         budget=baseline.options.budget,
         group=group,
     )
+
+
+def _baselines(
+    store: ObjectStore, bench: FrozenBench | None, execution: ExecutionJournal
+) -> tuple[BaselineVariant, ...]:
+    options = execution.options
+    if bench is None or options is None:
+        return ()
+    rows = (
+        _baseline_row(store, bench, options, case_id, options.baseline_runs[case_id])
+        for case_id in bench.case_ids
+        if case_id in options.baseline_runs
+    )
+    return tuple(row for row in rows if row is not None)
+
+
+def _skipped_baselines(bench: FrozenBench | None, options: RunOptions | None) -> tuple[str, ...]:
+    if bench is None or options is None or not bench.bench_file:
+        return ()
+    return tuple(case_id for case_id in bench.case_ids if case_id not in options.baseline_runs)
 
 
 def _recipe_setup(recipe: RoleRecipe | None) -> ModelSetup:
@@ -692,8 +753,9 @@ def compare_runs(
         raise InputError("Select both comparison variants, or neither.")
     before_reference = before if re.fullmatch(r"[0-9a-f]{32}", before) else store.resolve(before)
     after_reference = after if re.fullmatch(r"[0-9a-f]{32}", after) else store.resolve(after)
-    left = report_run(store, before_reference, journal_limit=journal_limit)
-    right = report_run(store, after_reference, journal_limit=journal_limit)
+    with store.verified_once():
+        left = report_run(store, before_reference, journal_limit=journal_limit)
+        right = report_run(store, after_reference, journal_limit=journal_limit)
     earlier, later = _pairs(left, before_variant), _pairs(right, after_variant)
     signatures_known = left.compatibility_id is not None and right.compatibility_id is not None
     incompatible = (
@@ -724,8 +786,8 @@ def compare_runs(
             continue
         if first.case_id is None or first.repetition is None:
             raise InputError("Pair identities are incomplete.")
-        criteria = {item.criterion_id: item.outcome for item in first.criteria}
-        facts = {item.criterion_id: item.verdict for item in first.criteria if item.verdict}
+        outcomes = {item.criterion_id: item.outcome for item in first.criteria}
+        verdicts = {item.criterion_id: item.verdict for item in first.criteria if item.verdict}
         pairs.append(
             PairChange(
                 case_id=first.case_id,
@@ -735,12 +797,12 @@ def compare_runs(
                 before_outcome=first.outcome,
                 after_outcome=second.outcome,
                 criterion_changes={
-                    item.criterion_id: (criteria[item.criterion_id], item.outcome)
+                    item.criterion_id: (outcomes[item.criterion_id], item.outcome)
                     for item in second.criteria
-                    if item.criterion_id in criteria
+                    if item.criterion_id in outcomes
                 },
-                fact_changes={
-                    item.criterion_id: (facts.get(item.criterion_id, "missing"), item.verdict)
+                verdict_changes={
+                    item.criterion_id: (verdicts.get(item.criterion_id, "missing"), item.verdict)
                     for item in second.criteria
                     if item.verdict
                 },

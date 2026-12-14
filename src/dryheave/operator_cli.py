@@ -9,7 +9,8 @@ from dryheave.commands import CommandRegistry
 from dryheave.doctor import runtime_doctor
 from dryheave.errors import ConflictError, PathError
 from dryheave.filesystem import atomic_write, directory_fd
-from dryheave.skills import SKILL_NAMES, list_skills, manage_skills
+from dryheave.skill_names import SKILL_NAMES
+from dryheave.skills import list_skills, manage_skills
 from dryheave.storage import ObjectStore
 from dryheave.workspaces import initialized_workspace
 
@@ -24,7 +25,12 @@ def _manage(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValu
 
 
 def _doctor(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValue]:
-    return runtime_doctor(args.tui_test, agent=args.agent, runtime_root=args.runtime_root)
+    return runtime_doctor(
+        args.tui_test,
+        environment=os.environ,
+        agent=args.agent,
+        runtime_root=args.runtime_root,
+    )
 
 
 def _example(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValue]:
@@ -36,15 +42,17 @@ def _example(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonVal
             os.mkdir(destination.name, mode=0o700, dir_fd=parent)
         except FileExistsError as error:
             raise ConflictError(f"Select a fresh example directory: {destination}") from error
-    for name in ("offline_demo.py", "real-workflow.md"):
+    for name in ("offline_demo.py", "real-bench.md"):
         content = files("dryheave").joinpath("resources", "examples", name).read_bytes()
         atomic_write(destination / name, content, replace=False)
-    return {"path": str(destination), "files": ["offline_demo.py", "real-workflow.md"]}
+    return {"path": str(destination), "files": ["offline_demo.py", "real-bench.md"]}
 
 
 def register_operators(registry: CommandRegistry) -> None:
     parser = registry.add(
-        "skills", help_text="Manage packaged operator skills in a workspace or explicit target."
+        "skills",
+        help_text="Manage packaged operator skills in a workspace or explicit target.",
+        audiences=("advanced",),
     )
     commands = parser.add_subparsers(dest="skills_command", required=True)
     for action in ("list", "doctor", "install", "update", "uninstall"):
@@ -56,14 +64,19 @@ def register_operators(registry: CommandRegistry) -> None:
             command.add_argument("names", nargs="*", choices=SKILL_NAMES)
             registry.handler(command, _manage)
     doctor = registry.add(
-        "doctor", help_text="Check runtime tools without model calls or state discovery."
+        "doctor",
+        help_text="Check runtime tools, and whether Claude and Codex are installed with a "
+        "visible credential, without model calls or state discovery.",
+        audiences=("user",),
     )
     doctor.add_argument("--tui-test", default="tui-test")
     doctor.add_argument("--agent", choices=["codex", "claude"])
     doctor.add_argument("--runtime-root", type=Path)
     registry.handler(doctor, _doctor)
     example = registry.add(
-        "example", help_text="Copy installed public CLI examples to a fresh directory."
+        "example",
+        help_text="Copy installed public CLI examples to a fresh directory.",
+        audiences=("advanced",),
     )
     actions = example.add_subparsers(dest="example_command", required=True)
     write = actions.add_parser("write")

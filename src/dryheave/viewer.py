@@ -722,8 +722,7 @@ class ViewerService:
         return ReviewView(attempt_id=attempt_id, status="ok", lanes=review_lanes(material))
 
     def _frozen_case_for_view(self, store: ObjectStore, case_id: str) -> LoadedCase:
-        case = store.load(case_id, FrozenCase, kind=ObjectKind.CASE)
-        manifest = store.get(case_id, kind=ObjectKind.CASE)
+        case, manifest = store.load_with_manifest(case_id, FrozenCase, kind=ObjectKind.CASE)
         if manifest.references != case_references(case):
             raise InputError("Frozen case reference closure does not match its runtime inputs.")
         if tuple(sorted(manifest.files)) != case.files:
@@ -734,13 +733,14 @@ class ViewerService:
         if not re.fullmatch(OBJECT_ID_PATTERN, case_id):
             raise InputError("Expected a lowercase SHA-256 case ID.")
         bounded = ObjectStore(self.store.root, read_budget=self.max_detail_bytes)
-        case = self._frozen_case_for_view(bounded, case_id)
-        frozen = case.frozen
+        with bounded.verified_once():
+            case = self._frozen_case_for_view(bounded, case_id)
+            frozen = case.frozen
+            try:
+                starting_commit = load_repository(bounded, frozen.source.repository).commit
+            except DryheaveError:
+                starting_commit = None
         content = frozen.case
-        try:
-            starting_commit = load_repository(bounded, frozen.source.repository).commit
-        except DryheaveError:
-            starting_commit = None
         return CaseView(
             case_id=case_id,
             title=content.title,

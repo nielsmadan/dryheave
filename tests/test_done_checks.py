@@ -228,7 +228,7 @@ def test_unclear_or_unevidenced_judgment_is_judged_once_more_alone(fixture, judg
 
 
 @pytest.mark.integration
-def test_a_second_look_settles_an_unclear_fact(fixture):
+def test_a_second_look_settles_an_unclear_criterion(fixture):
     fixture.respond(
         {"judgments": [judgment("observable", "unclear")]},
         {"judgments": [judgment("observable", "fail", "Hello and the name run together.")]},
@@ -239,7 +239,7 @@ def test_a_second_look_settles_an_unclear_fact(fixture):
 
 
 @pytest.mark.integration
-def test_a_failed_second_look_leaves_the_fact_unclear(fixture):
+def test_a_failed_second_look_leaves_the_criterion_unclear(fixture):
     fixture.respond({"judgments": [judgment("observable", "unclear")]}, "not json")
     result = run_done_check(fixture.request("observable"))
     assert state(result) == ("completed", None)
@@ -258,7 +258,7 @@ def test_missing_judgment_is_unavailable_after_one_retry(fixture):
 
 
 @pytest.mark.integration
-def test_judged_fact_without_an_done_check_judge_is_unavailable(fixture):
+def test_judged_criterion_without_an_done_check_judge_is_unavailable(fixture):
     result = run_done_check(fixture.request("observable", recipe=None))
     assert (*state(result), result.calls) == ("unavailable", "no_done_check_judge", ())
 
@@ -326,7 +326,7 @@ def test_agent_owned_verifier_executable_is_unclear_and_never_runs(fixture, tmp_
 
 
 @pytest.mark.integration
-def test_mixed_facts_report_verifier_and_judge_verdicts_in_fact_order(fixture):
+def test_mixed_criteria_report_verifier_and_judge_verdicts_in_criterion_order(fixture):
     fixture.respond(
         {"judgments": [judgment("observable", "fail", "Hello and the name run together.")]}
     )
@@ -515,14 +515,14 @@ def test_unconfirmed_verifier_cleanup_leaves_the_private_directory_in_place(fixt
 def test_unconfirmed_judge_cleanup_leaves_the_private_directory_in_place(fixture, monkeypatch):
     from dryheave import done_checks
 
-    real = done_checks.invoke_fact_judge
+    real = done_checks.invoke_criterion_judge
 
     def forced(*args):
         call, judgments = real(*args)
         cleanup = call.cleanup.model_copy(update={"known_writers_stopped": False})
         return call.model_copy(update={"cleanup": cleanup}), judgments
 
-    monkeypatch.setattr(done_checks, "invoke_fact_judge", forced)
+    monkeypatch.setattr(done_checks, "invoke_criterion_judge", forced)
     fixture.respond({"judgments": [judgment("observable")]})
     result = run_done_check(fixture.request("observable"))
     assert state(result) == ("unavailable", "judge_cleanup_failed")

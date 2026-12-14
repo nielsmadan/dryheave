@@ -13,6 +13,7 @@ from dryheave.filesystem import (
     directory_fd,
     expand_home,
     file_lock,
+    free_path,
     publish_directory,
     read_bytes,
     read_chunks,
@@ -259,3 +260,10 @@ def test_configured_directory_falls_back_under_home(tmp_path):
     assert configured_directory({"CODEX_HOME": "~/alt"}, "CODEX_HOME", home, ".codex") == (
         home / "alt"
     )
+
+
+def test_free_path_numbers_the_first_unused_name(tmp_path):
+    assert free_path(tmp_path, "voice", ".json") == tmp_path / "voice.json"
+    (tmp_path / "voice.json").write_text("")
+    (tmp_path / "voice-2.json").write_text("")
+    assert free_path(tmp_path, "voice", ".json") == tmp_path / "voice-3.json"

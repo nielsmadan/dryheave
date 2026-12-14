@@ -9,15 +9,15 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from dryheave.case_file import Criterion, Verifier
+from dryheave.case_file import CaseFile, Criterion, Verifier
 from dryheave.cases import GradedCriterion
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.errors import LimitError
 from dryheave.models import CommandSpec
-from dryheave.verifiers import execute_check
+from dryheave.verifiers import command_problems, execute_check
 
 
-def verifier_fact(**verifier) -> GradedCriterion:
+def verifier_criterion(**verifier) -> GradedCriterion:
     marker = verifier.pop("marker")
     built = Verifier.model_validate(
         {"script": "graders/check.py", "run": (sys.executable, "{script}"), "pass_marker": marker}
@@ -44,7 +44,7 @@ def test_agent_owned_executable_is_rejected_before_execution(tmp_path):
         f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(canary)!r}).write_text('ran')\nprint('CHECKS_PASSED')\n"
     )
     executable.chmod(0o700)
-    fact = verifier_fact(
+    criterion = verifier_criterion(
         run=(str(executable), "{script}"),
         marker="CHECKS_PASSED",
     )
@@ -54,7 +54,7 @@ def test_agent_owned_executable_is_rejected_before_execution(tmp_path):
         on_identities=lambda _identities: None,
     )
     evidence = ArtifactWriter(tmp_path / "evidence", 1000000)
-    execution = execute_check(fact, workspace, hidden, evidence, context)
+    execution = execute_check(criterion, workspace, hidden, evidence, context)
     assert execution.outcome == "error"
     assert json.loads(next(evidence.root.glob("*-error.json")).read_text()) == {
         "type": "InputError",
@@ -91,7 +91,7 @@ def test_exit_codes_require_truthful_execution_evidence(
     hidden = tmp_path / "hidden"
     workspace.mkdir()
     hidden_dir(hidden).write_text(program + "\n")
-    fact = verifier_fact(
+    criterion = verifier_criterion(
         marker="CHECKS_PASSED",
         fail_marker=failure_marker,
     )
@@ -102,7 +102,7 @@ def test_exit_codes_require_truthful_execution_evidence(
         on_identities=identities.extend,
     )
     execution = execute_check(
-        fact, workspace, hidden, ArtifactWriter(tmp_path / "evidence", 1000000), context
+        criterion, workspace, hidden, ArtifactWriter(tmp_path / "evidence", 1000000), context
     )
     assert (execution.outcome, execution.execution_observed) == (outcome, observed)
     if not observed:
@@ -123,7 +123,7 @@ def test_one_byte_stream_limit_remains_independent_of_evidence_budget(
     hidden = tmp_path / "hidden"
     workspace.mkdir()
     hidden_dir(hidden).write_text(f"import sys\nsys.{stream}.write('PP')\n")
-    fact = verifier_fact(marker="P")
+    criterion = verifier_criterion(marker="P")
     monkeypatch.setattr(
         verifiers,
         "verifier_command",
@@ -135,7 +135,7 @@ def test_one_byte_stream_limit_remains_independent_of_evidence_budget(
         cancelled=threading.Event(), original_workspace=None, on_identities=lambda _identities: None
     )
     evidence = ArtifactWriter(tmp_path / "evidence", 65536)
-    execution = execute_check(fact, workspace, hidden, evidence, context)
+    execution = execute_check(criterion, workspace, hidden, evidence, context)
     assert execution.outcome == "error"
     assert execution.process_outcome == "output_limit"
     assert (evidence.root / (stream + ".bin")).read_bytes() == b"P"
@@ -154,7 +154,7 @@ def test_failed_pre_stop_publish_still_stops_the_owned_child(tmp_path):
         "time.sleep(.3)\n"
         "print(child.pid, 'CHECKS_PASSED')\n"
     )
-    fact = verifier_fact(
+    criterion = verifier_criterion(
         marker="CHECKS_PASSED",
     )
     parent: list[psutil.Process] = []
@@ -173,7 +173,7 @@ def test_failed_pre_stop_publish_still_stops_the_owned_child(tmp_path):
         cancelled=threading.Event(), original_workspace=None, on_identities=on_identities
     )
     evidence = ArtifactWriter(tmp_path / "evidence", 1000000)
-    execution = execute_check(fact, workspace, hidden, evidence, context)
+    execution = execute_check(criterion, workspace, hidden, evidence, context)
     child = int((evidence.root / "stdout.bin").read_text().split()[0])
     try:
         assert child in failed[0]
@@ -199,7 +199,7 @@ def test_execute_check_stops_the_verifier_at_its_deadline(tmp_path):
     workspace, hidden = tmp_path / "workspace", tmp_path / "hidden"
     workspace.mkdir()
     hidden_dir(hidden).write_text('import time\ntime.sleep(30)\nprint("CHECKS_PASSED")\n')
-    fact = verifier_fact(
+    criterion = verifier_criterion(
         marker="CHECKS_PASSED",
     )
     context = SimpleNamespace(
@@ -207,7 +207,7 @@ def test_execute_check_stops_the_verifier_at_its_deadline(tmp_path):
     )
     started = time.monotonic()
     execution = execute_check(
-        fact,
+        criterion,
         workspace,
         hidden,
         ArtifactWriter(tmp_path / "evidence", 1000000),
@@ -223,7 +223,7 @@ def test_execute_check_stops_the_verifier_at_its_deadline(tmp_path):
 
 
 @pytest.mark.integration
-def test_check_snapshot_materializes_captured_files_into_a_fresh_final_copy(tmp_path):
+def test_check_snapshot_materializes_saved_files_into_a_fresh_final_copy(tmp_path):
     from dryheave.errors import InputError
     from dryheave.saved_files_models import SavedFile, SavedFiles
     from dryheave.serialization import digest
@@ -244,24 +244,24 @@ def test_check_snapshot_materializes_captured_files_into_a_fresh_final_copy(tmp_
         complete=True,
         git_complete=True,
     )
-    fact = verifier_fact(
+    criterion = verifier_criterion(
         marker="CHECKS_PASSED",
     )
     context = VerifierContext(
         store=None,
         case=SimpleNamespace(frozen=SimpleNamespace(files=("graders/check.py",))),
         blobs={"workspace/greet.txt": greeting, "graders/check.py": content},
-        root=tmp_path / "inspection",
+        root=tmp_path / "grading",
         original_workspace=tmp_path / "live",
         on_identities=lambda _identities: None,
         cancelled=threading.Event(),
     )
-    execution, evidence = check_snapshot(context, fact, snapshot, time.monotonic() + 30)
+    execution, evidence = check_snapshot(context, criterion, snapshot, time.monotonic() + 30)
     assert (execution.outcome, execution.execution_observed) == ("pass", True)
-    assert evidence == tmp_path / "inspection/criteria/check/final/check-evidence"
+    assert evidence == tmp_path / "grading/criteria/check/final/check-evidence"
     assert json.loads((evidence / "result.json").read_text())["outcome"] == "pass"
     with pytest.raises(InputError, match="fresh directory"):
-        check_snapshot(context, fact, snapshot, time.monotonic() + 30)
+        check_snapshot(context, criterion, snapshot, time.monotonic() + 30)
 
 
 def test_run_copy_keeps_cleanup_failure_precedence_over_a_later_hidden_file_change(
@@ -275,22 +275,78 @@ def test_run_copy_keeps_cleanup_failure_precedence_over_a_later_hidden_file_chan
         store=None,
         case=SimpleNamespace(frozen=SimpleNamespace(files=("graders/check.py",))),
         blobs={"graders/check.py": b"print('CHECKS_PASSED')\n"},
-        root=tmp_path / "inspection",
+        root=tmp_path / "grading",
         original_workspace=None,
         on_identities=lambda _identities: None,
         cancelled=threading.Event(),
     )
-    fact = verifier_fact(
+    criterion = verifier_criterion(
         marker="CHECKS_PASSED",
     )
 
-    def forced_execute_check(fact, workspace, hidden, artifacts, context, deadline=None):
+    def forced_execute_check(criterion, workspace, hidden, artifacts, context, deadline=None):
         (hidden / "graders" / "check.py").write_text("tampered\n")
         return CheckExecution(outcome="error", error="verifier_cleanup_failed")
 
     monkeypatch.setattr(verifiers, "execute_check", forced_execute_check)
     artifacts = ArtifactWriter(context.root / "evidence", 1_000_000)
     execution = _run_copy(
-        context, fact, context.root, artifacts, lambda workspace: workspace.mkdir(), None
+        context, criterion, context.root, artifacts, lambda workspace: workspace.mkdir(), None
     )
     assert (execution.outcome, execution.error) == ("error", "verifier_cleanup_failed")
+
+
+def preflight_case(*criteria, metrics=()):
+    return CaseFile.model_validate_json(
+        json.dumps(
+            {
+                "title": "Greeting",
+                "voice": "user",
+                "start": {"starting_commit": "a" * 40, "opening_prompt": "Fix the greeting."},
+                "phase": [{"name": "fix", "criterion": list(criteria)}],
+                "after_the_run": {"metric": list(metrics)},
+            }
+        )
+    )
+
+
+def verified(identifier, run, script="graders/check.py"):
+    return {
+        "id": identifier,
+        "must": True,
+        "user_knows": "Use a comma after Hello.",
+        "verifier": {"script": script, "run": run, "pass_marker": "OK"},
+    }
+
+
+def test_command_preflight_names_each_untrusted_command_without_touching_scripts(tmp_path):
+    graders = tmp_path / "graders"
+    graders.mkdir()
+    for name in ("check.py", "direct.py", "size.py"):
+        (graders / name).write_text("print('OK')\n")
+        (graders / name).chmod(0o644)
+    case = preflight_case(
+        verified("trusted", [sys.executable, "{script}"]),
+        verified("direct", ["{script}"], "graders/direct.py"),
+        verified("missing", ["no-such-runner-for-dryheave", "{script}"]),
+        metrics=[
+            {
+                "id": "size",
+                "measures": "Counts the lines of the greeting module.",
+                "script": "graders/size.py",
+                "run": ["tools/python", "{script}"],
+            }
+        ],
+    )
+    assert command_problems(case, tmp_path) == [
+        "case.toml: criterion missing: Trusted verifier executable is unavailable.",
+        (
+            "case.toml: metric size: Verifier executable must be an absolute trusted path or a "
+            "system executable name."
+        ),
+    ]
+    assert {path.name: path.stat().st_mode & 0o777 for path in graders.iterdir()} == {
+        "check.py": 0o644,
+        "direct.py": 0o644,
+        "size.py": 0o644,
+    }

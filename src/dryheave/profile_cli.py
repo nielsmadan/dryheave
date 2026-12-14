@@ -14,16 +14,11 @@ from dryheave.profile_models import CaptureSpec, DeriveSpec
 from dryheave.profiles import capture_profile, derive_profile, diff_profiles, load_profile
 from dryheave.serialization import parse_json, parse_model
 from dryheave.setup_helpers import capture_arguments, selected_capture
-from dryheave.skills import SKILL_NAMES
 from dryheave.storage import ObjectStore
 
 
 def _capture(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
     spec = parse_model(read_bytes(args.spec, limit=4 * 1024 * 1024), CaptureSpec)
-    if "disabled_skill_names" not in spec.recipe.model_fields_set:
-        spec = spec.model_copy(
-            update={"recipe": spec.recipe.model_copy(update={"disabled_skill_names": SKILL_NAMES})}
-        )
     if args.agent and args.agent != spec.recipe.agent.value:
         raise InputError(
             "Selected agent does not match the capture recipe; translation is unsupported."
@@ -33,7 +28,7 @@ def _capture(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValu
         store.set_alias(args.name, identifier, replace=args.replace_alias)
     return {
         "id": identifier,
-        "next": f"Inspect frozen inputs with profile inspect {identifier}; prepare an exact native launch with profile preflight.",
+        "next": f"Inspect frozen inputs with advanced profile inspect {identifier}; prepare an exact native launch with advanced profile preflight.",
     }
 
 
@@ -50,7 +45,7 @@ def _create(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue
         "id": identifier,
         "name": args.name,
         "issues": [item.model_dump(mode="json") for item in profile.issues],
-        "next": f"Derive a comparison with dryheave profile derive {args.name} --model MODEL --name VARIANT (add --effort only for supported models, or --clear-effort). Inspect with dryheave profile diff {args.name} VARIANT; freeze with dryheave advanced bench-spec create DRAFT.json --name NAME, naming base={args.name} and changed=VARIANT as variants.",
+        "next": f"Derive a comparison with dryheave advanced profile derive {args.name} --model MODEL --name VARIANT (add --effort only for supported models, or --clear-effort). Inspect with dryheave advanced profile diff {args.name} VARIANT; freeze with dryheave advanced bench-spec create DRAFT.json --name NAME, naming base={args.name} and changed=VARIANT as variants.",
     }
 
 
@@ -81,7 +76,7 @@ def _derive(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue
     return {
         "id": identifier,
         "parent_id": store.resolve(args.reference),
-        "next": f"dryheave profile diff {args.reference} {args.name or identifier}",
+        "next": f"dryheave advanced profile diff {args.reference} {args.name or identifier}",
     }
 
 
@@ -114,6 +109,7 @@ def register_profiles(registry: CommandRegistry) -> None:
     parser = registry.add(
         "profile",
         help_text="Freeze selected native agent settings and prepare explicit launch plans.",
+        audiences=("advanced",),
     )
     commands = parser.add_subparsers(dest="profile_command", required=True)
     create = commands.add_parser(

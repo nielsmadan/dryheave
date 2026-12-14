@@ -1,15 +1,20 @@
-import json
 import os
 import shutil
-import time
 
 import pytest
 
 from conftest import HOST
 from dryheave.benches import create_bench
-from dryheave.cli import main
-from dryheave.compaction import WORKING_DIRECTORIES, compact_run, prune_checks
-from dryheave.errors import InputError, LockBusyError
+from dryheave.compaction import (
+    SKIP_LOCK_BUSY,
+    SKIP_OPEN_REGRADE,
+    SKIP_UNFINISHED,
+    SKIP_UNRESOLVED,
+    WORKING_DIRECTORIES,
+    compact_run,
+    prune_failed_launches,
+)
+from dryheave.errors import InputError
 from dryheave.grading import grade_run, regrade_run
 from dryheave.journals import RunStore
 from dryheave.reports import report_run
@@ -78,10 +83,53 @@ def test_compaction_removes_working_copies_and_keeps_results_viewable_and_regrad
     attempt_id = before.attempts[0].attempt_id
     assert ViewerService(store).dialogue("run", run_id, attempt_id).status == "ok"
     journal = RunStore(store.root).inspect(run_id)
-    (event,) = [event for event in journal.events if event.event == "compacted"]
+    intent, event = [
+        event for event in journal.events if event.event in {"compaction-intent", "compacted"}
+    ]
+    assert (intent.event, event.event) == ("compaction-intent", "compacted")
+    assert intent.data["removed"] == list(compaction.removed)
     assert event.data["bytes_freed"] == compaction.bytes_freed
     _, regraded = regrade_run(store, run_id)
     assert len(regraded) == 1
+
+
+@pytest.mark.integration
+def test_compacting_again_removes_nothing_and_journals_nothing(store, graded_run):
+    first = compact_run(store, graded_run.run_id)
+    sequence = RunStore(store.root).inspect(graded_run.run_id).sequence
+
+    again = compact_run(store, graded_run.run_id)
+
+    assert first.removed
+    assert (again.removed, again.bytes_freed, again.skipped) == ((), 0, None)
+    assert RunStore(store.root).inspect(graded_run.run_id).sequence == sequence
+
+
+def corrupt_capture(store, run_id):
+    (attempt,) = report_run(store, run_id).attempts
+    blob = next(iter(store.get(attempt.capture_id).files.values()))
+    (store.object_path(attempt.capture_id) / "blobs" / blob).write_bytes(b"corrupt")
+
+
+@pytest.mark.integration
+def test_compaction_refuses_a_run_whose_retained_capture_does_not_verify(store, graded_run):
+    corrupt_capture(store, graded_run.run_id)
+
+    with pytest.raises(InputError, match="has a retained object that does not verify"):
+        compact_run(store, graded_run.run_id)
+
+    (root,) = attempt_roots(store, graded_run.run_id)
+    assert (root / "workspace").is_dir()
+
+
+@pytest.mark.integration
+def test_compacting_again_returns_before_verifying_retained_objects(store, graded_run):
+    compact_run(store, graded_run.run_id)
+    corrupt_capture(store, graded_run.run_id)
+
+    again = compact_run(store, graded_run.run_id)
+
+    assert (again.attempts, again.removed, again.skipped) == (1, (), None)
 
 
 @pytest.mark.integration
@@ -178,45 +226,64 @@ def test_compaction_refuses_a_symlinked_attempt_directory(
 
 
 @pytest.mark.integration
-def test_compaction_refuses_a_captured_run_that_is_not_graded(store, graded_benchmark):
+def test_compaction_skips_a_captured_run_that_is_not_graded(store, graded_benchmark):
     run_id = offline_run(store, graded_benchmark)
-    with pytest.raises(InputError, match="not graded"):
-        compact_run(store, run_id)
+    assert compact_run(store, run_id).skipped == SKIP_UNFINISHED
     (root,) = attempt_roots(store, run_id)
     assert (root / "workspace").is_dir()
 
 
 @pytest.mark.integration
-def test_compaction_refuses_a_run_whose_lock_is_held(store, graded_benchmark):
-    run_id = offline_run(store, graded_benchmark)
-    grade_run(store, run_id)
-    with RunStore(store.root).open(run_id), pytest.raises(LockBusyError):
-        compact_run(store, run_id)
-    (root,) = attempt_roots(store, run_id)
+def test_compaction_skips_a_run_whose_lock_is_held(store, graded_run):
+    with RunStore(store.root).open(graded_run.run_id):
+        assert compact_run(store, graded_run.run_id).skipped == SKIP_LOCK_BUSY
+    (root,) = attempt_roots(store, graded_run.run_id)
     assert (root / "workspace").is_dir()
 
 
 @pytest.mark.integration
-def test_store_compact_writes_the_report_before_compacting(store, graded_benchmark, tmp_path):
-    run_id = offline_run(store, graded_benchmark)
-    grade_run(store, run_id)
-    reports = tmp_path / "reports"
-    arguments = ["--store", str(store.root), "--json", "store", "compact", run_id]
-    assert main([*arguments, "--report", str(reports)]) == 0
-    assert json.loads((reports / f"{run_id}.json").read_bytes())["run_id"] == run_id
-    assert "<h2>Summary</h2>" in (reports / f"{run_id}.html").read_text()
+def test_compaction_skips_an_open_regrade(store, graded_run):
+    with RunStore(store.root).open(graded_run.run_id) as journal:
+        journal.append("regrade-start", {"regrade_id": "r-open"})
+    assert compact_run(store, graded_run.run_id).skipped == SKIP_OPEN_REGRADE
+    (root,) = attempt_roots(store, graded_run.run_id)
+    assert (root / "workspace").is_dir()
 
 
-def test_prune_checks_removes_only_check_evidence_older_than_the_cutoff(store):
-    now = time.time()
-    old, recent = store.root / "failed-launches" / "old", store.root / "failed-launches" / "recent"
-    for path, age in ((old, 7200), (recent, 60)):
+@pytest.mark.integration
+def test_compaction_skips_an_attempt_with_unreconciled_processes(store, graded_run):
+    attempt = graded_run.attempts[0]
+    with RunStore(store.root).open(graded_run.run_id) as journal:
+        journal.append(
+            "owned-processes",
+            {"identities": [{"pid": 999999, "created": 1.0}]},
+            trial_id=attempt.trial_id,
+            attempt_id=attempt.attempt_id,
+        )
+    assert compact_run(store, graded_run.run_id).skipped == SKIP_UNRESOLVED
+    (root,) = attempt_roots(store, graded_run.run_id)
+    assert (root / "workspace").is_dir()
+
+
+def test_prune_failed_launches_removes_every_launch_check_folder(store):
+    folders = [store.root / "failed-launches" / name for name in ("first", "second")]
+    for path in folders:
         (path / "live-config").mkdir(parents=True)
-        os.utime(path, (now - age, now - age))
-    assert prune_checks(store, now, 3600) == ("old",)
-    assert not old.exists()
-    assert recent.is_dir()
+        (path / "live-config" / "manifest.json").write_text("{}")
+
+    pruned = prune_failed_launches(store)
+
+    assert (pruned.status, pruned.removed, pruned.bytes_freed) == ("pruned", ("first", "second"), 4)
+    assert [path.exists() for path in folders] == [False, False]
 
 
-def test_prune_checks_without_a_checks_directory_removes_nothing(store):
-    assert prune_checks(store, time.time()) == ()
+def test_prune_failed_launches_is_skipped_while_the_native_lock_is_held(store):
+    folder = store.root / "failed-launches" / "in-progress"
+    folder.mkdir(parents=True)
+    with store.native_lock():
+        assert prune_failed_launches(store).status == "busy"
+    assert folder.is_dir()
+
+
+def test_prune_failed_launches_without_a_folder_removes_nothing(store):
+    assert prune_failed_launches(store).removed == ()

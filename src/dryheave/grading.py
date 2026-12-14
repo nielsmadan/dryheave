@@ -19,7 +19,6 @@ from dryheave.cases import (
     FollowUpStep,
     GradedCriterion,
     LoadedCase,
-    SavedFilesLimits,
     criterion_verifier,
     follow_ups,
     judged_criteria,
@@ -28,17 +27,17 @@ from dryheave.cases import (
     phase_criteria,
     verifier_criteria,
 )
+from dryheave.criterion_metrics import (
+    AttemptCriteria,
+    Exchange,
+    attempt_outcome,
+    attempt_reached,
+    criterion_account,
+)
 from dryheave.done_checks import snapshot_digest, verifier_judgment
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import ProcessIdentity
 from dryheave.errors import DryheaveError, InputError
-from dryheave.fact_metrics import (
-    AttemptFacts,
-    Exchange,
-    attempt_outcome,
-    attempt_reached,
-    fact_account,
-)
 from dryheave.feedback_loop import (
     DoneCheckRecord,
     done_check_records,
@@ -54,6 +53,7 @@ from dryheave.grading_inputs import (
 )
 from dryheave.grading_recovery import reconcile_grading
 from dryheave.integrity import (
+    AttemptLocations,
     cheat_check_capture,
     exclusions,
     invalid_cheat_check,
@@ -61,11 +61,11 @@ from dryheave.integrity import (
 )
 from dryheave.journals import RunStore
 from dryheave.judges import (
+    CriterionJudgment,
     DoneCheck,
-    FactJudgment,
     FinalJudgeInput,
     NudgeEvent,
-    fact_judge_recipe,
+    criterion_judge_recipe,
     final_projection,
     invoke_final_judge,
     invoke_judge,
@@ -75,12 +75,12 @@ from dryheave.judges import (
 from dryheave.models import JournalEvent, ObjectKind, StrictModel, TrialStage
 from dryheave.native_recovery import reconcile_store_ownership
 from dryheave.result_models import (
-    FACT_EVIDENCE_CHARACTERS,
+    CRITERION_EVIDENCE_CHARACTERS,
     MAX_OTHER_PROBLEMS,
     CheatReview,
+    CriterionAccount,
     CriterionResult,
     DoneCheckVerdict,
-    FactAccount,
     FeedbackOutcome,
     FinalDoneCheck,
     Grading,
@@ -99,8 +99,8 @@ from dryheave.rubrics import (
 )
 from dryheave.runner import cancellation_signals, load_capture
 from dryheave.runner_models import AttemptState, CapturedAttempt, FeedbackProgress
-from dryheave.runner_state import ExecutionJournal
-from dryheave.saved_files import IgnoreSelection, SavedFilesBuilder
+from dryheave.runner_state import ExecutionJournal, open_regrade
+from dryheave.saved_files import EVIDENCE_LIMITS, IgnoreSelection, SavedFilesBuilder
 from dryheave.serialization import canonical_json, digest, parse_model
 from dryheave.storage import ObjectStore
 from dryheave.verifiers import GradingContext, grade_verifier
@@ -108,12 +108,12 @@ from dryheave.verifiers import GradingContext, grade_verifier
 REGRADE_STAGES = frozenset(
     {TrialStage.CAPTURED, TrialStage.CHECKED, TrialStage.GRADING, TrialStage.FINISHED}
 )
-FACT_JUDGE_INTENT_EVENT = "fact-judge-intent"
-FACT_GRADE_EVENT = "fact-grade"
+CRITERION_JUDGE_INTENT_EVENT = "criterion-judge-intent"
+CRITERION_GRADE_EVENT = "criterion-grade"
 RUBRIC_INTENT_EVENT = "rubric-intent"
 
 
-class FactGrade(StrictModel):
+class CriterionGrade(StrictModel):
     criteria: tuple[CriterionResult, ...] = ()
     other_problems: tuple[str, ...] = Field(default=(), max_length=MAX_OTHER_PROBLEMS)
 
@@ -125,7 +125,7 @@ class GradedCase:
 
 
 @dataclass(frozen=True)
-class JournalFacts:
+class JournalCriteria:
     done_checks: tuple[DoneCheck, ...]
     records: tuple[DoneCheckRecord, ...]
     nudges: tuple[NudgeEvent, ...]
@@ -148,10 +148,10 @@ def _judged(inputs: GradingInputs) -> bool:
     return _has_judge(inputs.scoring)
 
 
-def _journal_facts(execution: ExecutionJournal, attempt_id: str) -> JournalFacts:
+def _journal_criteria(execution: ExecutionJournal, attempt_id: str) -> JournalCriteria:
     events = execution.journal.events
     records = done_check_records(events, attempt_id)
-    return JournalFacts(
+    return JournalCriteria(
         done_checks=tuple(record.result for record in records if record.result is not None),
         records=records,
         nudges=nudge_events(events, attempt_id),
@@ -222,15 +222,15 @@ def simulated_user_exchanges(
     )
 
 
-def _attempt_facts(
+def _attempt_criteria(
     case: LoadedCase,
     capture: CapturedAttempt,
-    journal: JournalFacts,
+    journal: JournalCriteria,
     results: tuple[CriterionResult, ...],
     *,
     with_done_checks: bool,
-) -> AttemptFacts:
-    return AttemptFacts(
+) -> AttemptCriteria:
+    return AttemptCriteria(
         case=case.frozen.case,
         results={item.criterion_id: item for item in results},
         done_checks=journal.done_checks,
@@ -240,18 +240,18 @@ def _attempt_facts(
     )
 
 
-def _fact_account(
+def _criterion_account(
     case: LoadedCase | None,
     capture: CapturedAttempt | None,
-    journal: JournalFacts,
+    journal: JournalCriteria,
     results: tuple[CriterionResult, ...],
     *,
     with_done_checks: bool,
-) -> FactAccount | None:
+) -> CriterionAccount | None:
     if case is None or capture is None:
         return None
-    return fact_account(
-        _attempt_facts(case, capture, journal, results, with_done_checks=with_done_checks)
+    return criterion_account(
+        _attempt_criteria(case, capture, journal, results, with_done_checks=with_done_checks)
     )
 
 
@@ -267,7 +267,7 @@ def feedback_outcome(
     case: CaseFile | None,
     progress: FeedbackProgress | None,
     stop_reason: str,
-    journal: JournalFacts,
+    journal: JournalCriteria,
     *,
     enabled: bool,
 ) -> FeedbackOutcome | None:
@@ -310,14 +310,14 @@ def _initial(
     state: AttemptState,
     inputs: GradingInputs,
     graded: LoadedCase | None,
-    journal: JournalFacts,
+    journal: JournalCriteria,
 ) -> Grading:
     capture, trial, bench = inputs.capture, inputs.trial, inputs.bench
     captured = _capture_case(store, inputs)
     if inputs.error is None and capture is not None and inputs.case is not None:
         try:
             cheat_check = cheat_check_capture(
-                store, capture, inputs.case, inputs.files, Path(state.workspace)
+                store, capture, inputs.case, inputs.files, _locations(execution, state, capture)
             )
         except (DryheaveError, OSError, UnicodeError) as error:
             inputs.error = str(error)
@@ -454,9 +454,32 @@ def _judge_call[T](
     return call, value
 
 
-def _roots(state: AttemptState) -> tuple[str, ...]:
-    workspace = str(Path(state.workspace))
-    return tuple(dict.fromkeys((workspace, os.path.realpath(workspace))))
+def _workspaces(
+    execution: ExecutionJournal, state: AttemptState, capture: CapturedAttempt | None
+) -> tuple[str, ...]:
+    launched = (capture.launch_plan.cwd,) if capture and capture.launch_plan else ()
+    return tuple(
+        dict.fromkeys((*launched, *(str(path) for path in execution.original_workspaces(state))))
+    )
+
+
+def _locations(
+    execution: ExecutionJournal, state: AttemptState, capture: CapturedAttempt
+) -> AttemptLocations:
+    return AttemptLocations(
+        workspaces=_workspaces(execution, state, capture),
+        store_roots=execution.store_roots(),
+        case_folders=execution.case_folders(),
+    )
+
+
+def _roots(runtime: JudgeRuntime, capture: CapturedAttempt) -> tuple[str, ...]:
+    workspaces = _workspaces(runtime.execution, runtime.state, capture)
+    return tuple(
+        dict.fromkeys(
+            root for workspace in workspaces for root in (workspace, os.path.realpath(workspace))
+        )
+    )
 
 
 def _judge(
@@ -474,7 +497,7 @@ def _judge(
         inputs.case,
         inputs.capture,
         inputs.files,
-        roots=_roots(runtime.state),
+        roots=_roots(runtime, inputs.capture),
         limit=recipe.budget.max_input_bytes,
     )
 
@@ -487,10 +510,10 @@ def _judge(
     return _judge_call(runtime, recipe, index, invoke)
 
 
-type FinalAnswer = tuple[dict[str, FactJudgment], tuple[str, ...]]
+type FinalAnswer = tuple[dict[str, CriterionJudgment], tuple[str, ...]]
 
 
-def _ask_facts(
+def _ask_criteria(
     runtime: JudgeRuntime,
     inputs: GradingInputs,
     criteria: tuple[GradedCriterion, ...],
@@ -500,13 +523,13 @@ def _ask_facts(
         raise InputError("Criterion grading requires verified case, capture and scoring inputs.")
     if inputs.scoring.judge is None:
         raise InputError("Criterion grading requires a judge.")
-    recipe = fact_judge_recipe(inputs.scoring.judge, len(criteria))
+    recipe = criterion_judge_recipe(inputs.scoring.judge, len(criteria))
     request: FinalJudgeInput = final_projection(
         inputs.case.frozen.case,
         inputs.capture,
         inputs.files,
         criteria,
-        roots=_roots(runtime.state),
+        roots=_roots(runtime, inputs.capture),
         limit=recipe.budget.max_input_bytes,
     )
 
@@ -520,7 +543,7 @@ def _ask_facts(
     return _judge_call(runtime, recipe, index, invoke)
 
 
-def _fact_result(item: GradedCriterion, judgment: FactJudgment) -> CriterionResult:
+def _criterion_result(item: GradedCriterion, judgment: CriterionJudgment) -> CriterionResult:
     return CriterionResult(
         criterion_id=item.criterion.id,
         phase=item.phase,
@@ -597,7 +620,7 @@ def _comparable_done_check(
 
 def _disagreements(
     criteria: tuple[GradedCriterion, ...],
-    judged: Mapping[str, FactJudgment],
+    judged: Mapping[str, CriterionJudgment],
     checked: Mapping[str, str],
 ) -> tuple[GradedCriterion, ...]:
     settled = {"met", "unmet"}
@@ -612,34 +635,34 @@ def _disagreements(
 
 
 def _disputed(
-    item: GradedCriterion, judgment: FactJudgment, checked: str, *, rejudged: bool
+    item: GradedCriterion, judgment: CriterionJudgment, checked: str, *, rejudged: bool
 ) -> CriterionResult:
     skipped = "" if rejudged else "re-judge skipped, judge call budget spent; "
     evidence = (
         f"{skipped}final judge {judgment.verdict}, last done check {checked}: {judgment.evidence}"
     )
-    return _fact_result(item, judgment).model_copy(
+    return _criterion_result(item, judgment).model_copy(
         update={
             "outcome": "fail",
             "verdict": "disputed",
-            "evidence": evidence[:FACT_EVIDENCE_CHARACTERS],
+            "evidence": evidence[:CRITERION_EVIDENCE_CHARACTERS],
         }
     )
 
 
-def _judge_facts(
+def _judge_criteria(
     runtime: JudgeRuntime,
     inputs: GradingInputs,
     criteria: tuple[GradedCriterion, ...],
     done_check: DoneCheck | None,
-) -> tuple[FactGrade, tuple[RoleCall, ...]]:
+) -> tuple[CriterionGrade, tuple[RoleCall, ...]]:
     recipe = inputs.scoring.judge if inputs.scoring else None
     calls: list[RoleCall] = []
 
     def ask(subset: tuple[GradedCriterion, ...]) -> FinalAnswer:
         if recipe is None or len(calls) >= recipe.budget.max_calls:
             return {}, ()
-        call, answer = _ask_facts(runtime, inputs, subset, len(calls))
+        call, answer = _ask_criteria(runtime, inputs, subset, len(calls))
         calls.append(call)
         return answer
 
@@ -665,7 +688,7 @@ def _judge_facts(
         if identifier in again and again[identifier].verdict == checked[identifier]
     }
     results = tuple(
-        _fact_result(item, agreed.get(item.criterion.id, judged[item.criterion.id]))
+        _criterion_result(item, agreed.get(item.criterion.id, judged[item.criterion.id]))
         if item.criterion.id not in contested_ids or item.criterion.id in agreed
         else _disputed(
             item,
@@ -677,7 +700,7 @@ def _judge_facts(
         if item.criterion.id in judged
     )
     return (
-        FactGrade(
+        CriterionGrade(
             criteria=results,
             other_problems=tuple(dict.fromkeys((*other_problems, *extra)))[:MAX_OTHER_PROBLEMS],
         ),
@@ -685,33 +708,33 @@ def _judge_facts(
     )
 
 
-def _fact_phase(
+def _criterion_phase(
     runtime: JudgeRuntime,
     inputs: GradingInputs,
     done_check: DoneCheck | None,
-) -> tuple[FactGrade, tuple[RoleCall, ...]]:
+) -> tuple[CriterionGrade, tuple[RoleCall, ...]]:
     execution, state = runtime.execution, runtime.state
-    saved = execution.events_for(state.attempt_id, FACT_GRADE_EVENT)
+    saved = execution.events_for(state.attempt_id, CRITERION_GRADE_EVENT)
     if saved:
-        return parse_model(canonical_json(saved[-1].data), FactGrade), ()
+        return parse_model(canonical_json(saved[-1].data), CriterionGrade), ()
     criteria = judged_criteria(inputs.case.frozen.case) if inputs.case else ()
     delivered = inputs.capture is not None and inputs.capture.accepted_turns > 0
     if (
         not criteria
         or not delivered
         or not _judged(inputs)
-        or execution.events_for(state.attempt_id, FACT_JUDGE_INTENT_EVENT)
+        or execution.events_for(state.attempt_id, CRITERION_JUDGE_INTENT_EVENT)
     ):
-        grade = FactGrade()
+        grade = CriterionGrade()
         calls: tuple[RoleCall, ...] = ()
     else:
         execution.record(
             state,
-            FACT_JUDGE_INTENT_EVENT,
+            CRITERION_JUDGE_INTENT_EVENT,
             {"criteria": [item.criterion.id for item in criteria]},
         )
-        grade, calls = _judge_facts(runtime, inputs, criteria, done_check)
-    execution.evidence(state, FACT_GRADE_EVENT, grade)
+        grade, calls = _judge_criteria(runtime, inputs, criteria, done_check)
+    execution.evidence(state, CRITERION_GRADE_EVENT, grade)
     return grade, calls
 
 
@@ -724,9 +747,9 @@ def _grade(  # noqa: PLR0913
     hidden_case_id: str | None,
     *,
     done_check: DoneCheck | None,
-) -> tuple[FactGrade, tuple[MetricsResult, ...], tuple[RoleCall, ...]]:
+) -> tuple[CriterionGrade, tuple[MetricsResult, ...], tuple[RoleCall, ...]]:
     if inputs.case is None or inputs.capture is None:
-        return FactGrade(), (), ()
+        return CriterionGrade(), (), ()
     results, calls = _saved_results(execution, state)
     root = execution.grading_root(state) / uuid4().hex
     hidden = store.read_blobs(hidden_case_id or inputs.capture.case_id)
@@ -739,7 +762,7 @@ def _grade(  # noqa: PLR0913
         inputs.case,
         inputs.files | hidden,
         root,
-        Path(state.workspace),
+        execution.workspace_path(state),
         own,
         cancelled,
         inputs.capture,
@@ -777,7 +800,7 @@ def _grade(  # noqa: PLR0913
         _save_criterion(execution, state, result)
     metrics = _measure(execution, state, inputs.case, context)
     runtime = JudgeRuntime(execution, state, root, cancelled)
-    judged, fact_calls = _fact_phase(runtime, inputs, done_check)
+    judged, criterion_calls = _criterion_phase(runtime, inputs, done_check)
     by_id = {
         result.criterion_id: result
         for result in (
@@ -785,9 +808,9 @@ def _grade(  # noqa: PLR0913
             *judged.criteria,
         )
     }
-    rubrics, rubric_calls = _judge_phase(runtime, inputs, (*calls, *fact_calls))
+    rubrics, rubric_calls = _judge_phase(runtime, inputs, (*calls, *criterion_calls))
     content = inputs.case.frozen.case
-    grade = FactGrade(
+    grade = CriterionGrade(
         criteria=(
             *(by_id[item.id] for _, item in phase_criteria(content) if item.id in by_id),
             *(
@@ -865,9 +888,7 @@ def _evidence(
     root = execution.grading_root(state)
     if not root.exists():
         return None, ()
-    builder = SavedFilesBuilder(
-        SavedFilesLimits(max_bytes=128 * 1024 * 1024, max_files=30000, max_depth=32)
-    )
+    builder = SavedFilesBuilder(EVIDENCE_LIMITS)
 
     def select(paths: dict[str, int]) -> IgnoreSelection:
         return IgnoreSelection(
@@ -908,7 +929,7 @@ def _grade_one(
 ) -> str:
     inputs = load_grading_inputs(store, execution, state)
     case = graded.case if graded and inputs.case else inputs.case
-    journal = _journal_facts(execution, state.attempt_id)
+    journal = _journal_criteria(execution, state.attempt_id)
     initial = _initial(store, execution, state, inputs, case, journal)
     if execution.regrade_id is not None:
         initial = _carried_reviews(store, state.grading_id, initial)
@@ -934,7 +955,7 @@ def _grade_one(
     if state.stage == TrialStage.CHECKED:
         execution.save(state.model_copy(update={"stage": TrialStage.GRADING}))
         state = execution.attempts[state.attempt_id]
-    grade = FactGrade()
+    grade = CriterionGrade()
     metrics: tuple[MetricsResult, ...] = ()
     calls: tuple[RoleCall, ...] = ()
     if (
@@ -955,7 +976,7 @@ def _grade_one(
             ),
         )
     elif case:
-        grade = FactGrade(
+        grade = CriterionGrade(
             criteria=(
                 *(
                     CriterionResult(
@@ -985,14 +1006,15 @@ def _grade_one(
     calls = calls or saved_calls
     if inputs.error is None:
         try:
-            store.verify(initial.bench_id)
+            for identifier in (initial.bench_id, *((graded.case_id,) if graded else ())):
+                store.verify(identifier, fresh=True)
         except DryheaveError as error:
             cheat_check = invalid_cheat_check(str(error), inputs.capture)
             initial = initial.model_copy(
                 update={"cheat_check": cheat_check, "not_counted_reasons": exclusions(cheat_check)}
             )
     with_done_checks = _done_checks_enabled(execution)
-    account = _fact_account(
+    account = _criterion_account(
         case, inputs.capture, journal, grade.criteria, with_done_checks=with_done_checks
     )
     outcome, reason = (
@@ -1000,7 +1022,7 @@ def _grade_one(
             case.frozen.case,
             {item.criterion_id: item for item in grade.criteria},
             attempt_reached(
-                _attempt_facts(
+                _attempt_criteria(
                     case, inputs.capture, journal, grade.criteria, with_done_checks=with_done_checks
                 )
             ),
@@ -1031,7 +1053,7 @@ def _grade_one(
             "metrics": metrics,
             "outcome": outcome,
             "outcome_reason": reason,
-            "fact_account": account,
+            "criterion_account": account,
             "not_counted_reasons": tuple(dict.fromkeys(reasons)),
             "counted": not reasons,
             "roles": role_metrics(inputs, state, calls),
@@ -1061,53 +1083,43 @@ def grade_run(
         store.native_lock(),
         cancellation_signals(cancelled),
     ):
-        unfinished = _open_regrade(journal.events)
+        unfinished = open_regrade(journal.events)
         if unfinished is not None:
             raise InputError(
                 f"Regrade {unfinished.regrade_id} is unfinished; resume it before grading with: "
                 + _regrade_command(run_id, unfinished.case_id)
             )
         execution = ExecutionJournal(journal)
+        execution.locate()
         reconcile_store_ownership(store, execution)
-        for state in tuple(execution.attempts.values()):
-            if cancelled.is_set():
-                raise KeyboardInterrupt
-            if state.stage == TrialStage.FINISHED:
-                if state.grading_id:
-                    identifiers.append(state.grading_id)
-                continue
-            if state.stage not in {
-                TrialStage.CAPTURED,
-                TrialStage.CHECKED,
-                TrialStage.GRADING,
-                TrialStage.STOPPING,
-            }:
-                raise InputError(
-                    "Resume execution to reconcile active agent ownership before grading."
-                )
-            if state.stage == TrialStage.GRADING:
-                reconcile_grading(execution, state)
-            try:
-                identifiers.append(_grade_one(store, execution, state, cancelled))
-            finally:
-                current = execution.attempts[state.attempt_id]
-                if current.stage == TrialStage.GRADING:
-                    reconcile_grading(execution, current)
+        with store.verified_once():
+            for state in tuple(execution.attempts.values()):
+                if cancelled.is_set():
+                    raise KeyboardInterrupt
+                if state.stage == TrialStage.FINISHED:
+                    if state.grading_id:
+                        identifiers.append(state.grading_id)
+                    continue
+                if state.stage not in {
+                    TrialStage.CAPTURED,
+                    TrialStage.CHECKED,
+                    TrialStage.GRADING,
+                    TrialStage.STOPPING,
+                }:
+                    raise InputError(
+                        "Resume execution to reconcile active agent ownership before grading."
+                    )
+                if state.stage == TrialStage.GRADING:
+                    reconcile_grading(execution, state)
+                try:
+                    identifiers.append(_grade_one(store, execution, state, cancelled))
+                finally:
+                    current = execution.attempts[state.attempt_id]
+                    if current.stage == TrialStage.GRADING:
+                        reconcile_grading(execution, current)
         result_ids: list[JsonValue] = list(identifiers)
         journal.write_result({"grading_ids": result_ids})
     return tuple(identifiers)
-
-
-def _open_regrade(events: tuple[JournalEvent, ...]) -> RegradeRecord | None:
-    started: dict[str, RegradeRecord] = {}
-    for event in events:
-        if event.event in {"regrade-start", "regrade-finished"}:
-            record = parse_model(canonical_json(event.data), RegradeRecord)
-            if event.event == "regrade-start":
-                started[record.regrade_id] = record
-            else:
-                started.pop(record.regrade_id, None)
-    return next(reversed(started.values()), None)
 
 
 def _regraded(events: tuple[JournalEvent, ...], regrade_id: str) -> set[str]:
@@ -1183,7 +1195,7 @@ def regrade_run(
         store.native_lock(),
         cancellation_signals(cancelled),
     ):
-        unfinished = _open_regrade(journal.events)
+        unfinished = open_regrade(journal.events)
         if unfinished is not None and unfinished.case_id != case_id:
             raise InputError(
                 f"Regrade {unfinished.regrade_id} is unfinished; resume it with: "
@@ -1191,40 +1203,47 @@ def regrade_run(
             )
         regrade_id = unfinished.regrade_id if unfinished else "r-" + uuid4().hex
         execution = ExecutionJournal(journal, regrade_id=regrade_id)
+        execution.locate()
         reconcile_store_ownership(store, execution)
-        graded = GradedCase(case_id, load_case(store, case_id)) if case_id else None
-        states = tuple(
-            state
-            for state in execution.attempts.values()
-            if state.capture_id and state.stage in REGRADE_STAGES
-        )
-        _validate_regrade(store, journal.metadata.bench_id, states, graded)
-        if unfinished is None:
-            record = RegradeRecord(regrade_id=regrade_id, case_id=case_id)
-            journal.append("regrade-start", record.model_dump(mode="json"))
-        done = _regraded(journal.events, regrade_id)
-
-        def mark_regraded(state: AttemptState, grading_id: str) -> None:
-            journal.append(
-                "regrade-graded",
-                RegradeRecord(regrade_id=regrade_id, grading_id=grading_id).model_dump(mode="json"),
-                trial_id=state.trial_id,
-                attempt_id=state.attempt_id,
+        with store.verified_once():
+            graded = GradedCase(case_id, load_case(store, case_id)) if case_id else None
+            states = tuple(
+                state
+                for state in execution.attempts.values()
+                if state.capture_id and state.stage in REGRADE_STAGES
             )
+            _validate_regrade(store, journal.metadata.bench_id, states, graded)
+            if unfinished is None:
+                record = RegradeRecord(regrade_id=regrade_id, case_id=case_id)
+                journal.append("regrade-start", record.model_dump(mode="json"))
+            done = _regraded(journal.events, regrade_id)
 
-        for state in states:
-            if cancelled.is_set():
-                raise KeyboardInterrupt
-            if state.attempt_id in done and state.grading_id:
-                identifiers.append(state.grading_id)
-                continue
-            if state.grading_id and load_grading(store, state.grading_id).regrade_id == regrade_id:
-                mark_regraded(state, state.grading_id)
-                identifiers.append(state.grading_id)
-                continue
-            identifier = _regrade_one(store, execution, state, cancelled, graded)
-            mark_regraded(state, identifier)
-            identifiers.append(identifier)
+            def mark_regraded(state: AttemptState, grading_id: str) -> None:
+                journal.append(
+                    "regrade-graded",
+                    RegradeRecord(regrade_id=regrade_id, grading_id=grading_id).model_dump(
+                        mode="json"
+                    ),
+                    trial_id=state.trial_id,
+                    attempt_id=state.attempt_id,
+                )
+
+            for state in states:
+                if cancelled.is_set():
+                    raise KeyboardInterrupt
+                if state.attempt_id in done and state.grading_id:
+                    identifiers.append(state.grading_id)
+                    continue
+                if (
+                    state.grading_id
+                    and load_grading(store, state.grading_id).regrade_id == regrade_id
+                ):
+                    mark_regraded(state, state.grading_id)
+                    identifiers.append(state.grading_id)
+                    continue
+                identifier = _regrade_one(store, execution, state, cancelled, graded)
+                mark_regraded(state, identifier)
+                identifiers.append(identifier)
         journal.append(
             "regrade-finished", RegradeRecord(regrade_id=regrade_id).model_dump(mode="json")
         )

@@ -21,7 +21,7 @@ from dryheave.feedback_loop import (
     require_follow_up_skills,
     slash_steps,
 )
-from dryheave.judges import DoneCheck, FactJudgment, NudgeEvent
+from dryheave.judges import CriterionJudgment, DoneCheck, NudgeEvent
 from dryheave.models import JournalEvent
 from dryheave.runner_models import RunBudget, RunOptions
 
@@ -145,7 +145,7 @@ def done_check(status: str = "completed", **verdicts: str) -> DoneCheck:
         status=status,
         error=None if status == "completed" else "deadline_exhausted",
         judgments=tuple(
-            FactJudgment(criterion_id=key, verdict=value, observation="seen", evidence="e")
+            CriterionJudgment(criterion_id=key, verdict=value, observation="seen", evidence="e")
             for key, value in verdicts.items()
         ),
     )
@@ -217,7 +217,7 @@ def test_done_check_records_pair_each_intent_with_its_result_or_leave_it_unknown
         input_digest="d",
         status="completed",
         judgments=(
-            FactJudgment(criterion_id="comma", verdict="met", observation="", evidence="x"),
+            CriterionJudgment(criterion_id="comma", verdict="met", observation="", evidence="x"),
         ),
     )
     events = (

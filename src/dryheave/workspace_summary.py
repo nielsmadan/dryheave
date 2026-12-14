@@ -8,10 +8,10 @@ from pydantic import JsonValue
 
 from dryheave.menu import CHECK
 from dryheave.models import StrictModel
-from dryheave.skills import SkillRefresh
+from dryheave.skills import SkillConflict, SkillRefresh
 from dryheave.tui_test_release import TUI_TEST_ACTION
 
-VOICE_SKILL = "dryheave-voice-profile"
+VOICE_SKILL = "dryheave-create-voice"
 START = "Start Claude Code, Codex or your coding agent in the workspace."
 VOICE_STEP = f"Run the {VOICE_SKILL} skill to build your voice from your session logs"
 INVOCATIONS = (("Claude Code", f"/{VOICE_SKILL}"), ("Codex", f"${VOICE_SKILL}"))
@@ -99,6 +99,13 @@ def commit_text(view: CommitView, root: Path, cwd: Path) -> str | None:
     return "; ".join(part for part in (done, ignored) if part) or None
 
 
+def _conflict_line(conflict: SkillConflict, item: SkillRefresh, root: Path, verb: str) -> str:
+    where = shown(item.target, root)
+    if conflict.retired:
+        return f"kept retired {conflict.name} in {where}: {conflict.reason}"
+    return f"{conflict.name} not {verb} in {where}: {conflict.reason}"
+
+
 def refused_lines(skills: Sequence[SkillRefresh], root: Path, verb: str) -> list[str]:
     lines = [
         line
@@ -106,13 +113,11 @@ def refused_lines(skills: Sequence[SkillRefresh], root: Path, verb: str) -> list
         for line in (
             [f"not {verb} in {shown(item.target, root)}: {item.error}"]
             if item.error is not None
-            else [
-                f"{conflict.name} not {verb} in {shown(item.target, root)}: {conflict.reason}"
-                for conflict in item.conflicts
-            ]
+            else [_conflict_line(conflict, item, root, verb) for conflict in item.conflicts]
         )
     ]
-    return [*lines, REFUSED_HINT] if any(item.conflicts for item in skills) else lines
+    refused = any(not conflict.retired for item in skills for conflict in item.conflicts)
+    return [*lines, REFUSED_HINT] if refused else lines
 
 
 def _rows(label: str, values: Sequence[str]) -> list[str]:
@@ -200,7 +205,9 @@ class UpdateOutcome(StrictModel):
 
     @property
     def updated(self) -> bool:
-        return bool(self.gitignore_added) or any(item.changed for item in self.skill_installs)
+        return bool(self.gitignore_added) or any(
+            item.changed or item.removed for item in self.skill_installs
+        )
 
     def as_json(self) -> dict[str, JsonValue]:
         fields: dict[str, JsonValue] = self.model_dump(mode="json", exclude={"commit"})
@@ -222,14 +229,21 @@ def _update_header(outcome: UpdateOutcome) -> str:
     )
 
 
+def _skill_changes(item: SkillRefresh) -> str:
+    changes = [
+        *([f"updated {_names(item.changed)}"] if item.changed else []),
+        *([f"removed retired {_names(item.removed)}"] if item.removed else []),
+    ]
+    return "; ".join(changes) or "current"
+
+
 def render_update(outcome: UpdateOutcome, cwd: Path) -> str:
     root = outcome.path
     refused = refused_lines(outcome.skill_installs, root, "updated")
     if not outcome.updated:
         return "\n".join([_update_header(outcome), *_rows("skills", refused)])
     skills = [
-        f"{shown(item.target, root)}: "
-        + (f"updated {_names(item.changed)}" if item.changed else "current")
+        f"{shown(item.target, root)}: {_skill_changes(item)}"
         for item in outcome.skill_installs
         if item.error is None
     ]

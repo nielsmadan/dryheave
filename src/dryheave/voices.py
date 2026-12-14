@@ -6,7 +6,7 @@ from pydantic import Field
 
 from dryheave.errors import ConflictError, DryheaveError, InputError
 from dryheave.logs.base import EvidenceExcerpt
-from dryheave.logs.service import verify_evidence
+from dryheave.logs.service import verify_voice_examples
 from dryheave.models import Name, ObjectId, ObjectKind, StrictModel
 from dryheave.storage import ObjectStore
 
@@ -55,7 +55,7 @@ def check_voice(voice: Voice) -> None:
 
 def freeze_voice(store: ObjectStore, voice: Voice, *, replace_alias: bool) -> str:
     check_voice(voice)
-    verify_evidence(store, voice.examples)
+    verify_voice_examples(store, voice.examples)
     identifier = store.put(ObjectKind.VOICE, voice)
     alias = voice_alias(voice.name)
     try:

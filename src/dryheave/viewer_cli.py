@@ -24,6 +24,7 @@ def register_viewer(registry: CommandRegistry) -> None:
     parser = registry.add(
         "view",
         help_text="Serve a loopback-only read-only results website; never runs or grades.",
+        audiences=("user",),
     )
     parser.add_argument(
         "reference", nargs="?", help="Optional run ID, portable report ID or alias to focus."

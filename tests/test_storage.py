@@ -170,6 +170,55 @@ def test_reference_closure_is_checked_and_frozen(
         store.verify(parent)
 
 
+def test_a_verified_closure_is_probed_once_per_scope_and_again_in_a_new_scope(
+    store: ObjectStore, payload: ExamplePayload, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child = store.put(ObjectKind.VOICE, payload, files={"instructions": b"first"})
+    parent = store.put(ObjectKind.CASE, payload, references=(child,))
+    probe = store._probe
+    probed: list[str] = []
+
+    def counted(identifier: str):
+        probed.append(identifier)
+        return probe(identifier)
+
+    monkeypatch.setattr(store, "_probe", counted)
+    with store.verified_once():
+        store.verify(parent)
+        store.get(child)
+        assert store.load(parent, ExamplePayload) == payload
+    assert sorted(probed) == sorted([parent, child])
+    (store.object_path(child) / "blobs" / digest(b"first")).write_bytes(b"altered")
+    with store.verified_once(), pytest.raises(IntegrityError, match="blob hash"):
+        store.verify(parent)
+
+
+def test_a_fresh_verify_rehashes_a_blob_altered_after_the_scope_memoised_it(
+    store: ObjectStore, payload: ExamplePayload
+) -> None:
+    child = store.put(ObjectKind.VOICE, payload, files={"instructions": b"first"})
+    parent = store.put(ObjectKind.CASE, payload, references=(child,))
+    with store.verified_once():
+        store.verify(parent)
+        (store.object_path(child) / "blobs" / digest(b"first")).write_bytes(b"altered")
+        with pytest.raises(IntegrityError, match="blob hash"):
+            store.verify(parent, fresh=True)
+        with pytest.raises(IntegrityError, match="blob hash"):
+            store.verify(parent)
+
+
+def test_a_memoised_verify_still_checks_the_manifest(
+    store: ObjectStore, payload: ExamplePayload
+) -> None:
+    child = store.put(ObjectKind.VOICE, payload, files={"instructions": b"first"})
+    parent = store.put(ObjectKind.CASE, payload, references=(child,))
+    with store.verified_once():
+        store.verify(parent)
+        (store.object_path(parent) / "manifest.json").write_bytes(b"{}")
+        with pytest.raises(IntegrityError, match="manifest hash"):
+            store.verify(parent)
+
+
 def test_missing_reference_prevents_publication(
     store: ObjectStore, payload: ExamplePayload
 ) -> None:

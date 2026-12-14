@@ -329,3 +329,15 @@ def test_list_runs_returns_only_run_directories_sorted(tmp_path: Path) -> None:
     (tmp_path / "runs" / ".pending-stray").mkdir()
     (tmp_path / "runs" / "not-a-run").mkdir()
     assert runs.list_runs() == tuple(sorted((first, second)))
+
+
+def test_run_metadata_that_cannot_load_names_its_run_folder_and_remedy(tmp_path: Path) -> None:
+    runs = RunStore(tmp_path)
+    identifier = runs.create("a" * 64)
+    (tmp_path / "runs" / identifier / "metadata.json").write_bytes(b"{}")
+    with pytest.raises(IntegrityError) as raised:
+        runs.read_metadata(identifier)
+    message = str(raised.value)
+    assert f"run {identifier}" in message
+    assert str(tmp_path / "runs" / identifier) in message
+    assert "remove that run folder or re-run it" in message

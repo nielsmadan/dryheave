@@ -55,7 +55,7 @@ def _grade_command(args: argparse.Namespace, store: ObjectStore) -> dict[str, Js
 def report_stem(reports: Sequence[RunReport]) -> str:
     if len(reports) == 1:
         report = reports[0]
-        return f"run-{_report_date(report)}-{report.run_id[:6]}"
+        return f"{report.bench_name or 'run'}-{_report_date(report)}-{report.run_id[:6]}"
     joined = "\n".join(sorted(report.run_id for report in reports))
     newest = max(reports, key=lambda report: report.created_at)
     return f"combined-{_report_date(newest)}-{hashlib.sha256(joined.encode()).hexdigest()[:6]}"
@@ -100,18 +100,23 @@ def write_workspace_report(
 
 def _report(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
     workspace: Workspace | None = args.benchmark_workspace
-    if args.html is None and (args.force or args.include_sensitive):
-        raise InputError("--force and --include-sensitive require --html.")
+    if args.html is None and args.force:
+        raise InputError("--force requires --html.")
+    if args.html is None and workspace is None and args.include_sensitive:
+        raise InputError(
+            "--include-sensitive requires --html, or a workspace to write its reports into."
+        )
     if len(args.references) > MAX_REPORT_REFERENCES:
         raise InputError(f"Report at most {MAX_REPORT_REFERENCES} runs at once.")
     if len(set(args.references)) != len(args.references):
         raise InputError("Each report reference may appear only once.")
-    reports = [report_run(store, reference) for reference in args.references]
-    if len({report.run_id for report in reports}) != len(reports):
-        raise InputError("Each run may appear only once; two references name the same run.")
-    setups: tuple[RunSetup | None, ...] = (
-        run_setups(store, reports) if len(reports) > 1 else (None,)
-    )
+    with store.verified_once():
+        reports = [report_run(store, reference) for reference in args.references]
+        if len({report.run_id for report in reports}) != len(reports):
+            raise InputError("Each run may appear only once; two references name the same run.")
+        setups: tuple[RunSetup | None, ...] = (
+            run_setups(store, reports) if len(reports) > 1 else (None,)
+        )
     include_reasoning = "grading-evidence" in args.include_sensitive
     message = f"report: {report_stem(reports)}"
     if args.html is not None:
@@ -180,9 +185,12 @@ def _import(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue
 def register_results(registry: CommandRegistry) -> None:
     grade = registry.add(
         "grade",
-        help_text="Cheat-check stopped attempts, run hidden checks and optional judge, and retain finished results.",
+        help_text="Cheat-check stopped attempts, run verifiers and the optional judge, and retain finished results.",
+        audiences=("agent",),
+        skills=("run-baseline", "run-bench", "explain-results"),
+        scenario="A bench run stopped before grading, or a fixed case or judge needs a --regrade.",
     )
-    grade.add_argument("run_id")
+    grade.add_argument("run_id", metavar="RUN")
     grade.add_argument(
         "--regrade",
         action="store_true",
@@ -190,12 +198,19 @@ def register_results(registry: CommandRegistry) -> None:
     )
     grade.add_argument(
         "--case",
-        help="With --regrade, grade against this replacement case (same repository and initial prompt).",
+        help="With --regrade, grade against this replacement case (same repository and opening prompt).",
     )
     registry.handler(grade, _grade_command)
     report = registry.add(
         "report",
-        help_text="Read durable run progress or an imported portable report without taking the writer lock.",
+        help_text=(
+            "Report durable run progress or an imported portable report without taking the "
+            "writer lock; inside a workspace it also writes reports/ as a checkpoint "
+            "(committed when [git] commit = auto)."
+        ),
+        audiences=("agent",),
+        skills=("explain-results",),
+        scenario="The user asks how a run went or wants a shareable HTML report.",
     )
     report.add_argument(
         "references",
@@ -207,7 +222,8 @@ def register_results(registry: CommandRegistry) -> None:
         "--html",
         type=Path,
         help="Write a self-contained shareable HTML report to this path "
-        "(default inside a workspace: reports/RUN.json and reports/RUN.html).",
+        "(default inside a workspace: reports/NAME-DATE-ID6.json and .html for a bench "
+        "file's run, run-DATE-ID6 for any other run, or combined-DATE-HASH6 for several runs).",
     )
     report.add_argument(
         "--force", action="store_true", help="With --html, overwrite an existing destination."
@@ -217,11 +233,15 @@ def register_results(registry: CommandRegistry) -> None:
         choices=REPORT_SENSITIVE_CLASSES,
         action="append",
         default=[],
-        help="With --html, include judge reasoning only when 'grading-evidence' is given.",
+        help="Include judge reasoning in the HTML report only when 'grading-evidence' is given.",
     )
     registry.handler(report, _report)
     compare = registry.add(
-        "compare", help_text="Pair compatible retained results and show attrition and spending."
+        "compare",
+        help_text="Pair compatible retained results and show attrition and spending.",
+        audiences=("agent",),
+        skills=("explain-results",),
+        scenario="The user asks whether one run or variant did better than another.",
     )
     compare.add_argument("before")
     compare.add_argument("after")
@@ -229,9 +249,13 @@ def register_results(registry: CommandRegistry) -> None:
     compare.add_argument("--after-variant")
     registry.handler(compare, _compare)
     review = registry.add(
-        "cheat-review", help_text="Append an explicit review of a suspected cheat-check finding."
+        "cheat-review",
+        help_text="Append an explicit review of a suspected cheat-check finding.",
+        audiences=("agent",),
+        skills=("explain-results",),
+        scenario="A report shows a suspected cheat and the user decides to dismiss or uphold it.",
     )
-    review.add_argument("run_id")
+    review.add_argument("run_id", metavar="RUN")
     review.add_argument("--attempt", required=True)
     review.add_argument("--finding", required=True)
     review.add_argument("--decision", choices=["dismiss", "uphold"], required=True)
@@ -241,6 +265,9 @@ def register_results(registry: CommandRegistry) -> None:
     export = registry.add(
         "export",
         help_text="Write a verified portable bundle with explicit sensitive artifact selection.",
+        audiences=("agent",),
+        skills=("explain-results",),
+        scenario="The user wants to share a run's results with someone on another machine.",
     )
     export.add_argument("reference")
     export.add_argument("--output", type=Path, required=True)
@@ -252,6 +279,9 @@ def register_results(registry: CommandRegistry) -> None:
     import_ = registry.add(
         "import",
         help_text="Verify and import a portable bundle; aliases use an explicit collision policy.",
+        audiences=("agent",),
+        skills=("explain-results",),
+        scenario="The user received a portable bundle and wants to read its results here.",
     )
     import_.add_argument("path", type=Path)
     import_.add_argument("--alias-policy", choices=["error", "skip", "replace"], default="error")

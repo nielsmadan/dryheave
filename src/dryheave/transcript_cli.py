@@ -7,7 +7,6 @@ from pydantic import JsonValue
 
 from dryheave.cases import load_frozen_case
 from dryheave.commands import CommandRegistry
-from dryheave.errors import InputError
 from dryheave.journals import RunStore
 from dryheave.log_catalog import read_catalog, voice_ids
 from dryheave.replay import ReplayOverrides, render_replay, replay_attempt
@@ -61,8 +60,6 @@ def _default_replay(workspace: Workspace | None) -> Path:
 
 
 def _replay(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
-    if args.call is None and not args.all_simulated_user:
-        raise InputError("Choose --call ID or --all-simulated-user.")
     workspace = args.benchmark_workspace
     out = args.out or _default_replay(workspace)
     report = replay_attempt(
@@ -84,18 +81,26 @@ def register_transcript(registry: CommandRegistry) -> None:
         "transcript",
         help_text="Print an attempt's conversation, what happened behind the scenes, and the "
         "gaps left at the end; reads the run without taking its lock.",
+        audiences=("agent",),
+        skills=("run-baseline", "explain-results"),
+        scenario="A baseline run finished and the case needs checking against what happened, "
+        "or the user asks why an attempt passed or failed.",
     )
-    transcript.add_argument("run_id", help="Run ID.")
+    transcript.add_argument("run_id", metavar="RUN", help="Run ID.")
     transcript.add_argument("--attempt", help="Only this attempt (default: every attempt).")
     registry.handler(transcript, _transcript)
     replay = registry.add(
         "replay",
         help_text="Re-send stored simulated user or done-check judge requests of an attempt, optionally with "
         "another voice or case, and show old output next to new. Writes only to --out.",
+        audiences=("agent",),
+        skills=("run-baseline",),
+        scenario="A baseline transcript shows the simulated user or judge misbehaving, and a "
+        "changed voice or case needs trying without a new run.",
     )
-    replay.add_argument("run_id", help="Run ID.")
+    replay.add_argument("run_id", metavar="RUN", help="Run ID.")
     replay.add_argument("--attempt", required=True, help="Attempt whose calls are re-sent.")
-    selection = replay.add_mutually_exclusive_group()
+    selection = replay.add_mutually_exclusive_group(required=True)
     selection.add_argument(
         "--call", help="One simulated user (c-…) or done-check judge (j-…) call ID."
     )
@@ -110,7 +115,7 @@ def register_transcript(registry: CommandRegistry) -> None:
     )
     replay.add_argument(
         "--case",
-        help="Case ID or alias whose facts replace the stored ones (done-check judge: criterion checks).",
+        help="Case ID or alias whose criteria replace the stored ones (done-check judge: criterion checks).",
     )
     replay.add_argument(
         "--out",

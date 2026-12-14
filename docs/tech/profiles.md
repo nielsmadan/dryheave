@@ -9,12 +9,12 @@ registers these commands in `cli.py`.
 ## CLI
 
 ```sh
-uv run dryheave --store .dryheave profile capture everyday --spec .cache/capture.json --json
-uv run dryheave --store .dryheave profile inspect everyday --json
-uv run dryheave --store .dryheave profile derive everyday --spec .cache/derive.json --name changed --json
-uv run dryheave --store .dryheave profile diff everyday changed --json
-uv run dryheave --store .dryheave profile preflight changed --destination .cache/trial/profile --workspace .cache/trial/repo --json
-uv run dryheave --store .dryheave profile materialize changed --destination .cache/trial/profile --workspace .cache/trial/repo --json
+uv run dryheave --store .dryheave advanced profile capture everyday --spec .cache/capture.json --json
+uv run dryheave --store .dryheave advanced profile inspect everyday --json
+uv run dryheave --store .dryheave advanced profile derive everyday --spec .cache/derive.json --name changed --json
+uv run dryheave --store .dryheave advanced profile diff everyday changed --json
+uv run dryheave --store .dryheave advanced profile preflight changed --destination .cache/trial/profile --workspace .cache/trial/repo --json
+uv run dryheave --store .dryheave advanced profile materialize changed --destination .cache/trial/profile --workspace .cache/trial/repo --json
 ```
 
 `capture` accepts an optional alias name and optional `--agent`, which must agree
@@ -33,7 +33,7 @@ files does not imply the agent can start successfully.
 
 ## Capture specification
 
-`profile create NAME --agent codex|claude --model MODEL` provides selected-file
+`advanced profile create NAME --agent codex|claude --model MODEL` provides selected-file
 capture without a JSON spec. Codex defaults to 0.154.0 (0.162.1 is also
 accepted; `codex_policy.CODEX_PROFILE_VERSIONS` lists both), Terra low and an
 explicit disabled-plugin/bundled-skill policy. Claude requires an explicit model, pins
@@ -43,8 +43,8 @@ print/bare/bypass native arguments and unsupported effort. Only `--verbose` is
 accepted through its native-argument helper. Selected native config still needs
 permission and managed-discovery review.
 
-`profile derive BASE --model MODEL --effort LEVEL --name NAME` can change either
-or both settings. `--clear-effort` removes the override; Haiku requires this when
+`advanced profile derive BASE --model MODEL --effort LEVEL --name NAME` can change either
+or both settings. `--clear-effort` removes the override; Haiku 4.5 requires this when
 deriving from an effort-enabled profile. Mixing these options with `--spec` is
 an error. New discovery fields serialize only when explicitly set, preserving
 historical payloads and object IDs. The old spec commands and recipe defaults
@@ -126,7 +126,7 @@ cycles, special files and unsafe paths are rejected. Other roots can be declared
 for intentional symlink dependencies. Default bounds are 2048 total selected
 entries, 4 MiB per file, 32 MiB total, depth 32 and 40 symlink hops per resolution.
 Empty directories have no runtime content and are not frozen. No absolute
-reference inside a captured file is silently rewritten.
+reference inside a frozen profile file is silently rewritten.
 
 Duplicate targets, file/ancestor overlaps, case-insensitive and Unicode-normalized
 collisions are rejected before publication. Imported objects undergo the same
@@ -176,7 +176,7 @@ A simple derivation spec is:
 {"schema_version": 1, "recipe_changes": {"model": "OTHER_MODEL", "effort": "medium", "workflow": "ask-first"}}
 ```
 
-`workflow` is a comparison label. Actual workflow behavior belongs in selected
+`workflow` is a comparison label. Actual behavior belongs in selected
 instructions, skills, config or native arguments; the label alone does not inject
 a prompt. Recipe changes are fully revalidated. `additions` can contain a capture
 spec with the exact derived recipe; `replace` must list precisely its colliding
@@ -217,7 +217,7 @@ honor this plan, check `launchable`, preserve the frozen profile ID, acquire run
 then store native locks, own the process lifetime and record native observations.
 Plan preparation is not authorization to start an agent. Materialization writes
 selected blobs and the plan; a failed write can leave an owned partial directory
-for inspection. Retry requires a fresh destination.
+for examination. Retry requires a fresh destination.
 
 `recipe.launcher` is an explicit argv prefix that itself invokes the native agent;
 the declared executable is **not** appended to it. Native selected arguments and
@@ -265,11 +265,10 @@ and are never inventoried. The rules do not prevent arbitrary filesystem reads.
 See the pinned [discovery implementation](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/ext/skills/src/host_roots.rs)
 and [skill rules](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/config/src/skills_config.rs).
 
-The historical `NativeRecipe` defaults disable `dryheave-collect`, `dryheave-case`
-and `dryheave-results`; these defaults remain unchanged for old frozen profiles.
-New CLI captures whose spec omits `disabled_skill_names` explicitly add those
-three plus `dryheave-voice-profile`, `dryheave-generate-problem` and
-`dryheave-agent-profile`. Codex disables them through session rules; Claude uses
+`NativeRecipe.disabled_skill_names` defaults to the six operator skills and the six
+retired names (`skill_names.ALL_SKILL_NAMES`; the current six are `dryheave-create-voice`, `dryheave-create-case`,
+`dryheave-run-baseline`, `dryheave-create-bench`, `dryheave-run-bench` and
+`dryheave-explain-results`). Codex disables them through session rules; Claude uses
 `skillOverrides` in generated settings. Explicitly changing
 `disabled_skill_names` changes that policy and its immutable profile ID.
 Claude's generated `claudeMdExcludes` omits ancestor instruction files/rules,
@@ -379,7 +378,7 @@ The whole `projects` value keeps workspace paths as literal TOML keys. Codex
 0.153.4's [CLI override parser](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/config/src/overrides.rs)
 splits dotted override keys without interpreting quotes. A quoted path in the
 override key therefore does not establish the intended trust setting. The final
-native smoke exposed this and stopped at trust onboarding; the corrected value
+native smoke exposed this and stopped at trust onboarding; the fixed value
 encoding has offline regression coverage. A complete live task after this
 correction remains unverified; see [the native QA record](../tests/qa-cli/runs/2026-09-09-native.md).
 

@@ -6,10 +6,14 @@ and selected session logs remain read-only references.
 ```sh
 dryheave init ./bench
 cd bench
-dryheave store path
+dryheave advanced store path
 ```
 
-`init [PATH]` defaults to the current directory. It writes a private
+`init [PATH]` defaults to the current directory. When that folder already has entries (other than `.git` and `.DS_Store`) and
+no `dryheave.toml`, init on a terminal (stdin and stdout both terminals, no `--json`) first
+asks `Continue? [y/N]` on stderr; anything but `y` or `yes`, including end of input, exits
+non-zero with nothing written. Off a terminal or with `--json` it proceeds without asking,
+as it does for an empty folder or one that already has `dryheave.toml`. It writes a private
 `dryheave.toml`, a workspace ownership record and private owned logs, store
 and running directories, runs `git init` (unless it is already the top level of a
 git repository; a workspace nested inside another repository gets its own) and writes a `.gitignore`. It neither scans agent homes nor
@@ -30,16 +34,17 @@ listed as `ignored_paths`.
 
 Without `--json`, init prints a summary (repository and first commit, skill
 folders, tui-test) and the next steps: enter the workspace, start Claude Code, Codex
-or your coding agent and run the `dryheave-voice-profile` skill, with the Claude Code
-(`/dryheave-voice-profile`) and Codex (`$dryheave-voice-profile`) invocations and the
+or your coding agent and run the `dryheave-create-voice` skill, with the Claude Code
+(`/dryheave-create-voice`) and Codex (`$dryheave-create-voice`) invocations and the
 folders other agents can load the skills from. `--json` returns the paths,
 `skill_installs` (one entry per skill folder: its `target`, the skills it wrote in
-`changed`, the skills it left alone in `conflicts` with a `reason`, and an `error`
+`changed`, the old skills it removed in `removed`, the skills it left alone in
+`conflicts` with a `reason`, and an `error`
 when the whole folder failed), `git` (repository state, `gitignore`,
 `gitignore_added`, `gitattributes`, `gitattributes_added`, `git_commit`), the checkpoint fields `commit_paths`,
 `git_commit`, `message` and `commit` at the top level, and the same steps as
 `next`.
-`skills install` uses this workspace's `.agents/skills` directory, including from
+`advanced skills install` uses this workspace's `.agents/skills` directory, including from
 nested directories. Explicit `--target PATH` remains available outside workspaces.
 Select a directory your operator agent actually discovers.
 
@@ -69,6 +74,8 @@ store or your files:
 - installs missing and updates outdated owned skills in `.agents/skills` and
   `.claude/skills`, leaving foreign or edited skill directories alone and naming
   them;
+- removes the skill folders earlier versions installed under their old names when
+  they are unedited, and keeps and names an edited one for you to delete;
 - appends missing `.gitignore` lines.
 
 It then treats the files it changed like a checkpoint, with the message
@@ -89,26 +96,28 @@ committed:
 | Folder | Content |
 |---|---|
 | `voices/` | Voice drafts (`voices/NAME.json`; a taken name gets `-2`, `-3`, ...). |
-| `cases/NAME/` | A case folder: `case.toml`, `source.json`, `graders/` files, `solution.patch` and `starting_changes.patch`. `case draft` writes `cases/NAME/` by default (`--name NAME`, default `case-<session>`; `--out FOLDER` overrides). |
-| `reports/` | `report RUN` writes `reports/run-DATE-ID6.json` and `reports/run-DATE-ID6.html` (the run's UTC date and the first six characters of its ID; several runs write `reports/combined-DATE-HASH6.*` with the newest run's date); `bench` writes the same for its run. `report --html PATH` keeps writing only that file. |
+| `cases/NAME/` | A case folder: `case.toml`, `source.json`, `graders/` files, `solution.patch` and `starting_changes.patch`. `case draft` writes `cases/NAME/` by default (`--name NAME`, default `case-<session>`), or the folder `--out FOLDER` names instead; pass one of the two, not both. |
+| `benches/` | Bench files (`benches/NAME.json`) written by `bench create NAME` and read by `bench run NAME`: the cases (each with its baseline run ID or `"skipped"`), the variants, the simulated user, judges, repetitions, follow-up setting and budget. `bench create` refuses an existing file without `--replace`. |
+| `reports/` | `report RUN` writes `reports/run-DATE-ID6.json` and `reports/run-DATE-ID6.html` (the run's UTC date and the first six characters of its ID; several runs write `reports/combined-DATE-HASH6.*` with the newest run's date); a run of `bench run NAME` writes `reports/NAME-DATE-ID6.*` instead, from `bench run` or `report`. `report --html PATH` keeps writing only that file. |
 | `replays/` | Default `replay` output (`replays/<id>`). Scratch: git-ignored, never committed. |
 
 `.gitignore` lists `.dryheave/`, the workspace ownership record
 `.dryheave-workspace.json`, `__pycache__/`, tool caches and `replays/`;
 re-running `init` appends missing lines without touching your own. `.gitattributes`
-gets `cases/**/*.patch -text` the same way, so git keeps patch bytes exact. Problem
-decisions record `--draft` paths relative to the workspace root.
+gets `cases/**/*.patch -text` the same way, so git keeps patch bytes exact. An
+accepted suggestion records its case folder relative to the workspace root.
 
 `init --git-commit ask|auto|off` (and `[git] commit`) controls the checkpoint
-commands (`voice create`, `case draft`, `case red-green`, `case freeze`,
-`problem freeze`, `bench`, `report`, `update`):
+commands (`voice save`, `case draft`, `case suggestion accept`, `case red-green`,
+`case freeze`, `bench create`, `bench run`, `baseline`, `report`, `update`):
 
 - `ask` (default): nothing is committed (except init's first commit, above); the
   result lists `commit_paths` (workspace-relative POSIX paths) and the `message`
   so an operator can offer a commit.
 - `auto`: the command commits only those explicit paths, taken literally, with a fixed message
-  (`voice: create NAME`, `case: draft NAME`, `case: red-green NAME`,
-  `case: freeze NAME`, `bench: RUN`, `report: RUN`, `workspace: update`). The commit is built in a
+  (`voice: save NAME`, `case: draft NAME`, `case: red-green NAME`,
+  `case: freeze NAME`, `bench: create NAME`, `bench NAME: RUN`, `baseline CASE: RUN`, `report: RUN`,
+  `workspace: update`). The commit is built in a
   temporary index seeded from HEAD, so unrelated staged, intent-to-add or unstaged
   changes are left alone and your index is only touched, for those paths, after the
   commit lands (a failed index sync is reported as `commit.index_sync_error`).
@@ -126,7 +135,7 @@ commands (`voice create`, `case draft`, `case red-green`, `case freeze`,
   files and patches (and, for a folder at `cases/NAME/`, points the store alias `NAME`
   at the new case ID, replacing an earlier target and reporting `alias`; the alias
   lives in the store and is never committed. If the alias cannot be set the case
-  stays frozen and the command fails naming the `store alias set NAME ID --replace`
+  stays frozen and the command fails naming the `advanced store alias set NAME ID --replace`
   command to retry), `case red-green` commits the same case folder files before its red/green
   check is recorded (so a later `case freeze` of the unchanged folder usually has nothing new
   to commit), and nothing new to commit is a no-op. A failed commit
@@ -177,7 +186,7 @@ When no supported tui-test is found, `init` on a terminal offers to install it o
 stops ([native setup](native-setup.md#install-the-terminal-driver)). Otherwise set
 `init ./bench --tui-test /path/to/tui-test` once, or set
 `tui_test = "tools/tui-test"` in the workspace config. Relative transport paths
-resolve from the config directory. New runs prefer explicit `run --tui-test`,
+resolve from the config directory. New runs prefer explicit `advanced run --tui-test`,
 then workspace `tui_test`, then an installed `tui-test` on PATH. Without
 `--tui-test`, `init` runs the found transport's `--version` to check it is
 supported; an explicit `--tui-test` is recorded unchecked, and
@@ -187,7 +196,7 @@ Omitted resume/status options keep the run's frozen settings even after config
 changes; moving a workspace does not rewrite historical native runtime paths.
 
 Claude Code finds the skills init installed in `.claude/skills` (invoke them as
-`/dryheave-agent-profile`); Codex finds them in `.agents/skills` (`$dryheave-agent-profile`).
+`/dryheave-create-case`); Codex finds them in `.agents/skills` (`$dryheave-create-case`).
 
 Repeated initialization of matching owned state leaves existing bytes untouched,
 except outdated owned skills, which it updates.
@@ -204,6 +213,6 @@ change instead of adopting new directories or overwriting that edit. Updating
 launch defaults does not move stored objects. Keep logs, store and running
 data private when selecting replacement paths.
 
-`skills install` skips exact current owned skills. Edited or foreign
-assets remain errors; intact older owned skills require `skills update --target
+`advanced skills install` skips exact current owned skills. Edited or foreign
+assets remain errors; intact older owned skills require `advanced skills update --target
 PATH`, or `dryheave update` for both workspace skill folders. See [skill ownership](../tech/skills.md) for lifecycle details.

@@ -6,16 +6,26 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
+from typing import Literal, assert_never
 
 import psutil
 
-from dryheave.case_file import verifier_command
+from dryheave.case_file import (
+    ALLOWED_SCRIPT_FLAGS,
+    CASE_FILE,
+    SCRIPT_ROOT,
+    CaseFile,
+    Verifier,
+    metric_command,
+    verifier_command,
+)
 from dryheave.cases import (
     GradedCriterion,
     LoadedCase,
     criterion_verifier,
     grader_files,
     solution_patch,
+    verifier_criteria,
 )
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import ProcessIdentity
@@ -33,6 +43,8 @@ from dryheave.saved_files import materialize_files
 from dryheave.saved_files_models import SavedFiles
 from dryheave.serialization import canonical_json, digest
 from dryheave.storage import ObjectStore
+
+type CheckKind = Literal["red", "green", "final", "starting"]
 
 
 @dataclass
@@ -54,8 +66,38 @@ class GradingContext(VerifierContext):
 def trusted_command(
     spec: CommandSpec, relative: str, hidden: Path, forbidden: tuple[Path, ...]
 ) -> CommandSpec:
+    command, direct = _trusted(spec, relative, hidden, forbidden)
+    if direct:
+        Path(command.argv[0]).chmod(0o700)
+    return command
+
+
+def command_problems(case: CaseFile, root: Path) -> list[str]:
+    commands = [
+        *(
+            (f"criterion {item.criterion.id}", verifier_command(verifier), verifier.script)
+            for item in verifier_criteria(case)
+            if (verifier := criterion_verifier(item))
+        ),
+        *(
+            (f"metric {metric.id}", metric_command(metric), metric.script)
+            for metric in case.after_the_run.metric
+        ),
+    ]
+    problems: list[str] = []
+    for label, spec, script in commands:
+        try:
+            _trusted(spec, script, root, ())
+        except (InputError, OSError) as error:
+            problems.append(f"{CASE_FILE}: {label}: {error}")
+    return problems
+
+
+def _trusted(
+    spec: CommandSpec, relative: str, hidden: Path, forbidden: tuple[Path, ...]
+) -> tuple[CommandSpec, bool]:
     entrypoint = str(hidden / relative)
-    argv = tuple(argument.replace("{verifier}", str(hidden)) for argument in spec.argv)
+    argv = tuple(argument.replace(SCRIPT_ROOT, str(hidden)) for argument in spec.argv)
     index = argv.index(entrypoint)
     if index > 0 and not Path(argv[0]).is_absolute() and "/" in argv[0]:
         raise InputError(
@@ -68,15 +110,11 @@ def trusted_command(
     resolved = Path(executable).resolve(strict=True)
     if any(resolved.is_relative_to(root.resolve()) for root in forbidden):
         raise InputError("Verifier executable resolves into agent-owned content.")
-    if index > 0 and any(
-        argument not in {"-I", "-B", "-E", "-s", "-S", "-u", "-bb"} for argument in argv[1:index]
-    ):
+    if index > 0 and any(argument not in ALLOWED_SCRIPT_FLAGS for argument in argv[1:index]):
         raise InputError(
             "Verifier must directly invoke its trusted hidden entrypoint; wrappers and inline programs are unsupported."
         )
-    if index == 0:
-        resolved.chmod(0o700)
-    return spec.model_copy(update={"argv": (str(resolved), *argv[1:])})
+    return spec.model_copy(update={"argv": (str(resolved), *argv[1:])}), index == 0
 
 
 def _environment(command: CommandSpec) -> dict[str, str]:
@@ -93,6 +131,10 @@ def _environment(command: CommandSpec) -> dict[str, str]:
             )
         environment[reference.name] = os.environ[reference.name]
     return environment
+
+
+def expected_marker(verifier: Verifier, returncode: int) -> str:
+    return verifier.fail_marker or verifier.pass_marker if returncode > 0 else verifier.pass_marker
 
 
 def execute_check(
@@ -144,12 +186,7 @@ def execute_check(
         )
         artifacts.append("stdout.bin", result.stdout)
         artifacts.append("stderr.bin", result.stderr)
-        expected = (
-            verifier.fail_marker or verifier.pass_marker
-            if result.returncode > 0
-            else verifier.pass_marker
-        )
-        marker = expected.encode() in result.stdout
+        marker = expected_marker(verifier, result.returncode).encode() in result.stdout
         cut_short = (
             result.outcome == "timeout"
             and deadline is not None
@@ -209,7 +246,7 @@ def hidden_inputs(context: VerifierContext, root: Path) -> Path:
     return hidden
 
 
-def check_path(item: GradedCriterion, kind: str) -> Path:
+def check_path(item: GradedCriterion, kind: CheckKind) -> Path:
     suite = criterion_verifier(item).suite
     return Path("suites" if suite else "criteria") / (suite or item.criterion.id) / kind
 
@@ -221,7 +258,7 @@ def evidence_writer(item: GradedCriterion, root: Path) -> ArtifactWriter:
     )
 
 
-def check_copy(context: VerifierContext, item: GradedCriterion, kind: str) -> CheckExecution:
+def check_copy(context: VerifierContext, item: GradedCriterion, kind: CheckKind) -> CheckExecution:
     root = context.root / check_path(item, kind)
     ensure_directory(root)
     artifacts = evidence_writer(item, root)
@@ -280,22 +317,24 @@ def _run_copy(
     return execution
 
 
-def materialize_check(context: VerifierContext, kind: str, workspace: Path) -> None:
-    if kind == "final":
-        if not isinstance(context, GradingContext):
-            raise InputError("Final grading requires a captured workspace.")
-        materialize_files(
-            workspace,
-            context.capture.workspace.files,
-            context.blobs,
-            directories=context.capture.workspace.directories,
-        )
-    else:
-        materialize_repository(context.store, context.case.frozen.source.repository, workspace)
-        if kind == "green":
+def materialize_check(context: VerifierContext, kind: CheckKind, workspace: Path) -> None:
+    match kind:
+        case "final":
+            if not isinstance(context, GradingContext):
+                raise InputError("Final grading requires a captured workspace.")
+            materialize_files(
+                workspace,
+                context.capture.workspace.files,
+                context.blobs,
+                directories=context.capture.workspace.directories,
+            )
+        case "red" | "starting":
+            materialize_repository(context.store, context.case.frozen.source.repository, workspace)
+        case "green":
             patch_name = solution_patch(context.case.frozen)
             if patch_name is None:
                 raise InputError("The green side of a red/green check requires a solution patch.")
+            materialize_repository(context.store, context.case.frozen.source.repository, workspace)
             Git(workspace, SnapshotLimits()).run(
                 "apply",
                 "--binary",
@@ -303,6 +342,8 @@ def materialize_check(context: VerifierContext, kind: str, workspace: Path) -> N
                 "-",
                 input_bytes=context.blobs[patch_name],
             )
+        case _:
+            assert_never(kind)
 
 
 def grade_verifier(context: GradingContext, item: GradedCriterion) -> CriterionResult:

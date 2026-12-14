@@ -12,7 +12,7 @@ from dryheave.cases import (
     verifier_criteria,
 )
 from dryheave.errors import MissingSkillError
-from dryheave.judges import DoneCheck, FactVerdict, NudgeEvent
+from dryheave.judges import CriterionVerdict, DoneCheck, NudgeEvent
 from dryheave.models import JournalEvent
 from dryheave.runner_models import RunOptions
 from dryheave.serialization import canonical_json, parse_model
@@ -42,7 +42,7 @@ def follow_up_steps(case: CaseFile, options: RunOptions) -> tuple[FollowUpStep, 
     return follow_ups(case) if follow_ups_enabled(options) else ()
 
 
-def blocking_phase(case: CaseFile, verdicts: Mapping[str, FactVerdict]) -> str | None:
+def blocking_phase(case: CaseFile, verdicts: Mapping[str, CriterionVerdict]) -> str | None:
     unmet = {
         item.phase
         for item in phase_criteria(case)
@@ -52,7 +52,7 @@ def blocking_phase(case: CaseFile, verdicts: Mapping[str, FactVerdict]) -> str |
 
 
 def nudged_criteria(
-    case: CaseFile, phase: str, verdicts: Mapping[str, FactVerdict]
+    case: CaseFile, phase: str, verdicts: Mapping[str, CriterionVerdict]
 ) -> tuple[GradedCriterion, ...]:
     return tuple(
         item
@@ -67,7 +67,7 @@ def next_feedback_action(
     case: CaseFile,
     steps: tuple[FollowUpStep, ...],
     position: int,
-    verdicts: Mapping[str, FactVerdict],
+    verdicts: Mapping[str, CriterionVerdict],
 ) -> FeedbackAction:
     if position < 0:
         raise ValueError(f"follow-up position must not be negative: {position}")

@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -15,10 +16,11 @@ from dryheave.bundles import export_bundle, import_bundle
 from dryheave.case_file import AfterRunCriterion, AfterTheRun, Criterion, Phase
 from dryheave.cases import check_case_folder, load_frozen_case
 from dryheave.cli import main
-from dryheave.drivers.models import ProcessIdentity
+from dryheave.drivers.models import CleanupReport, ProcessIdentity
 from dryheave.errors import InputError, IntegrityError, LockBusyError
 from dryheave.models import CommandSpec, ObjectKind
 from dryheave.red_green import (
+    case_name,
     check_red_green,
     freeze_case,
     load_case_red_green,
@@ -26,12 +28,20 @@ from dryheave.red_green import (
     red_green_alias,
     run_red_green,
 )
-from dryheave.red_green_models import RedGreenEvidence, RedGreenRecord
+from dryheave.red_green_models import (
+    CriterionRedGreen,
+    RedGreenEvidence,
+    RedGreenRecord,
+    criterion_status,
+    red_green_flags,
+    red_green_status,
+)
 from dryheave.red_green_recovery import (
     RedGreenOperation,
     RedGreenOwnership,
     reconcile_red_green,
 )
+from dryheave.role_models import RoleCall
 from dryheave.serialization import canonical_json, digest, parse_model
 from dryheave.storage import ObjectStore
 
@@ -104,7 +114,7 @@ def red_green_objects(store):
 
 def checked(store, tmp_path, case_id, **changes):
     folder = folder_for(store, tmp_path, case_id, **changes)
-    return folder, load_red_green(store, run_red_green(store, folder, {}))
+    return folder, load_red_green(store, run_red_green(store, folder, {}, inherited={}))
 
 
 @pytest.mark.integration
@@ -257,7 +267,7 @@ def test_single_byte_markers_check_freeze_and_grade_with_retained_metadata(
         ),
         criteria=(criterion,),
     )
-    identifier = run_red_green(store, folder, {})
+    identifier = run_red_green(store, folder, {}, inherited={})
     record = load_red_green(store, identifier)
     assert record.status == "passed"
     for side, outcome in (("red", "fail"), ("green", "pass")):
@@ -374,7 +384,7 @@ def test_judged_criteria_take_one_judge_call_per_side_and_are_flagged(
         {"comma": "unmet", "already": "met", "never": "unmet"},
         {"comma": "met", "already": "met", "never": "unmet"},
     )
-    record = load_red_green(store, run_red_green(store, folder, {}, judge=recipe))
+    record = load_red_green(store, run_red_green(store, folder, {}, judge=recipe, inherited={}))
     assert [
         (item.criterion_id, item.source, item.status, item.flags) for item in record.criteria
     ] == [
@@ -408,7 +418,7 @@ def test_graders_context_reaches_the_red_green_judge_requests(store, graded_benc
         store, tmp_path, case_id, criteria=criteria, context="CONTEXTSENTINEL applies."
     )
     recipe, root = fake_judge(tmp_path, {"comma": "unmet"}, {"comma": "met"})
-    load_red_green(store, run_red_green(store, folder, {}, judge=recipe))
+    load_red_green(store, run_red_green(store, folder, {}, judge=recipe, inherited={}))
     requests = sorted(root.glob("request-*.json"))
     assert len(requests) == 2
     assert all("CONTEXTSENTINEL applies." in path.read_text() for path in requests)
@@ -427,7 +437,7 @@ def test_after_run_pass_if_is_checked_and_rubric_files_are_not(store, graded_ben
         store, tmp_path, case_id, after=after, files={"graders/review.md": RUBRIC.encode()}
     )
     recipe, root = fake_judge(tmp_path, {"style": "unmet"}, {"style": "met"})
-    record = load_red_green(store, run_red_green(store, folder, {}, judge=recipe))
+    record = load_red_green(store, run_red_green(store, folder, {}, judge=recipe, inherited={}))
     assert [
         (item.criterion_id, item.phase, item.must, item.status) for item in record.criteria
     ] == [
@@ -462,14 +472,14 @@ def test_red_green_scales_the_judge_output_limit_with_the_criterion_count(
         update={"budget": recipe.budget.model_copy(update={"max_output_bytes": 1024})}
     )
     seen = []
-    real = red_green.invoke_fact_judge
+    real = red_green.invoke_criterion_judge
 
     def recording(used, *args, **kwargs):
         seen.append(used.budget.max_output_bytes)
         return real(used, *args, **kwargs)
 
-    monkeypatch.setattr(red_green, "invoke_fact_judge", recording)
-    record = load_red_green(store, run_red_green(store, folder, {}, judge=small))
+    monkeypatch.setattr(red_green, "invoke_criterion_judge", recording)
+    record = load_red_green(store, run_red_green(store, folder, {}, judge=small, inherited={}))
     assert record.status == "passed"
     assert seen == [4096 + 2 * 16 * 1024] * 2
 
@@ -481,6 +491,7 @@ def test_red_green_scales_the_judge_output_limit_with_the_criterion_count(
         ("criterion-id", "different criterion"),
         ("failed-call", "failed judge call"),
         ("blank-evidence", "without evidence"),
+        ("dropped-call", "judge calls differ from one call per checked side"),
     ],
 )
 def test_red_green_rejects_inconsistent_judge_judgments(
@@ -491,7 +502,7 @@ def test_red_green_rejects_inconsistent_judge_judgments(
         store, tmp_path, case_id, criteria=(punctuation(store, case_id), judged("comma"))
     )
     recipe, _ = fake_judge(tmp_path, {"comma": "unmet"}, {"comma": "met"})
-    identifier = run_red_green(store, folder, {}, judge=recipe)
+    identifier = run_red_green(store, folder, {}, judge=recipe, inherited={})
     record = load_red_green(store, identifier)
     files = store.read_blobs(identifier)
     result = record.criteria[1]
@@ -504,6 +515,8 @@ def test_red_green_rejects_inconsistent_judge_judgments(
     calls = record.judge_calls
     if mutation == "failed-call":
         calls = (calls[0].model_copy(update={"status": "failed"}), *calls[1:])
+    if mutation == "dropped-call":
+        calls = calls[:1]
     changed = record.model_copy(
         update={"criteria": (record.criteria[0], result), "judge_calls": calls}
     )
@@ -528,7 +541,7 @@ def test_unjudged_criteria_stay_unclear_and_without_solution_take_one_call(
         solution=False,
     )
     recipe, _ = fake_judge(tmp_path, {"comma": "unmet"})
-    record = load_red_green(store, run_red_green(store, folder, {}, judge=recipe))
+    record = load_red_green(store, run_red_green(store, folder, {}, judge=recipe, inherited={}))
     assert [(item.criterion_id, item.red, item.green) for item in record.criteria[1:]] == [
         ("comma", "unmet", None),
         ("silent", "unclear", None),
@@ -537,13 +550,41 @@ def test_unjudged_criteria_stay_unclear_and_without_solution_take_one_call(
     assert record.status == "unavailable"
 
 
+@pytest.mark.integration
+def test_red_green_refuses_a_green_side_for_a_case_without_a_solution_patch(
+    store, graded_benchmark, tmp_path
+):
+    folder = folder_for(store, tmp_path, graded_benchmark.cases[0], solution=False)
+    identifier = run_red_green(store, folder, {}, inherited={})
+    record = load_red_green(store, identifier)
+    result = record.criteria[0]
+    green = result.model_copy(
+        update={
+            "green": "met",
+            "green_execution": result.red_execution.model_copy(update={"outcome": "pass"}),
+            "flags": red_green_flags(result.red, "met"),
+            "status": criterion_status(result.red, "met"),
+        }
+    )
+    changed = store.put(
+        ObjectKind.RED_GREEN,
+        record.model_copy(update={"criteria": (green,), "status": red_green_status((green,))}),
+        files=store.read_blobs(identifier),
+        references=(record.repository_id,),
+    )
+    frozen, blobs = check_case_folder(store, folder, {})
+    assert check_red_green(store, identifier, frozen, blobs).record.status == "unavailable"
+    with pytest.raises(IntegrityError, match="sides differ from the available solution patch"):
+        check_red_green(store, changed, frozen, blobs)
+
+
 def test_judged_criteria_need_a_judge_for_red_green(store, graded_benchmark, tmp_path):
     case_id = graded_benchmark.cases[0]
     folder = folder_for(
         store, tmp_path, case_id, criteria=(punctuation(store, case_id), judged("comma"))
     )
     with pytest.raises(InputError, match=r"\(comma\); pass --judge"):
-        run_red_green(store, folder, {})
+        run_red_green(store, folder, {}, inherited={})
     assert red_green_objects(store) == []
 
 
@@ -594,72 +635,133 @@ def test_verifier_environment_and_setup_match_grading_contract(store, graded_ben
     assert not marker.exists()
 
 
+def _red_green_mutation(record, files, mutation):  # noqa: PLR0911
+    def evidence_path(side, suffix):
+        return next(name for name in files if f"/{side}/" in name and name.endswith(suffix))
+
+    def criterion(**update):
+        return CriterionRedGreen.model_validate(record.criteria[0].model_dump() | update)
+
+    if mutation == "fingerprint":
+        return record.model_copy(update={"fingerprint": "a" * 64}), files
+    if mutation == "criteria":
+        return record.model_copy(update={"criteria": (criterion(must=False),)}), files
+    if mutation == "files":
+        return record, {}
+    if mutation == "outside":
+        return record, files | {"checks/elsewhere/notes.txt": b"stray\n"}
+    if mutation == "criteria-count":
+        extra = CriterionRedGreen(
+            criterion_id="extra",
+            phase=None,
+            must=False,
+            source="judge",
+            red="unclear",
+            green="unclear",
+            flags=red_green_flags("unclear", "unclear"),
+            status=criterion_status("unclear", "unclear"),
+        )
+        criteria = (*record.criteria, extra)
+        return record.model_copy(
+            update={"criteria": criteria, "status": red_green_status(criteria)}
+        ), files
+    if mutation == "judge-calls":
+        call = RoleCall(call_id="judge-red", role="judge", status="failed")
+        return record.model_copy(update={"judge_calls": (call,)}), files
+    if mutation == "green-side":
+        red = record.criteria[0].red
+        changed = criterion(
+            green=None,
+            green_execution=None,
+            flags=red_green_flags(red, None),
+            status=criterion_status(red, None),
+        )
+        return record.model_copy(
+            update={"criteria": (changed,), "status": red_green_status((changed,))}
+        ), files
+    if mutation == "unobserved":
+        execution = record.criteria[0].red_execution.model_copy(update={"error": "not observed"})
+        result = evidence_path("red", "result.json")
+        return record.model_copy(
+            update={"criteria": (criterion(red_execution=execution.model_dump()),)}
+        ), files | {result: canonical_json(execution)}
+    if mutation == "verifier-cleanup":
+        path = evidence_path("red", "-cleanup.json")
+        cleanup = parse_model(files[path], CleanupReport)
+        return record, files | {
+            path: canonical_json(cleanup.model_copy(update={"known_writers_stopped": False}))
+        }
+    path = evidence_path(
+        "red",
+        {"command": "-command.json", "stdout": "stdout.bin"}.get(mutation, "result.json"),
+    )
+    if mutation == "missing-result":
+        return record, {name: content for name, content in files.items() if name != path}
+    if mutation == "stdout":
+        return record, files | {path: b"different observed output\n"}
+    if mutation == "command":
+        command = parse_model(files[path], CommandSpec).model_copy(update={"timeout_seconds": 1})
+        return record, files | {path: canonical_json(command)}
+    if mutation == "result":
+        return record, files | {path: canonical_json(record.criteria[0].green_execution)}
+    return record, files
+
+
 @pytest.mark.parametrize(
-    "mutation",
+    ("mutation", "message"),
     [
-        "fingerprint",
-        "criteria",
-        "files",
-        "evidence-owner",
-        "stdout",
-        "result",
-        "missing-result",
-        "command",
+        ("fingerprint", "fingerprint differs from its frozen case"),
+        ("criteria", "criterion differs from the case's criterion"),
+        ("files", "omits a retained execution result"),
+        ("evidence-owner", "evidence belongs to a different check"),
+        ("stdout", "stream digest differs from execution evidence"),
+        ("result", "execution differs from its retained evidence"),
+        ("missing-result", "omits a retained execution result"),
+        ("command", "command differs from its verifier"),
+        ("outside", "evidence outside its declared executions"),
+        ("criteria-count", "criteria differ from the case's checked criteria"),
+        ("judge-calls", "judge calls differ from one call per checked side"),
+        ("green-side", "sides differ from the available solution patch"),
+        ("unobserved", "lacks observed verifier execution evidence"),
+        ("verifier-cleanup", "verifier cleanup evidence is unresolved or missing"),
+        ("record-cleanup", "requires stopped owned writers"),
+        ("record-files", "manifest differs from its repository or cleanup report"),
+        ("evidence-map", "evidence map differs from its manifest"),
     ],
 )
 def test_red_green_validates_its_case_and_retained_evidence(
-    store, graded_benchmark, red_green_checked, tmp_path, mutation
+    store, graded_benchmark, red_green_checked, tmp_path, mutation, message
 ):
     identifier = red_green_checked
     folder = case_folder(store, graded_benchmark.cases[0], tmp_path / GRADED_CASE)
     frozen, blobs = check_case_folder(store, folder, {})
     record = load_red_green(store, identifier)
     files = store.read_blobs(record.evidence_id)
-    owner = record.fingerprint
-    if mutation == "fingerprint":
-        record = record.model_copy(update={"fingerprint": "a" * 64})
-    elif mutation == "criteria":
-        record = record.model_copy(
-            update={"criteria": (record.criteria[0].model_copy(update={"must": False}),)}
-        )
-    elif mutation == "files":
-        files = {}
-    elif mutation == "evidence-owner":
-        owner = "b" * 64
-    else:
-        suffix = (
-            "-command.json"
-            if mutation == "command"
-            else "stdout.bin"
-            if mutation == "stdout"
-            else "result.json"
-        )
-        path = next(name for name in files if "/red/" in name and name.endswith(suffix))
-        if mutation == "missing-result":
-            del files[path]
-        elif mutation == "stdout":
-            files[path] = b"different observed output\n"
-        elif mutation == "command":
-            files[path] = canonical_json(
-                parse_model(files[path], CommandSpec).model_copy(update={"timeout_seconds": 1})
-            )
-        else:
-            files[path] = canonical_json(record.criteria[0].green_execution)
+    record, files = _red_green_mutation(record, files, mutation)
+    declared = {name: digest(content) for name, content in files.items()}
     evidence = RedGreenEvidence(
         case_name=record.case_name,
-        fingerprint=owner,
-        files={name: digest(content) for name, content in files.items()},
+        fingerprint="b" * 64 if mutation == "evidence-owner" else record.fingerprint,
+        files=declared | ({"checks/unstored.txt": "c" * 64} if mutation == "evidence-map" else {}),
     )
     record = record.model_copy(
         update={"evidence_id": store.put(ObjectKind.RED_GREEN_EVIDENCE, evidence, files=files)}
     )
+    record_files = store.read_blobs(identifier)
+    if mutation == "record-cleanup":
+        cleanup = parse_model(record_files["cleanup.json"], CleanupReport)
+        record_files["cleanup.json"] = canonical_json(
+            cleanup.model_copy(update={"known_writers_stopped": False})
+        )
+    if mutation == "record-files":
+        record_files["notes.txt"] = b"extra\n"
     changed = store.put(
         ObjectKind.RED_GREEN,
         record,
-        files=store.read_blobs(identifier),
+        files=record_files,
         references=(record.repository_id,),
     )
-    with pytest.raises((InputError, IntegrityError)):
+    with pytest.raises((InputError, IntegrityError), match=message):
         check_red_green(store, changed, frozen, blobs)
     assert check_red_green(store, identifier, frozen, blobs).record.status == "passed"
 
@@ -670,11 +772,11 @@ def test_freeze_needs_a_fresh_red_green_check_and_records_it(store, graded_bench
     folder = folder_for(store, tmp_path, case_id)
     with pytest.raises(InputError, match="run case red-green greeting first"):
         freeze_case(store, folder, {}, name="greeting")
-    first = run_red_green(store, folder, {})
+    first = run_red_green(store, folder, {}, inherited={})
     (folder / "graders/hidden.py").write_text("print('PRIVATE_VERIFIER_SENTINEL')\n")
     with pytest.raises(InputError, match="the case changed since its red/green check"):
         freeze_case(store, folder, {}, name="greeting")
-    second = run_red_green(store, folder, {})
+    second = run_red_green(store, folder, {}, inherited={})
     assert second != first
     assert store.resolve("red-green/greeting") == second
     assert load_red_green(store, first).status == "passed"
@@ -695,7 +797,7 @@ def test_a_frozen_case_bundle_carries_its_red_green_summary_and_raw_evidence_on_
     store, graded_benchmark, tmp_path
 ):
     folder = folder_for(store, tmp_path, graded_benchmark.cases[0])
-    identifier = run_red_green(store, folder, {})
+    identifier = run_red_green(store, folder, {}, inherited={})
     record = load_red_green(store, identifier)
     case_id = freeze_case(store, folder, {}, name="greeting")
     path = tmp_path / "case.tar"
@@ -777,7 +879,7 @@ def test_raw_red_green_evidence_needs_its_declared_sensitive_class(
 def test_native_lock_prevents_red_green_execution(store, graded_benchmark, tmp_path):
     folder = folder_for(store, tmp_path, graded_benchmark.cases[0])
     with store.native_lock(), pytest.raises(LockBusyError):
-        run_red_green(store, folder, {})
+        run_red_green(store, folder, {}, inherited={})
     assert red_green_objects(store) == []
 
 
@@ -813,7 +915,7 @@ def test_hard_interrupted_initial_publication_allows_later_native_progress(
         "def interrupt(*args, **kwargs):\n"
         "    os.kill(os.getpid(), signal.SIGKILL)\n"
         "filesystem.write_all = interrupt\n"
-        "run_red_green(ObjectStore(Path(sys.argv[1])), Path(sys.argv[2]), {})\n"
+        "run_red_green(ObjectStore(Path(sys.argv[1])), Path(sys.argv[2]), {}, inherited={})\n"
     )
     interrupted = subprocess.run(
         [sys.executable, "-c", program, str(store.root), str(folder)],
@@ -830,7 +932,9 @@ def test_hard_interrupted_initial_publication_allows_later_native_progress(
     assert len(original) == 1
     assert list(original.values()) == [b""]
     if action == "red-green":
-        assert load_red_green(store, run_red_green(store, folder, {})).status == "passed"
+        assert (
+            load_red_green(store, run_red_green(store, folder, {}, inherited={})).status == "passed"
+        )
     elif action == "run":
         result = run_bench(
             store,
@@ -861,7 +965,7 @@ def test_interrupted_verifier_stops_owned_writers_and_retains_recovery_evidence(
     check = red_green.check_copy
     timers = []
 
-    def cancel(context, fact, side):
+    def cancel(context, criterion, side):
         own = context.on_identities
 
         def cancel_after_launch(identities):
@@ -871,11 +975,11 @@ def test_interrupted_verifier_stops_owned_writers_and_retains_recovery_evidence(
             timer.start()
 
         context.on_identities = cancel_after_launch
-        return check(context, fact, side)
+        return check(context, criterion, side)
 
     monkeypatch.setattr(red_green, "check_copy", cancel)
     with pytest.raises(KeyboardInterrupt):
-        run_red_green(store, folder, {})
+        run_red_green(store, folder, {}, inherited={})
     for timer in timers:
         timer.join()
     state_path = next((store.root / "red-green").glob("*/operation.json"))
@@ -907,7 +1011,7 @@ def test_unresolved_owned_writers_block_evidence_capture_and_publication(
     monkeypatch.setattr(RedGreenOwnership, "reconcile", unresolved)
     monkeypatch.setattr(red_green, "_evidence", capture_forbidden)
     with pytest.raises(InputError, match="unresolved"):
-        run_red_green(store, folder, {})
+        run_red_green(store, folder, {}, inherited={})
     assert red_green_objects(store) == []
     assert list((store.root / "red-green").glob("*/operation.json"))
 
@@ -954,6 +1058,11 @@ def test_red_green_show_validates_a_retained_record_and_refuses_run_only_flags(
     assert "cannot be used with --show" in json.loads(capsys.readouterr().err)["error"]["message"]
     assert main([*common, "unused-case", "--evidence", "checks/x"]) == 2
     assert "use it with --show" in json.loads(capsys.readouterr().err)["error"]["message"]
+    for paging in (["--offset", "4"], ["--limit", "8"]):
+        assert main([*common, "--show", red_green_checked, *paging]) == 2
+        assert json.loads(capsys.readouterr().err)["error"]["message"] == (
+            "--offset and --limit page an evidence file; use them with --evidence."
+        )
 
 
 def test_schema_version_is_strict(store, red_green_checked):
@@ -1011,7 +1120,7 @@ def test_unresolved_red_green_recovery_guards_all_native_entrypoints(
     monkeypatch.setattr("dryheave.red_green_recovery.psutil.Process", denied)
     with pytest.raises(InputError, match="unresolved owned writers"):
         if action == "red-green":
-            run_red_green(store, folder, {})
+            run_red_green(store, folder, {}, inherited={})
         elif action == "run":
             run_bench(
                 store,
@@ -1031,15 +1140,15 @@ def test_public_cancellation_returns_retry_instruction(
 ):
     judges = []
 
-    def interrupted(_store, _root, _voices, *, judge):
-        judges.append(judge)
+    def interrupted(_store, _root, _voices, *, judge, inherited):
+        judges.append((judge, inherited))
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("dryheave.authoring_cli.run_red_green", interrupted)
+    monkeypatch.setattr("dryheave.case_cli.run_red_green", interrupted)
     folder = folder_for(store, tmp_path, graded_benchmark.cases[0])
     common = ["--store", str(store.root), "case", "red-green", str(folder), "--json"]
     assert main(common) == 130
-    assert main([*common, "--judge", "claude-haiku-4-5", "--claude", "/opt/claude"]) == 130
+    assert main([*common, "--judge", "claude-haiku-4-5"]) == 130
     first, second = capsys.readouterr().err.splitlines()
     assert json.loads(first)["error"]["code"] == "cancelled"
     assert f"case red-green {folder}" in json.loads(first)["error"]["message"]
@@ -1047,12 +1156,14 @@ def test_public_cancellation_returns_retry_instruction(
         f"case red-green {folder} --judge claude-haiku-4-5"
         in json.loads(second)["error"]["message"]
     )
-    assert judges[0] is None
-    assert (judges[1].kind, judges[1].model, judges[1].command.argv) == (
+    assert judges[0] == (None, os.environ)
+    judge, inherited = judges[1]
+    assert (judge.kind, judge.model, judge.command.argv) == (
         "claude",
         "claude-haiku-4-5",
-        ("/opt/claude",),
+        ("claude",),
     )
+    assert inherited is os.environ
 
 
 @pytest.mark.integration
@@ -1072,3 +1183,9 @@ def test_run_export_discloses_unlinked_red_green_evidence(store, graded_benchmar
     )
     assert "red/green verifier and judge outputs" in manifest.omitted
     assert manifest.included == ("curated-inputs", "structured-results")
+
+
+def test_a_case_folder_name_must_start_with_a_letter_or_digit(tmp_path):
+    assert case_name(tmp_path / "greeting-2") == "greeting-2"
+    with pytest.raises(InputError, match=r"^Case folder name '\.hidden' must start with a letter"):
+        case_name(tmp_path / ".hidden")

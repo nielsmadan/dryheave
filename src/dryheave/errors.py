@@ -1,6 +1,10 @@
+from collections.abc import Mapping
+
+
 class DryheaveError(Exception):
     code = "dryheave_error"
     exit_code = 1
+    data: Mapping[str, object] | None = None
 
 
 class InputError(DryheaveError):
@@ -18,6 +22,14 @@ class NotFoundError(DryheaveError):
 
 class ConflictError(DryheaveError):
     code = "conflict"
+
+
+class CleanError(DryheaveError):
+    code = "clean_failed"
+
+    def __init__(self, message: str, data: Mapping[str, object]) -> None:
+        super().__init__(message)
+        self.data = data
 
 
 class LockBusyError(ConflictError):

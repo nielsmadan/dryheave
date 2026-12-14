@@ -31,7 +31,6 @@ from dryheave.bench_models import (
 from dryheave.benches import load_role
 from dryheave.cases import (
     FollowUpStep,
-    SavedFilesLimits,
     load_case,
     must_criteria,
     phase_criteria,
@@ -123,8 +122,8 @@ from dryheave.runner_models import (
     FeedbackRecord,
     QuarantinedCapture,
 )
-from dryheave.runner_state import ExecutionJournal
-from dryheave.saved_files import SavedFilesBuilder, save_files
+from dryheave.runner_state import SCRATCH_DIRECTORY, ExecutionJournal
+from dryheave.saved_files import EVIDENCE_LIMITS, SavedFilesBuilder, save_files
 from dryheave.saved_files_models import SavedFileOmission, SavedFiles
 from dryheave.serialization import canonical_json, digest, parse_model
 from dryheave.storage import ObjectStore
@@ -241,9 +240,10 @@ class TrialExecution:
         if journal.options is None:
             raise InputError("Run execution options are missing.")
         self.store, self.journal, self.bench, self.trial = store, journal, bench, trial
-        self.state, self.cancelled, self.options = state, cancelled, journal.options
+        self.state, self.cancelled = state, cancelled
+        self.options = journal.options.for_case(trial.case_id)
         self.root = journal.attempt_root(state)
-        self.workspace = Path(state.workspace)
+        self.workspace = journal.workspace_path(state)
         self.case = load_case(store, trial.case_id)
         self.content = self.case.frozen.case
         self.voice = load_frozen_voice(store, self.case.frozen.voice_id)
@@ -383,7 +383,11 @@ class TrialExecution:
         terminal = TuiTestTerminal(Path(self.options.transport), runtime, limits=limits)
         self.terminal = terminal
         terminal.artifacts.on_record = self._transport_event
-        self.update(runtime=str(runtime), terminal_session=terminal.session)
+        self.update(
+            runtime=runtime.name,
+            runtime_parent=str(runtime.parent),
+            terminal_session=terminal.session,
+        )
         source_native = NativeLogSource(
             native_log_root(
                 Path(self.state.launch_plan.config_roots["config"]),
@@ -828,7 +832,7 @@ class TrialExecution:
     def _check(self, inherited: Mapping[str, str]) -> DoneCheck | None:
         self.done_checks += 1
         done_check_id = "d-" + uuid4().hex
-        scratch = self.store.root / "scratch"
+        scratch = self.store.root / SCRATCH_DIRECTORY
         privates = tuple(scratch / f"done-check-{uuid4().hex}" for _ in range(DONE_CHECK_ATTEMPTS))
         self.journal.record(
             self.state,
@@ -836,7 +840,7 @@ class TrialExecution:
             {
                 "done_check_id": done_check_id,
                 "turn": self.accepted,
-                "private": [str(path) for path in privates],
+                "private": [f"{SCRATCH_DIRECTORY}/{path.name}" for path in privates],
             },
         )
         started = time.monotonic()
@@ -943,7 +947,7 @@ class TrialExecution:
             workspace=self.workspace,
             transcript=self._transcript(),
             recipe=self.done_check_judge,
-            scratch=self.store.root / "scratch",
+            scratch=self.store.root / SCRATCH_DIRECTORY,
             retained=self.done_check_root,
             call_context=context,
             deadline=deadline,
@@ -1239,18 +1243,18 @@ class TrialExecution:
         self.update(stage=TrialStage.CAPTURED, capture_id=identifier)
 
     def _evidence(self) -> tuple[dict[str, bytes], tuple[str, ...]]:
-        builder = SavedFilesBuilder(
-            SavedFilesLimits(max_bytes=128 * 1024 * 1024, max_files=30000, max_depth=32)
-        )
+        builder = SavedFilesBuilder(EVIDENCE_LIMITS)
         sources = [
             (name, self.root / name)
             for name in (SETUP, TERMINAL, SIMULATED_USER, RECOVERY_TERMINAL)
         ]
-        if self.state.runtime is not None:
-            sources.append(("transport", Path(self.state.runtime)))
+        if self.state.runtime is not None and self.state.runtime_parent is not None:
+            sources.append(("transport", Path(self.state.runtime_parent) / self.state.runtime))
         sources.append((DONE_CHECKS_DIR, self.done_check_root))
         for name, root in sources:
             if not root.exists():
+                if name == "transport":
+                    builder.omit(name, "evidence_unavailable")
                 continue
             try:
                 paths = builder.walk(root)

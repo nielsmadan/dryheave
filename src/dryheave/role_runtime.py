@@ -1,4 +1,5 @@
 import os
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
@@ -21,6 +22,7 @@ from dryheave.serialization import canonical_json, parse_model
 
 RUNTIME_MARKER = "runtime-bindings.json"
 MAX_RUNTIMES = 1000
+RELATIVE_CONFIG = {"config": "config"}
 
 
 class RoleBindings(StrictModel):
@@ -29,6 +31,11 @@ class RoleBindings(StrictModel):
     config_roots: dict[str, str]
     runtime_files: tuple[RuntimeFileReference, ...] = Field(default=(), max_length=1)
     identities: dict[str, tuple[int, int, int]] = Field(default_factory=dict, max_length=1)
+    links: dict[str, str] = Field(default_factory=dict, max_length=1)
+
+
+def _located(plan: RoleBindings, root: Path) -> RoleBindings:
+    return plan.model_copy(update={"config_roots": {"config": str(root.absolute() / "config")}})
 
 
 def prepare_runtime(
@@ -46,18 +53,28 @@ def prepare_runtime(
     for name in ("config", "tmp", "work"):
         ensure_directory(root / name)
     plan = RoleBindings(
-        config_roots={"config": str(root / "config")},
+        config_roots=RELATIVE_CONFIG,
         runtime_files=recipe.runtime.runtime_files
         if isinstance(recipe.runtime, RoleRuntime)
         else (),
     )
-    bindings = RuntimeBindings(plan, inherited)
+    bindings = RuntimeBindings(_located(plan, root), inherited)
     atomic_write(root / RUNTIME_MARKER, canonical_json(plan), replace=False)
     try:
         bindings.__enter__()
         atomic_write(
             root / RUNTIME_MARKER,
-            canonical_json(plan.model_copy(update={"identities": bindings.owned})),
+            canonical_json(
+                plan.model_copy(
+                    update={
+                        "identities": bindings.owned,
+                        "links": {
+                            target: os.readlink(root / "config" / target)
+                            for target in bindings.owned
+                        },
+                    }
+                )
+            ),
         )
         artifacts.record(
             "runtime",
@@ -88,6 +105,16 @@ def prepare_runtime(
     return bindings
 
 
+def _link_identity(path: Path, link: str) -> tuple[int, int, int] | None:
+    try:
+        identity = path.lstat()
+        if stat.S_ISLNK(identity.st_mode) and os.readlink(path) == link:
+            return (identity.st_dev, identity.st_ino, identity.st_ctime_ns)
+    except FileNotFoundError:
+        pass
+    return None
+
+
 def reconcile_runtimes(root: Path) -> None:
     names: list[str] = []
     try:
@@ -101,14 +128,24 @@ def reconcile_runtimes(root: Path) -> None:
     for name in names:
         runtime = root / name
         plan = parse_model(read_bytes(runtime / RUNTIME_MARKER, limit=65536), RoleBindings)
-        expected = str(runtime.absolute() / "config")
-        if plan.config_roots != {"config": expected} or set(plan.identities) - {"auth.json"}:
+        if (
+            plan.config_roots != RELATIVE_CONFIG
+            or set(plan.identities) - {"auth.json"}
+            or set(plan.links) != set(plan.identities)
+        ):
             raise InputError("Role runtime ownership differs from its recorded directory.")
         if "auth.json" not in plan.identities and (runtime / "config/auth.json").is_symlink():
             raise InputError(
                 "Role auth binding has no durable ownership identity; preserve it for review."
             )
-        bindings = RuntimeBindings(plan, {})
+        bindings = RuntimeBindings(_located(plan, runtime), {})
         bindings.owned.update(plan.identities)
+        for target, link in plan.links.items():
+            current = _link_identity(runtime / "config" / target, link)
+            if current is not None:
+                bindings.owned[target] = current
         if bindings.close():
-            raise InputError("Role runtime binding was replaced; preserve it for manual review.")
+            raise InputError(
+                f"Role runtime binding in {runtime} was replaced, or the runtime was copied or "
+                "moved with a different link; preserve it for manual review."
+            )

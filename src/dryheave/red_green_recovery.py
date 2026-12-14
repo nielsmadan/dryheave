@@ -18,6 +18,7 @@ from dryheave.filesystem import (
     file_lock,
     publish_directory,
     read_bytes,
+    same_path,
 )
 from dryheave.models import Name, ObjectId, RunId, StrictModel
 from dryheave.process_ownership import ProcessOwner
@@ -29,6 +30,7 @@ class RedGreenOperation(StrictModel):
     schema_version: Literal[1] = 1
     operation_id: RunId
     case_name: Name
+    store_root: str
     created_at: AwareDatetime
     owned: tuple[ProcessIdentity, ...] = ()
     cleanup: CleanupReport | None = None
@@ -45,7 +47,10 @@ class RedGreenOwnership:
         owner = cls(
             root,
             RedGreenOperation(
-                operation_id=root.name, case_name=case_name, created_at=datetime.now(UTC)
+                operation_id=root.name,
+                case_name=case_name,
+                store_root=str(root.parent.parent),
+                created_at=datetime.now(UTC),
             ),
         )
         staged = root.parent / f".pending-{uuid4().hex}"
@@ -80,8 +85,12 @@ class RedGreenOwnership:
             for identity in self.state.owned:
                 try:
                     process = psutil.Process(identity.pid)
-                    if process.create_time() == identity.created:
+                    if process.create_time() != identity.created:
+                        continue
+                    if same_path(self.state.store_root, self.root.parent.parent):
                         owner.add(process)
+                    else:
+                        errors.append("recorded_process_outside_store")
                 except psutil.NoSuchProcess:
                     continue
                 except psutil.AccessDenied:

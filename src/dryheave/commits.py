@@ -510,8 +510,8 @@ def _bounds(history_limit: int, candidate_limit: int) -> None:
         raise LimitError(f"Survey candidates must be limited to 1-{MAX_CANDIDATE_LIMIT}.")
 
 
-def _eligible(commits: list[_Commit]) -> tuple[list[_Commit], list[ExcludedCommit], int]:
-    eligible: list[_Commit] = []
+def _screen(commits: list[_Commit]) -> tuple[list[_Commit], list[ExcludedCommit], int]:
+    kept: list[_Commit] = []
     excluded: list[ExcludedCommit] = []
     merges = 0
     for commit in commits:
@@ -521,27 +521,27 @@ def _eligible(commits: list[_Commit]) -> tuple[list[_Commit], list[ExcludedCommi
             continue
         kind = commit.change_class
         if kind == "code":
-            eligible.append(commit)
+            kept.append(commit)
         else:
             excluded.append(ExcludedCommit(sha=commit.sha, subject=commit.subject, reason=kind))
-    return eligible, excluded, merges
+    return kept, excluded, merges
 
 
 def _select(
-    eligible: list[_Commit], convention: ConventionReport
+    kept: list[_Commit], convention: ConventionReport
 ) -> tuple[Literal[1, 2, 3] | None, list[tuple[_Commit, str]], str]:
-    chosen = _tier_one(eligible, convention)
+    chosen = _tier_one(kept, convention)
     if chosen:
         return (
             1,
             chosen,
             "Tier 1: candidates carry a bug-indicating prefix from the vocabulary this repository's own history shows.",
         )
-    chosen = _tier_two(eligible)
+    chosen = _tier_two(kept)
     if chosen:
         note = "Tier 2: no usable convention produced candidates, so bug-indicating words anywhere in the subject or body selected these commits."
         return 2, chosen, note
-    chosen = _tier_three(eligible)
+    chosen = _tier_three(kept)
     if chosen:
         return (
             3,
@@ -566,9 +566,9 @@ def survey_repository(
     git = _open(repo)
     head = _head(git)
     commits = _history(git, history_limit)
-    eligible, excluded, merges = _eligible(commits)
+    kept, excluded, merges = _screen(commits)
     convention = _convention([commit.subject for commit in commits if not commit.merge])
-    tier, chosen, note = _select(eligible, convention)
+    tier, chosen, note = _select(kept, convention)
     index = _index(scan)
     absolute = repo.absolute()
     candidates: list[CommitCandidate] = []

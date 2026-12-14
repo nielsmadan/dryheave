@@ -17,6 +17,49 @@ from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
 
 
+@pytest.mark.parametrize("present", [True, False])
+def test_recovered_attempt_takes_transport_evidence_from_the_runtime_it_launched_under(
+    store, benchmark, tmp_path, present
+):
+    identifier = create_bench(store, benchmark)
+    bench = load_bench(store, identifier)
+    run_id = RunStore(store.root).create(identifier)
+    launched_under = tmp_path / "launched-rt"
+    runtime = launched_under / "abc1234567"
+    if present:
+        runtime.mkdir(parents=True)
+        (runtime / "transport.log").write_bytes(b"transport evidence")
+    with RunStore(store.root).open(run_id) as journal:
+        execution = ExecutionJournal(journal)
+        execution.configure(RunOptions(mode="offline-fixture"))
+        state = execution.reserve(bench.trials[0].trial_id)
+        materialize_repository(
+            store,
+            load_frozen_case(store, "task").source.repository,
+            execution.attempt_root(state) / "workspace",
+        )
+        execution.save(
+            state.model_copy(
+                update={
+                    "stage": TrialStage.PREPARING,
+                    "runtime": runtime.name,
+                    "runtime_parent": str(launched_under),
+                }
+            )
+        )
+
+    result = run_bench(store, resume=run_id, host=HOST)
+
+    capture = load_capture(store, result.pending_grading[0])
+    if present:
+        assert (
+            store.read_blob(result.pending_grading[0], "evidence/transport/transport.log")
+            == b"transport evidence"
+        )
+    else:
+        assert "transport:evidence_unavailable" in capture.evidence_omissions
+
+
 @pytest.mark.integration
 def test_recovery_stops_only_recorded_process_identity_before_capture(store, benchmark):
     identifier = create_bench(store, benchmark)
@@ -117,13 +160,13 @@ def test_a_done_check_intent_without_a_result_is_recovered_as_unknown(
     store, graded_benchmark, tmp_path
 ):
     from dryheave.feedback_loop import done_check_records
-    from dryheave.judges import DoneCheck, FactJudgment
+    from dryheave.judges import CriterionJudgment, DoneCheck
 
     benchmark, _ = judged_case_benchmark(store, graded_benchmark, tmp_path)
     identifier = create_bench(store, benchmark)
     bench = load_bench(store, identifier)
     run_id = RunStore(store.root).create(identifier)
-    private = store.root / "scratch" / "inspection-left-behind"
+    private = store.root / "scratch" / f"done-check-{'d' * 32}"
     finished = DoneCheck(
         done_check_id="i-1",
         turn=2,
@@ -131,7 +174,7 @@ def test_a_done_check_intent_without_a_result_is_recovered_as_unknown(
         input_digest="b" * 64,
         status="completed",
         judgments=(
-            FactJudgment(
+            CriterionJudgment(
                 criterion_id="punctuation", verdict="unmet", observation="No comma.", evidence="x"
             ),
         ),
@@ -145,7 +188,11 @@ def test_a_done_check_intent_without_a_result_is_recovered_as_unknown(
             execution.record(
                 state,
                 "done-check-intent",
-                {"done_check_id": done_check_id, "turn": turn, "private": [str(private)]},
+                {
+                    "done_check_id": done_check_id,
+                    "turn": turn,
+                    "private": [f"scratch/{private.name}"],
+                },
             )
             if done_check_id == "i-1":
                 execution.record(state, "done-check", finished.model_dump(mode="json"))

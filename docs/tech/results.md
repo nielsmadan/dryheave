@@ -3,7 +3,7 @@
 The design decisions behind checks, metrics commands, default rubrics, pricing,
 summaries and regrade are in docs/decisions/0002-benchmark-results.md.
 
-Execution and grading are explicit commands. `run` stops writers and captures;
+Execution and grading are explicit commands. `advanced run` stops writers and captures;
 `grade RUN_ID` cheat-checks, grades and advances each retained attempt to `finished`.
 `grade` and execution resume acquire the exclusive run and native locks. Repeating
 grading preserves finished IDs and never relaunches an agent or simulated user.
@@ -23,8 +23,8 @@ detached processes remain a native coverage limit. Optional judgments remain dis
 from trusted deterministic outcomes.
 
 ```sh
-uv run dryheave --store .dryheave run BENCH --mode offline-fixture --json
-uv run dryheave --store .dryheave run --status RUN_ID --json
+uv run dryheave --store .dryheave advanced run BENCH --mode offline-fixture --json
+uv run dryheave --store .dryheave advanced run --status RUN_ID --json
 uv run dryheave --store .dryheave grade RUN_ID --json
 uv run dryheave --store .dryheave report RUN_ID --json
 uv run dryheave --store .dryheave compare BEFORE_RUN AFTER_RUN --json
@@ -68,7 +68,7 @@ only when it is unchanged in the replacement, so correcting a criterion's `pass_
 gives the new verdict instead of a dispute. The grading records the replacement as `graded_case_id`, and
 `criteria_id` reflects the graded case.
 
-Every verifier, rubric, fact-judge, metrics and judge event of a regrade carries its
+Every verifier, rubric, criterion-judge, metrics and judge event of a regrade carries its
 `regrade_id`, so ordinary grading resume and report reconstruction never see
 them, and a regrade never reuses judge calls or evidence from an earlier pass.
 Grading files live under `attempts/<id>/regrades/<regrade_id>/grading`, and the
@@ -114,15 +114,15 @@ uv run dryheave --store .dryheave cheat-review RUN_ID --attempt ATTEMPT_ID \
 ```
 
 Checks run from frozen hidden entrypoints in independent copies. Criteria with
-the same explicit `suite_id` share a workspace in their frozen criteria order;
+the same explicit `suite` share a workspace in their frozen criteria order;
 independent criteria, shared suites and judge calls have separate directory namespaces.
 Final, red and green copies remain separate. An interrupted shared suite
 does not reconstruct its intermediate mutations; remaining results are errors.
 Materialized hidden bytes are checked before and after each execution. Executables are
 resolved outside agent-owned code; wrapper/inline-program prefixes are refused.
 Each result records exit outcome, expected execution marker, elapsed time and exact
-stdout/stderr hashes. Exit zero requires `expected_stdout`; a positive nonzero exit
-requires `expected_failure_stdout`, falling back to `expected_stdout` when the separate
+stdout/stderr hashes. Exit zero requires `pass_marker`; a positive nonzero exit
+requires `fail_marker`, falling back to `pass_marker` when the separate
 failure marker is absent. Missing markers and signal termination are execution errors,
 and a done-check run that the done-check deadline cut short is recorded as
 `deadline_exhausted` (final grading runs verifiers without that deadline).
@@ -140,7 +140,7 @@ launched, its copy could not be restored, its cleanup was unconfirmed, its hidde
 inputs changed, or grading was interrupted. Because `unmet` from a crash rests on the
 verifier running cleanly, an attempt is excluded with `verifier_unchecked` when a must
 verifier crashed on it and, in its own grading, that verifier's red/green status
-(`CriterionResult.red_green`: red unmet and green met is `passed`) is not `passed`; a marker-confirmed failure is not affected. Its outcome stays as graded, but it leaves pass rates. The
+(`CriterionResult.red_green`: red not met and green met is `passed`) is not `passed`; a marker-confirmed failure is not affected. Its outcome stays as graded, but it leaves pass rates. The
 per-criterion pass rate counts verifier and judged criteria by `verdict` (`met` is a
 pass, `unmet` a graded fail, no verdict is left out) and rubric criteria by `outcome`. Suspected/confirmed contamination is retained separately and excludes comparisons.
 
@@ -159,36 +159,36 @@ outcome `pass` when met and `fail` otherwise; a rubric keeps its outcome and sco
 observation (the rationale stays in grading evidence), and no verdict. The grading also holds the judge's
 `other_problems`, the problems no criterion covers, and `outcome` with `outcome_reason`:
 
-- `pass` / `all_met`: every must criterion is met; an unmet nice-to-have never fails.
-- `fail` / `unmet`: a must criterion is unmet in a reached phase, or in a phase the
+- `pass` / `all_met`: every must criterion is met; a nice-to-have not met never fails.
+- `fail` / `unmet`: a must criterion is not met in a reached phase, or in a phase the
   attempt never reached when the attempt ended for an agent-side reason: `timeout`,
   `simulated_user_stop`, `done_check_passed` or a budget stop; `budget_exhausted` when
   `turn_budget`, `simulated_user_budget`, `role_budget` or `done_check_budget` ended it.
 - `indeterminate` / `grading_error` (a must criterion has no verdict), `disputed`,
-  `unclear`, or `phase_unreached` (only unreached-phase must criteria are unmet and the
+  `unclear`, or `phase_unreached` (only unreached-phase must criteria are not met and the
   attempt stopped for any other reason, such as
-  `done_check_unavailable`, `exited` or `delivery_uncertain`). Indeterminate attempts are `not scored`, hence not counted.
+  `done_check_unavailable`, `exited` or `delivery_uncertain`). No-verdict attempts are `not scored`, hence not counted.
 
 Only stops the agent caused withhold nothing: a harness-side stop leaves unreached
-phases unjudged. `exited` is deliberately indeterminate because a CLI exit can be
+phases unjudged. `exited` deliberately gives no verdict because a CLI exit can be
 authentication or harness trouble as easily as an agent crash. A must criterion that
-is clearly unmet fails the attempt even when another is unclear or disputed. Any stop
-reason added later is indeterminate until it is listed as agent-side in
-`fact_metrics.AGENT_STOPS`.
+is clearly not met fails the attempt even when another is unclear or conflicting. Any stop
+reason added later gives no verdict until it is listed as agent-side in
+`criterion_metrics.AGENT_STOPS`.
 
 Criteria without a verifier (phase criteria and after-run `pass_if`) go to one final
 judge call (`FinalJudgeInput`: the done-check prompt plus a request for `other_problems`)
-over the final capture and transcript. Criteria missing from the answer are asked
+over the saved files and transcript. Criteria missing from the answer are asked
 again once on their own; still
 missing, they have no result. A judgment without evidence is `unclear`. When the final
 capture's snapshot digest equals the last completed done check's, a judged criterion whose
 final `met`/`unmet` verdict contradicts that done check is judged once more; still
 contradicting, it is `disputed`. The rubric call follows. Journal events
-`fact-judge-intent` and `fact-grade` (the judged `CriterionResult`s and `other_problems`) and
+`criterion-judge-intent` and `criterion-grade` (the judged `CriterionResult`s and `other_problems`) and
 `rubric-intent` make grading resumable without repeating a judge call; an intent with
 no result leaves those criteria without a result or the rubrics `interrupted_judge`.
 
-`Grading.fact_account` (`fact_metrics.py`, pure over the journal and results)
+`Grading.criterion_account` (`criterion_metrics.py`, pure over the journal and results)
 credits each phase criterion: `unprompted` (met, never nudged, never mentioned),
 `mentioned` (the simulated user cited it in an ordinary reply or dialog answer before
 any nudge), `nudged` (met after appearing in a `nudge` event's handed set, however
@@ -198,10 +198,10 @@ never reached). A phase is reached when a completed done check's earliest blocki
 phase got that far; with `max_done_checks: 0` every phase is. Unaided score is the mean credit
 (unprompted 1, mentioned 0.75, nudged 0.25, missed 0) over must criteria with
 `user_volunteers = false` in reached phases, `None` when there are none or when any
-such criterion ended unclear, disputed or without a result. The account also keeps
+such criterion ended unclear, conflicting or without a result. The account also keeps
 simulated user replies (ordinary replies only), nudge rounds, reached and unreached phases,
 nudged criteria per phase, and per criterion the times nudged, the first
-completed done check's verdict and regressions (met then unmet in the next completed
+completed done check's verdict and regressions (met then not met in the next completed
 done check whose snapshot digest changed).
 
 The judge uses the frozen JSON-command, Codex or Claude recipe and finite role
@@ -225,7 +225,7 @@ For criteria it receives `FinalJudgeInput` (`criteria` with `criterion_id`,
 Missing rubric judgments produce individual errors. Raw requests, responses and full
 rationale remain in optional grading evidence; structured results carry evidence hashes
 and leave the rubric result's observation empty.
-For valid JSON with an invalid decision, unavailable fact or invalid criterion IDs,
+For valid JSON with an invalid decision, unavailable criterion or invalid criterion IDs,
 independently valid usage and observed model/effort survive in the failed call.
 Observed settings are bounded to 256 characters without control characters;
 invalid fields are omitted independently. Invalid JSON supplies no recovered
@@ -253,7 +253,7 @@ only when the run had done checks on (`max_done_checks` above 0). It reports dec
 and delivered follow-ups, settled done checks (unavailable ones included), nudges and
 fallback replies, dialogs answered, the first and final done-check verdicts and total
 done-check seconds, plus the events in order. A done check is `failed` only when it nudged (its blocking phase was not
-ahead of the next follow-up), so unmet later-phase criteria do not fail it; an
+ahead of the next follow-up), so later-phase criteria not met do not fail it; an
 intent with no result is `unknown`. `completed` is true when the attempt stopped
 with `done_check_passed`.
 
@@ -262,7 +262,7 @@ for exclusion and distributions with observed/unknown counts. Spending retains
 failed, interrupted, retried and excluded attempts. Unfinished grading results reconstruct
 judge charges from their report's durable event prefix: unmatched call intents retain
 unknown spending and completed calls retain their observed spending. Comparisons
-require matching case, fact, criterion, simulated user, scoring, repetition, seed and execution mode identities;
+require matching case, criterion, simulated user, scoring, repetition, seed and execution mode identities;
 profile differences are allowed. Attempts graded against different cases, such as
 regrades against different replacement cases, are not paired. Compatible partially completed runs retain
 unstarted-trial attrition. The latest attempt per paired trial is selected,
@@ -271,16 +271,20 @@ report. Selecting variants also filters each side's metrics and all-attempt spen
 to that variant. Saved comparisons retain each supplied input, resolved immutable
 report reference (or run ID), durable report sequence and selected variant. Moving
 a portable-report alias cannot change the saved reference. Each pair lists the
-before and after outcome, fact verdict changes and criterion outcome changes. Two
+before and after outcome, criterion verdict changes and criterion outcome changes. Two
 trials imply no significance.
 
-Each group carries `facts` (`FactGroup`): outcome and reason counts over the latest
+Each group carries `credit` (`CreditSummary`): outcome and reason counts over the latest
 finished attempt per trial; pass rate, unaided score and nudge-round distributions and
-per-fact rows (verdict counts, credit split, nudged rate, right-first-time met rate,
-regressions) over counted ones. A run started with `bench --budget-from-baseline BASELINE_RUN`
-records the baseline in `RunOptions.baseline_run`; its report adds the baseline as `baseline`
-(label `VARIANT (n=1)`, its own budget and group) only when its case, simulated user,
-scoring and follow-up setting match, and the report states the run's own budget.
+per-criterion rows (verdict counts, credit split, nudged rate, right-first-time met rate,
+regressions) over counted ones. A `bench run` records each case's baseline in
+`RunOptions.baseline_runs`; its report adds one `baselines` entry per case (`case_id`, label
+`VARIANT (n=1)`, the baseline's own budget and group) only when that baseline's case,
+simulated user and done-check judge match
+(`reports.baseline_differences`; the judge may differ, and the follow-up setting is not compared). The report states the run's own
+`budget` and any per-case `budgets`. A bench-file run also carries `bench_name` and lists
+each case whose baseline was `"skipped"` in `skipped_baselines`, which the HTML report and
+the viewer show as "No baseline: case untested, default budgets."
 
 ## Reviewing an attempt: transcript and replay
 
@@ -304,7 +308,7 @@ criterion's verdict, observation and evidence plus the done-check judge call IDs
 `replay --call` (a done check or simulated user call intent without a result is `unknown`); nudges from the journaled `nudge` events (handed set, the
 simulated user's own citations, cause, and `not accepted` when the terminal never accepted
 it); follow-ups; and the stop reason.
-**Gaps** lists the criteria that ended unmet, unclear or disputed (with `user_knows`,
+**Gaps** lists the criteria that ended not met, unclear or conflicting (with `user_knows`,
 observation, evidence and grader), the judge's `other_problems` and unreached
 phases, or says the attempt is not graded yet. The text form is for reading;
 `--json` returns `RunTranscript` (schema 1) with one `ReviewLanes` per attempt.
@@ -345,8 +349,11 @@ reconcile other operations' ownership because that writes into run journals.
 
 Inside a workspace, `report RUN [RUN ...]` without `--html` also writes
 `reports/run-DATE-ID6.json` (the report; the printed `--json` output adds the checkpoint keys) and `reports/run-DATE-ID6.html` (several runs use
-`combined-DATE-HASH6`), replacing earlier copies, and `bench` writes the same pair for
-its run. Both are checkpoint paths (`commit_paths`); see
+`combined-DATE-HASH6`), replacing earlier copies, and `bench run` writes the same pair for
+its run. A run of a bench file is named `NAME-DATE-ID6` after the bench (`RunReport.bench_name`),
+by `bench run` and by `report` alike. The stem carries only the first six characters of the
+run ID, so two runs on one UTC date with the same prefix would share a name and the later
+report replaces the earlier; `report RUN` regenerates a replaced one from the store. Both are checkpoint paths (`commit_paths`); see
 [workspace setup](../user/workspaces.md). Explicit `--html PATH` writes only that
 file.
 
@@ -369,29 +376,29 @@ run settings through `run_setups` when there are several, loading cases, optiona
 loading reasoning, writing the file).
 Both open with a Summary table: one row per variant, then one row per latest
 attempt of each trial, giving the outcome (✓ pass, ✗ fail with its reason,
-? indeterminate with its reason; variant rows show passes, unaided score and nudge rounds over counted attempts only, the same population as the Facts table),
+? no verdict with its reason; variant rows show passes, unaided score and nudge rounds over counted attempts only, the same population as the Credit by criterion table),
 unaided score, accepted turns, right first time (✓ passed, ✗ failed,
 ? unavailable, – no done check), nudge rounds, follow-ups
 (`delivered/declared`, `off` when follow-ups are off, or – without done checks), working time (agent time excludes
 done-check seconds), total tokens (cache reads and writes included) and
-API-equivalent cost, and a final baseline row for the baseline with its budget. Variant
+API-equivalent cost, and a final baseline row per case baseline with its budget. Variant
 rows show right-first-time passes over the attempts below them that have a done check,
 delivered over declared follow-ups summed across them, and mean
 unaided score and nudge rounds; retried attempts are excluded from every variant row, though
 their spend stays in the sections below. These come from each attempt's and
 each group's `topline`, derived in `reports.py`. An attempt's detail adds a
-Facts card (outcome, unaided score, nudge rounds and nudge rounds by phase with the
+Credit card (outcome, unaided score, nudge rounds and nudge rounds by phase with the
 criteria each nudged, ordinary simulated user replies, phases, and per criterion the final
 verdict, credit, times nudged, right first time, observation and evidence, then the
 other problems) and a Done checks card with its follow-up/done-check/nudge/dialog counts and its events in order
-(ID, kind, outcome, turn, unmet criteria); an attempt without retained
+(ID, kind, outcome, turn, criteria not met); an attempt without retained
 done checks shows that plainly instead.
 Sections mirror the viewer's Results and Case tabs: per-variant cost (API-equivalent
 estimate, with price basis), tokens, turns, duration and simulated user replies, each labelled
 with its population (every retained attempt including retries, or counted attempts
-only); a Facts section from each group's `facts`; per-case criterion/metric summaries
+only); a Credit by criterion section from each group's `credit`; per-case criterion/metric summaries
 keyed by `(case_id, id)`. The
-report itself carries each group's `price_basis` and `facts` summary and each attempt's `counting`, computed once in
+report itself carries each group's `price_basis` and `credit` and each attempt's `counting`, computed once in
 `reports.py`, so the HTML export and the viewer render them rather than
 re-deriving them from attempts. The page then has an
 `Attempts` table with a collapsible detail per attempt; and a `Cases` section per
@@ -424,11 +431,12 @@ reasoning is keyed by run and attempt, so each run's section shows its own.
 
 Judge rationale per criterion and check is included only with
 `--include-sensitive grading-evidence` — the only accepted value for
-`report --html` — the same flag and semantics as `export`'s sensitive-artifact
+`report` — the same flag and semantics as `export`'s sensitive-artifact
 selection; without it, or when no reasoning was retained, attempt detail shows
-"reasoning not included" for a rubric and the judged fact's observation for a fact. Reasoning is built from the attempts already loaded
-for the report, not a second per-attempt journal read. `--force` and
-`--include-sensitive` are rejected without `--html`. The CLI refuses to
+"reasoning not included" for a rubric and the judged criterion's observation for a criterion. Reasoning is built from the attempts already loaded
+for the report, not a second per-attempt journal read. `--force` is rejected
+without `--html`; `--include-sensitive` needs `--html` or a workspace, whose
+reports/ HTML then includes the reasoning. The CLI refuses to
 overwrite an existing destination unless `--force` is given; the write itself
 is exclusive (create-only) so a file that appears at the destination between
 the refusal check and the write is never overwritten.
@@ -460,7 +468,7 @@ otherwise stays omitted. Selected
 classes enter the included inventory only when their objects exist; unavailable
 artifacts retain omission labels and identify the affected attempts.
 `source-sessions` explicitly adds full source transcripts named by case origins,
-case evidence, allowed-fact evidence and voice examples, including standalone
+case evidence, criterion evidence and voice examples, including standalone
 voices. Sources are deduplicated. Missing transcripts are identified in omissions
 and retain the incomplete source-transcript label; corrupt available sources fail
 export. Curated session-ID provenance does not automatically include transcripts.

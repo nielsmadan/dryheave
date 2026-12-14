@@ -699,8 +699,8 @@ def build_benchmark(store, historical_repo, root: Path) -> BenchSpec:
         Voice(
             name="user",
             instructions="Give concise factual replies.",
-            disclosure_policy="Disclose approved facts on request.",
-            unknown_answer_policy="Say when a fact is unknown.",
+            disclosure_policy="Share what the user knows only when asked.",
+            unknown_answer_policy="Say when the user does not know.",
             reviewed_agent_safe=True,
             safety_review="Synthetic test voice.",
         ),
@@ -756,7 +756,7 @@ def build_benchmark(store, historical_repo, root: Path) -> BenchSpec:
                         action="reply",
                         text="Use a comma after Hello.",
                         criterion_ids=("punctuation",),
-                        reason="The approved punctuation fact answers the question.",
+                        reason="The approved punctuation criterion answers the question.",
                     ),
                 ),
                 ScriptStep(
@@ -843,6 +843,21 @@ HOSTILE = (
 FIRST_SHOT = RunOptions(mode="offline-fixture", budget=RunBudget(max_done_checks=0))
 
 
+def baseline_run(store, spec, case_id, *, variant="baseline", options=FIRST_SHOT) -> str:
+    from dryheave.bench_models import VariantSpec
+    from dryheave.benches import create_bench
+    from dryheave.grading import grade_run
+    from dryheave.runner import run_bench
+
+    renamed = spec.model_copy(
+        update={"variants": (VariantSpec(name=variant, profile=spec.variants[0].profile),)}
+    )
+    options = options.model_copy(update={"baseline_of": case_id})
+    summary = run_bench(store, create_bench(store, renamed), options=options, host=HOST)
+    grade_run(store, summary.run_id)
+    return summary.run_id
+
+
 def build_graded_run(store, graded_benchmark) -> RunSummary:
     from dryheave.benches import create_bench
     from dryheave.grading import grade_run
@@ -917,7 +932,7 @@ def build_red_green(store, graded_benchmark) -> str:
     folder = case_folder(
         store, graded_benchmark.cases[0], store.root.parent / "red-green-cases" / GRADED_CASE
     )
-    return run_red_green(store, folder, {})
+    return run_red_green(store, folder, {}, inherited={})
 
 
 FINAL_JUDGE = """
@@ -927,9 +942,9 @@ request = json.load(sys.stdin)
 if not request["criteria"] or "rubric" in request["criteria"][0]:
     print((root / "response.json").read_text())
     raise SystemExit(0)
-count = len(list(root.glob("fact-request-*.json")))
-(root / f"fact-request-{count}.json").write_text(json.dumps(request))
-verdicts = root / "fact-verdicts.json"
+count = len(list(root.glob("criterion-request-*.json")))
+(root / f"criterion-request-{count}.json").write_text(json.dumps(request))
+verdicts = root / "criterion-verdicts.json"
 answers = json.loads(verdicts.read_text()) if verdicts.exists() else [{}]
 answer = answers[min(count, len(answers) - 1)]
 judgments = [
@@ -1524,3 +1539,203 @@ def short_runtime():
     yield path
     if path.exists():
         shutil.rmtree(path)
+
+
+class Executed(Exception):
+    pass
+
+
+@pytest.fixture
+def bench_workspace(tmp_path, short_runtime):
+    from dryheave.workspaces import initialize_workspace
+
+    return initialize_workspace(tmp_path / "ws", runtime_root=short_runtime)
+
+
+@pytest.fixture
+def launched(store, monkeypatch):
+    from dryheave import bench_cli
+
+    calls = {"launch_checks": [], "executed": []}
+
+    def execute(_store, bench_id, resume, options, *, host, cases_dir, progress):
+        calls["executed"].append((bench_id, resume, options))
+        raise Executed
+
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "reference-only")
+    monkeypatch.setattr(
+        bench_cli, "_native_paths", lambda args: (store.root / "rt", store.root / "tui-test")
+    )
+    monkeypatch.setattr(
+        bench_cli, "_launch_checks", lambda *args, **kwargs: calls["launch_checks"].append(args)
+    )
+    monkeypatch.setattr(bench_cli, "_execute", execute)
+    return calls
+
+
+@pytest.fixture
+def logs_workspace(tmp_path, monkeypatch):
+    from dryheave.workspaces import initialize_workspace
+
+    fixture = (FIXTURES / "codex-recorded.jsonl").absolute()
+    runtime = (Path(".cache") / ("m" + uuid4().hex[:5])).absolute()
+    workspace = tmp_path / "bench"
+    initialize_workspace(workspace, runtime_root=runtime)
+    nested = workspace / "nested"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+    yield workspace, fixture
+    shutil.rmtree(runtime)
+
+
+def invoke(capsys, *arguments):
+    from dryheave.cli import main
+
+    assert main([*arguments, "--json"]) == 0
+    return json.loads(capsys.readouterr().out)["data"]
+
+
+def write_codex_log(path: Path, texts: tuple[str, ...], cwd: str | None = None) -> None:
+    header = (
+        json.dumps({"type": "session_meta", "payload": {"id": path.stem, "cwd": cwd}}) + "\n"
+        if cwd is not None
+        else ""
+    )
+    path.write_text(
+        header
+        + "".join(
+            json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": text}})
+            + "\n"
+            for text in texts
+        )
+    )
+
+
+FEATURE_TEXTS = (
+    "Can you add a greeting command that takes a name and prints it back?",
+    "I want the empty name case handled too, and a test for it.",
+)
+BUGFIX_TEXTS = (
+    "The parser drops the trailing flag; can you work out why?",
+    "Yes, the second one, and keep the fix small.",
+)
+
+
+def curate_voice(capsys, log_set: str, name: str, revision: int) -> dict:
+    drafted = invoke(capsys, "voice", "draft", "--set", log_set, "--name", name)
+    candidate = drafted["evidence"]["candidates"][0]
+    page = invoke(
+        capsys,
+        "logs",
+        "read",
+        log_set,
+        "--session",
+        candidate["session_id"],
+        "--event",
+        candidate["event_id"],
+    )
+    path = Path(drafted["path"])
+    payload = json.loads(path.read_text())
+    payload["safety_review"] = "Reviewed direct user wording without injected blocks."
+    payload.update(
+        instructions="Use concise factual replies.",
+        disclosure_policy="Share what the user knows only when asked.",
+        unknown_answer_policy="Say when unknown.",
+        reviewed_agent_safe=True,
+        examples=[
+            {
+                "session_id": candidate["session_id"],
+                "event_id": candidate["event_id"],
+                "visibility": "agent",
+                "excerpt": page["events"][0]["text"],
+            }
+        ],
+    )
+    path.write_text(json.dumps(payload))
+    return invoke(capsys, "voice", "save", name, str(path), "--expect-revision", str(revision))
+
+
+TRIAGED_TEXTS = (
+    ("user", "Please add a greeting command that takes a name."),
+    ("user", "Handle the empty name case too, with a test."),
+)
+
+
+def synthetic_model(texts: list[tuple[str, str]], cwd: str | None = None):
+    from dryheave.logs.base import LogEvent, Session
+
+    return Session(
+        agent=AgentKind.CLAUDE,
+        source_id="synthetic",
+        source_path_hash="a" * 64,
+        source_content_hash="b" * 64,
+        metadata={"cwd": cwd} if cwd is not None else {},
+        events=tuple(
+            LogEvent(event_id=f"e{index:06d}", source_line=index + 1, kind=kind, text=text)
+            for index, (kind, text) in enumerate(texts)
+        ),
+    )
+
+
+def synthetic_session(store, texts: list[tuple[str, str]], cwd: str | None = None) -> str:
+    from dryheave.models import ObjectKind
+
+    return store.put(ObjectKind.SESSION, synthetic_model(texts, cwd))
+
+
+@pytest.fixture
+def set_context(store, tmp_path):
+    from dryheave.log_catalog import Suggestion
+    from dryheave.log_sets import LogSetInputs, pick_logs
+    from dryheave.logs.base import EvidenceExcerpt, Session
+    from dryheave.models import ObjectKind
+    from dryheave.suggestions import request_suggestions
+    from dryheave.voices import Voice
+
+    root = tmp_path / "logs"
+    root.mkdir()
+    catalog = pick_logs(
+        store,
+        root,
+        "chosen",
+        LogSetInputs(paths=(FIXTURES / "codex-recorded.jsonl",), agent=AgentKind.CODEX),
+        expected_revision=0,
+    )
+    log_set = catalog.sets["chosen"]
+    session_id = log_set.session_ids[0]
+    session = store.load(session_id, Session, kind=ObjectKind.SESSION)
+    user = next(event for event in session.events if event.kind == "user")
+    evidence = EvidenceExcerpt(
+        session_id=session_id, event_id=user.event_id, visibility="agent", excerpt=user.text
+    )
+    request_suggestions(
+        root, "tasks", "chosen", "Find a greeting change", micro_bug=False, expected_revision=1
+    )
+    voice = Voice(
+        name="voice",
+        instructions="Answer directly.",
+        disclosure_policy="Share what the user knows only when asked.",
+        unknown_answer_policy="Say when unknown.",
+        examples=(evidence,),
+        reviewed_agent_safe=True,
+        set_id=log_set.identifier,
+        safety_review="Reviewed exact user wording for safe style only.",
+    )
+    suggestion = Suggestion(
+        name="greeting",
+        request="tasks",
+        title="Greeting command",
+        category="cli",
+        session_id=session_id,
+        start_event=user.event_id,
+        end_event=session.events[-1].event_id,
+        evidence=(evidence,),
+        rationale="An explicit command request.",
+        boundary_rationale="The selected exchange covers the command request.",
+        repository=str(tmp_path / "source"),
+        starting_commit="0" * 40,
+        starting_rationale="Needs historical repository evidence.",
+        dirty_state="unknown",
+        dirty_state_rationale="Not established from the log.",
+    )
+    return root, log_set, session, voice, suggestion

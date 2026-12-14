@@ -109,17 +109,17 @@ def test_real_cli_nested_discovery_precedence_and_relocation(tmp_path, short_run
     nested = moved / "nested" / "child"
     nested.mkdir(parents=True)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
-    assert json.loads(cli(nested, "store", "path").stdout)["data"]["path"] == str(
+    assert json.loads(cli(nested, "advanced", "store", "path").stdout)["data"]["path"] == str(
         moved / ".dryheave/store"
     )
-    override = cli(nested, "store", "path", "--store", "explicit")
+    override = cli(nested, "advanced", "store", "path", "--store", "explicit")
     assert override.returncode == 0, override.stderr
     assert json.loads(override.stdout)["data"]["path"] == str(nested / "explicit")
-    fallback = cli(tmp_path, "store", "path")
+    fallback = cli(tmp_path, "advanced", "store", "path")
     assert fallback.returncode == 0, fallback.stderr
     assert json.loads(fallback.stdout)["data"]["path"] == str(tmp_path / "xdg" / "dryheave")
     (nested / CONFIG_FILE).write_text('schema_version = 3\nstore = "nearby"\n')
-    nearest = cli(nested, "store", "path")
+    nearest = cli(nested, "advanced", "store", "path")
     assert nearest.returncode == 0, nearest.stderr
     assert json.loads(nearest.stdout)["data"]["path"] == str(nested / "nearby")
 
@@ -141,7 +141,7 @@ def test_nearest_invalid_config_is_an_error_not_a_parent_fallback(tmp_path, cont
     child = tmp_path / "child"
     child.mkdir()
     (child / CONFIG_FILE).write_text(content)
-    result = cli(child, "store", "path", "--store", "override")
+    result = cli(child, "advanced", "store", "path", "--store", "override")
     assert result.returncode == 2
     assert result.stdout == ""
     error = json.loads(result.stderr)["error"]
@@ -291,14 +291,14 @@ def test_real_cli_workspace_skill_install_defaults_and_explicit_override(tmp_pat
     workspace = initialize_workspace(tmp_path / "workspace", runtime_root=short_runtime)
     child = workspace.root / "nested"
     child.mkdir()
-    first = cli(child, "skills", "install")
+    first = cli(child, "advanced", "skills", "install")
     assert first.returncode == 0, first.stderr
     assert json.loads(first.stdout)["data"]["target"] == str(workspace.path("skills"))
-    second = cli(child, "skills", "install")
+    second = cli(child, "advanced", "skills", "install")
     assert second.returncode == 0, second.stderr
     assert json.loads(second.stdout) == json.loads(first.stdout)
     explicit = tmp_path / "explicit"
-    result = cli(child, "skills", "install", "--target", str(explicit), SKILL_NAMES[0])
+    result = cli(child, "advanced", "skills", "install", "--target", str(explicit), SKILL_NAMES[0])
     assert result.returncode == 0, result.stderr
     assert (explicit / SKILL_NAMES[0] / "SKILL.md").read_bytes() == bundled_skill(SKILL_NAMES[0])
     assert set(explicit.iterdir()) == {explicit / SKILL_NAMES[0]}
@@ -306,11 +306,11 @@ def test_real_cli_workspace_skill_install_defaults_and_explicit_override(tmp_pat
 
 @pytest.mark.integration
 def test_omitted_skill_target_requires_initialized_workspace(tmp_path):
-    result = cli(tmp_path, "skills", "install")
+    result = cli(tmp_path, "advanced", "skills", "install")
     assert result.returncode == 2
     assert "dryheave init" in json.loads(result.stderr)["error"]["message"]
     (tmp_path / CONFIG_FILE).write_text("schema_version = 3\n")
-    result = cli(tmp_path, "skills", "install")
+    result = cli(tmp_path, "advanced", "skills", "install")
     assert result.returncode == 1
     assert "not initialized" in json.loads(result.stderr)["error"]["message"]
     assert set(tmp_path.iterdir()) == {tmp_path / CONFIG_FILE}

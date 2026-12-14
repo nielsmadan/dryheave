@@ -213,11 +213,11 @@ function review(text) {
           handed: ["punctuation"],
           rejection: null,
           done_check_id: null,
-          facts: [],
+          criteria: [],
           detail: "simulated_user",
         },
       ],
-      gaps: { graded: true, facts: [], other_problems: ["The greeting drops a newline."], unreached_phases: [] },
+      gaps: { graded: true, criteria: [], other_problems: ["The greeting drops a newline."], unreached_phases: [] },
       notes: [],
     },
   };
@@ -629,7 +629,7 @@ test("choosing an attempt loads judge reasoning and renders when it is unavailab
   assert.ok(fresh.includes(`/api/runs/${RUN}/attempts/attempt-2/reasoning`));
   assert.match(
     renderedText(node(page.doc, "panel-detail")),
-    /No fact results are retained for this attempt\./,
+    /No criterion results are retained for this attempt\./,
   );
 });
 

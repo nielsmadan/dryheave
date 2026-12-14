@@ -66,7 +66,7 @@ the pinned Codex composer. Control bytes and generated native command/skill
 prefixes `/`, `!` and `$` are rejected. The explicit `curated-native-command`
 submission policy allows selected curator commands but grants no simulated user
 authority; it must be recorded by the runner. The simulated user still needs its own
-bounded reply/fact validation in the later role service.
+bounded reply/criterion validation in the later role service.
 
 The transport sends bracketed paste via `type -- TEXT`, then the driver polls
 the composer before pressing Enter. Short multiline content must match the
@@ -289,8 +289,8 @@ differently", "allow all edits", "grant permissions", trust prompts, "Do you wan
 to proceed/make/allow/approve/use/download…", "Allow …?", "Allow and …" / "Allow
 for this session", "Approve …?", Claude's plan-mode exit ("Ready to code?", "Would
 you like to proceed?", "Yes, … auto mode / auto-accept edits / bypass permissions",
-"Enter/Exit plan mode?"), `Use skill "…"?`, "Use this skill?", "Run a dynamic
-workflow?", and login phrases. It is a second layer behind the allow-list, not a
+"Enter/Exit plan mode?"), `Use skill "…"?`, "Use this skill?",
+"Run a dynamic workflow?", and login phrases. It is a second layer behind the allow-list, not a
 complete list of permission wording. Anchored approval, trust, startup, auth and
 disabled-input screens never qualify. The live Claude 2.1.296 question in
 `tests/fixtures/claude-2.1.296-fix-scope.txt` qualifies: its `☐` tab line sits
@@ -369,7 +369,7 @@ recaptured as fixtures.
 identity and descendant tracking. This is the additional runtime dependency;
 standard-library subprocess groups alone cannot retain detached children after
 reparenting. The [versioned psutil documentation](https://psutil.io/7.2/) documents
-PID-plus-creation-time identity, safe `is_running`/signal checks, and the fact that
+PID-plus-creation-time identity, safe `is_running`/signal checks, and the way
 `children()` loses descendants after intermediate parents disappear. Observed
 children are retained independently before this happens. Only owned identities
 are signaled; terminal close verifies the recorded daemon creation time before
@@ -415,7 +415,7 @@ runs the same resolution as a pre-run check. Neither writes the default into
 
 Exit removes only the symlink with the recorded filesystem identity. A replaced
 binding is preserved and reported as `runtime_binding_replaced`; do not delete
-unknown replacement content as cleanup. `store compact` later removes every
+unknown replacement content as cleanup. `dryheave clean` later removes every
 `auth.json` and `.credentials.json` left in the profile, replaced or not. Codex
 may write through a binding during token refresh, as acknowledged in the frozen
 profile. Tests use only nonexistent or synthetic fixture paths. This task never

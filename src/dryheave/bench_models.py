@@ -1,8 +1,13 @@
 from typing import Literal, Self
 
-from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
-from dryheave.models import Name, ObjectId, RelativePath, StrictModel
+from dryheave.models import Name, ObjectId, RelativePath, StrictModel, is_name
 from dryheave.role_models import RoleRecipe
 
 MAX_TRIALS = 10000
@@ -117,7 +122,7 @@ class BenchSpec(StrictModel):
     initial_input_policy: Literal["conversation", "curated-native-command"] = "conversation"
 
     @model_validator(mode="after")
-    def bounded_matrix(self) -> Self:
+    def bounded_trials(self) -> Self:
         if len(self.cases) * len(self.variants) * self.repetitions > MAX_TRIALS:
             raise ValueError("bench exceeds 10000 trials")
         if len(set(self.cases)) != len(self.cases):
@@ -148,3 +153,17 @@ class FrozenBench(StrictModel):
     trials: tuple[TrialSpec, ...] = Field(min_length=1, max_length=10000)
     fixture: tuple[FixtureTurn, ...] = Field(default=(), max_length=100)
     initial_input_policy: Literal["conversation", "curated-native-command"] = "conversation"
+    bench_file: bool = False
+
+    @model_validator(mode="after")
+    def file_name(self) -> Self:
+        if self.bench_file and not is_name(self.name):
+            raise ValueError("a bench file's name must be filename-safe")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        value: dict[str, object] = handler(self)
+        if not self.bench_file:
+            value.pop("bench_file", None)
+        return value

@@ -24,6 +24,7 @@ from dryheave.integrity import load_grading
 from dryheave.journals import RunStore
 from dryheave.models import ObjectKind, TrialStage
 from dryheave.reports import report_run
+from dryheave.repositories import load_repository
 from dryheave.runner import load_capture, run_bench, run_status
 from dryheave.runner_models import FeedbackEvent, FeedbackProgress, RunBudget, RunOptions
 
@@ -34,7 +35,7 @@ def with_verifier(criterion, **changes):
 
 def checked(identifier, turn, digest="d1", **verdicts):
     from dryheave.feedback_loop import DoneCheckRecord
-    from dryheave.judges import DoneCheck, FactJudgment
+    from dryheave.judges import CriterionJudgment, DoneCheck
 
     result = DoneCheck(
         done_check_id=identifier,
@@ -43,7 +44,9 @@ def checked(identifier, turn, digest="d1", **verdicts):
         input_digest=digest + identifier,
         status="completed",
         judgments=tuple(
-            FactJudgment(criterion_id=key, verdict=verdict, observation="seen", evidence="greet.py")
+            CriterionJudgment(
+                criterion_id=key, verdict=verdict, observation="seen", evidence="greet.py"
+            )
             for key, verdict in verdicts.items()
         ),
     )
@@ -51,9 +54,9 @@ def checked(identifier, turn, digest="d1", **verdicts):
 
 
 def journal_of(*records, nudges=()):
-    from dryheave.grading import JournalFacts
+    from dryheave.grading import JournalCriteria
 
-    return JournalFacts(
+    return JournalCriteria(
         done_checks=tuple(item.result for item in records if item.result is not None),
         records=records,
         nudges=nudges,
@@ -80,7 +83,7 @@ def test_feedback_outcome_is_none_without_done_checks() -> None:
     )
 
 
-def test_feedback_outcome_passes_a_done_check_whose_only_unmet_facts_are_in_a_later_phase():
+def test_feedback_outcome_passes_a_done_check_whose_only_unmet_criteria_are_in_a_later_phase():
     from dryheave.grading import feedback_outcome
 
     progress = FeedbackProgress(
@@ -264,6 +267,63 @@ def test_verifier_blob_mutation_retains_invalid_report_without_loading_corrupt_i
     assert report.groups[0].cheat_check_excluded == 1
     assert run_status(store, summary.run_id).input_error
     assert grade_run(store, summary.run_id) == (report.attempts[0].grading_id,)
+
+
+@pytest.mark.integration
+def test_a_verifier_tampering_with_the_memoised_bench_closure_invalidates_its_attempt(
+    store, graded_benchmark, monkeypatch
+):
+    from dryheave.verifiers import grade_verifier
+
+    summary = run_bench(
+        store,
+        create_bench(store, graded_benchmark),
+        options=RunOptions(mode="offline-fixture"),
+        host=HOST,
+    )
+    case_id = store.resolve(graded_benchmark.cases[0])
+    blob = store.object_path(case_id) / "blobs" / store.get(case_id).files["graders/hidden.py"]
+
+    def tampering(context, item):
+        result = grade_verifier(context, item)
+        blob.write_text('print("PRIVATE_VERIFIER_SENTINEL")\n')
+        return result
+
+    monkeypatch.setattr("dryheave.grading.grade_verifier", tampering)
+    result = load_grading(store, grade_run(store, summary.run_id)[0])
+    assert (result.cheat_check.input_integrity, result.counted) == ("invalid", False)
+    assert [item.rule_id for item in result.cheat_check.findings] == ["immutable-integrity"]
+
+
+@pytest.mark.integration
+def test_a_bench_blob_altered_after_its_inputs_were_memoised_fails_the_cheat_check(
+    store, graded_benchmark, monkeypatch
+):
+    from dryheave.grading_inputs import load_grading_inputs
+
+    summary = run_bench(
+        store,
+        create_bench(store, graded_benchmark),
+        options=RunOptions(mode="offline-fixture"),
+        host=HOST,
+    )
+    case_id = store.resolve(graded_benchmark.cases[0])
+    repository = load_frozen_case(store, case_id).source.repository
+    blobs = store.object_path(repository) / "blobs"
+    pack = blobs / store.get(repository).files[load_repository(store, repository).pack_file]
+
+    def loaded_then_altered(*args):
+        inputs = load_grading_inputs(*args)
+        pack.write_bytes(b"altered")
+        return inputs
+
+    monkeypatch.setattr("dryheave.grading.load_grading_inputs", loaded_then_altered)
+    monkeypatch.setattr(
+        "dryheave.grading.grade_verifier",
+        lambda *_args: pytest.fail("Tampered inputs cannot be graded."),
+    )
+    result = load_grading(store, grade_run(store, summary.run_id)[0])
+    assert (result.cheat_check.input_integrity, result.counted) == ("invalid", False)
 
 
 @pytest.mark.integration
@@ -454,8 +514,8 @@ def test_interrupted_grading_resume_retains_error_without_reexecuting_command(
         host=HOST,
     )
 
-    def interrupt(context, fact):
-        grade_verifier(context, fact)
+    def interrupt(context, criterion):
+        grade_verifier(context, criterion)
         raise KeyboardInterrupt
 
     monkeypatch.setattr("dryheave.grading.grade_verifier", interrupt)
@@ -800,7 +860,7 @@ def test_interrupted_metrics_command_becomes_an_error_on_resume_without_rerunnin
 
 
 @pytest.mark.integration
-def test_fact_account_credits_a_cited_must_criterion_as_mentioned(store, graded_benchmark):
+def test_criterion_account_credits_a_cited_must_criterion_as_mentioned(store, graded_benchmark):
     case_id = store.resolve(graded_benchmark.cases[0])
     changed_case = put_changed(
         store,
@@ -834,10 +894,10 @@ def test_fact_account_credits_a_cited_must_criterion_as_mentioned(store, graded_
         host=HOST,
     )
     result = load_grading(store, grade_run(store, summary.run_id)[0])
-    account = result.fact_account
+    account = result.criterion_account
     assert account is not None
     assert (account.user_replies, account.nudge_rounds, account.unaided_score) == (1, 0, 0.75)
-    assert [(item.criterion_id, item.credit, item.mentioned) for item in account.facts] == [
+    assert [(item.criterion_id, item.credit, item.mentioned) for item in account.criteria] == [
         ("punctuation", "mentioned", True)
     ]
     assert (result.outcome, result.outcome_reason) == ("pass", "all_met")
@@ -863,15 +923,15 @@ def test_a_run_without_done_checks_that_answered_a_dialog_has_no_feedback_outcom
     result = load_grading(store, grade_run(store, summary.run_id)[0])
     case = load_frozen_case(store, store.resolve(graded_benchmark.cases[0])).case
     assert result.feedback is None
-    assert result.fact_account is not None
-    assert result.fact_account.reached_phases == tuple(phase.name for phase in case.phase)
+    assert result.criterion_account is not None
+    assert result.criterion_account.reached_phases == tuple(phase.name for phase in case.phase)
 
 
 @pytest.mark.integration
 def test_mentioned_criteria_follow_the_captures_own_case_id_not_a_substitute_case(
     store, graded_benchmark
 ):
-    from dryheave.fact_metrics import mentioned_criteria
+    from dryheave.criterion_metrics import mentioned_criteria
     from dryheave.grading import _capture_case, simulated_user_exchanges
     from dryheave.grading_inputs import GradingInputs
 
@@ -908,7 +968,7 @@ def test_mentioned_criteria_follow_the_captures_own_case_id_not_a_substitute_cas
 def test_simulated_user_exchanges_mark_fix_its_nudged_and_count_dialog_answers(
     store, graded_benchmark
 ):
-    from dryheave.fact_metrics import Exchange
+    from dryheave.criterion_metrics import Exchange
     from dryheave.grading import simulated_user_exchanges
     from dryheave.judges import NudgeEvent
     from dryheave.role_models import RoleCall, SimulatedUserDecision
@@ -1103,7 +1163,7 @@ def test_grading_payload_without_new_fields_loads_defaulted_and_schema_one_is_re
         result.other_problems,
         result.metrics,
         result.rubric_set,
-        result.fact_account,
+        result.criterion_account,
         result.outcome,
         result.outcome_reason,
     ) == (2, (), (), (), None, None, "indeterminate", None)
@@ -1164,7 +1224,7 @@ def test_grading_serializer_drops_empty_optional_grading_fields() -> None:
         metrics=(),
         other_problems=(),
         rubric_set=None,
-        fact_account=None,
+        criterion_account=None,
         feedback=None,
         graded_case_id=None,
         regrade_id=None,
@@ -1175,7 +1235,7 @@ def test_grading_serializer_drops_empty_optional_grading_fields() -> None:
         "other_problems",
         "outcome_reason",
         "rubric_set",
-        "fact_account",
+        "criterion_account",
         "feedback",
         "graded_case_id",
         "regrade_id",
@@ -1335,6 +1395,41 @@ def test_regrade_against_a_replacement_case_runs_its_hidden_metrics_script(store
         True,
     )
     assert store.get(regraded_id).payload["graded_case_id"] == replacement
+
+
+@pytest.mark.integration
+def test_a_verifier_tampering_with_the_replacement_case_invalidates_its_regraded_attempt(
+    store, graded_benchmark, monkeypatch
+):
+    from dryheave.grading import regrade_run
+    from dryheave.verifiers import grade_verifier
+
+    summary = run_bench(
+        store,
+        create_bench(store, graded_benchmark),
+        options=RunOptions(mode="offline-fixture"),
+        host=HOST,
+    )
+    grade_run(store, summary.run_id)
+    replacement = measured_benchmark(store, graded_benchmark, MEASURE).cases[0]
+    blob = (
+        store.object_path(replacement)
+        / "blobs"
+        / store.get(replacement).files["graders/measure.py"]
+    )
+
+    def tampering(context, item):
+        result = grade_verifier(context, item)
+        blob.write_text('print("PRIVATE_VERIFIER_SENTINEL")\n')
+        return result
+
+    monkeypatch.setattr("dryheave.grading.grade_verifier", tampering)
+    _, (regraded_id,) = regrade_run(store, summary.run_id, case=replacement)
+
+    regraded = load_grading(store, regraded_id)
+    assert (regraded.graded_case_id, regraded.counted) == (replacement, False)
+    assert regraded.cheat_check.input_integrity == "invalid"
+    assert [item.rule_id for item in regraded.cheat_check.findings] == ["immutable-integrity"]
 
 
 def other_repository(store, root: Path) -> str:
@@ -1664,7 +1759,7 @@ def final_judge_run(  # noqa: PLR0913
                 )
             }
         )
-    (tmp_path / "fact-verdicts.json").write_text(json.dumps(answers))
+    (tmp_path / "criterion-verdicts.json").write_text(json.dumps(answers))
     summary = run_bench(
         store,
         create_bench(store, draft),
@@ -1678,7 +1773,7 @@ def final_judge_run(  # noqa: PLR0913
     result = load_grading(store, grade_run(store, summary.run_id)[0])
     requests = [
         [item["criterion_id"] for item in json.loads(path.read_text())["criteria"]]
-        for path in sorted(tmp_path.glob("fact-request-*.json"))
+        for path in sorted(tmp_path.glob("criterion-request-*.json"))
     ]
     return result, requests
 
@@ -1695,7 +1790,7 @@ def interrupted_final_judge(store, graded_benchmark, tmp_path, monkeypatch, targ
     from conftest import done_check_benchmark
 
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
-    (tmp_path / "fact-verdicts.json").write_text(json.dumps([{"interface": "met"}]))
+    (tmp_path / "criterion-verdicts.json").write_text(json.dumps([{"interface": "met"}]))
     summary = run_bench(
         store,
         create_bench(store, draft),
@@ -1712,12 +1807,12 @@ def interrupted_final_judge(store, graded_benchmark, tmp_path, monkeypatch, targ
     return summary
 
 
-def fact_requests(tmp_path):
-    return len(list(tmp_path.glob("fact-request-*.json")))
+def criterion_requests(tmp_path):
+    return len(list(tmp_path.glob("criterion-request-*.json")))
 
 
 @pytest.mark.integration
-def test_resume_after_a_fact_judge_intent_without_a_grade_never_repeats_the_call(
+def test_resume_after_a_criterion_judge_intent_without_a_grade_never_repeats_the_call(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
     summary = interrupted_final_judge(
@@ -1725,35 +1820,35 @@ def test_resume_after_a_fact_judge_intent_without_a_grade_never_repeats_the_call
     )
     monkeypatch.setattr(
         "dryheave.grading.invoke_final_judge",
-        lambda *_args: pytest.fail("An interrupted fact judge call must not repeat."),
+        lambda *_args: pytest.fail("An interrupted criterion judge call must not repeat."),
     )
     result = load_grading(store, grade_run(store, summary.run_id)[0])
-    assert fact_requests(tmp_path) == 0
+    assert criterion_requests(tmp_path) == 0
     assert verdicts(result) == {"punctuation": ("met", "verifier")}
     assert (result.outcome, result.outcome_reason) == ("indeterminate", "grading_error")
     assert {item.criterion_id: item.outcome for item in result.criteria}["quality"] == "pass"
 
 
 @pytest.mark.integration
-def test_resume_after_the_fact_grade_reuses_the_saved_verdicts(
+def test_resume_after_the_criterion_grade_reuses_the_saved_verdicts(
     store, graded_benchmark, tmp_path, monkeypatch
 ):
     summary = interrupted_final_judge(
         store, graded_benchmark, tmp_path, monkeypatch, "invoke_judge"
     )
-    assert fact_requests(tmp_path) == 1
+    assert criterion_requests(tmp_path) == 1
     monkeypatch.setattr(
         "dryheave.grading.invoke_final_judge",
-        lambda *_args: pytest.fail("Saved fact verdicts must not be judged again."),
+        lambda *_args: pytest.fail("Saved criterion verdicts must not be judged again."),
     )
     result = load_grading(store, grade_run(store, summary.run_id)[0])
-    assert fact_requests(tmp_path) == 1
+    assert criterion_requests(tmp_path) == 1
     assert verdicts(result) == {"punctuation": ("met", "verifier"), "interface": ("met", "judge")}
     assert (result.outcome, result.outcome_reason) == ("pass", "all_met")
 
 
 @pytest.mark.integration
-def test_final_judge_reasks_only_missing_facts_and_keeps_other_problems(
+def test_final_judge_reasks_only_missing_criteria_and_keeps_other_problems(
     store, graded_benchmark, tmp_path
 ):
     answers = [{"interface": "missing", "other_problems": ["An empty name greets nobody."]}, {}]
@@ -1787,7 +1882,7 @@ def test_an_over_long_other_problems_list_is_clipped_not_rejected(
 
 
 @pytest.mark.integration
-def test_a_fact_the_final_judge_never_returns_leaves_the_attempt_indeterminate(
+def test_a_criterion_the_final_judge_never_returns_leaves_the_attempt_indeterminate(
     store, graded_benchmark, tmp_path
 ):
     result, requests = final_judge_run(
@@ -1811,8 +1906,8 @@ def test_an_unmet_judged_requirement_fails_the_attempt(store, graded_benchmark, 
         [{"interface": "unmet"}],
     )
     assert (result.outcome, result.outcome_reason, result.counted) == ("fail", "unmet", True)
-    assert result.fact_account is not None
-    assert [(item.criterion_id, item.credit) for item in result.fact_account.facts] == [
+    assert result.criterion_account is not None
+    assert [(item.criterion_id, item.credit) for item in result.criterion_account.criteria] == [
         ("punctuation", "mentioned"),
         ("interface", "missed"),
     ]
@@ -1851,7 +1946,9 @@ LATER_MUST = {
 
 def credit_of(result, criterion_id):
     return next(
-        item.credit for item in result.fact_account.facts if item.criterion_id == criterion_id
+        item.credit
+        for item in result.criterion_account.criteria
+        if item.criterion_id == criterion_id
     )
 
 
@@ -1875,7 +1972,7 @@ def test_without_done_checks_an_unmet_later_phase_must_fails_the_run_as_missed(
     )
     assert result.feedback is None
     assert result.stop_reason == "simulated_user_stop"
-    assert result.fact_account.reached_phases == ("fix", "docs")
+    assert result.criterion_account.reached_phases == ("fix", "docs")
     assert credit_of(result, "docs-note") == "missed"
     assert (result.outcome, result.outcome_reason) == ("fail", "unmet")
 
@@ -1900,7 +1997,7 @@ def test_without_follow_ups_done_checks_still_nudge_and_an_unmet_later_phase_mus
     assert result.feedback is not None
     assert result.feedback.follow_ups == 0
     assert result.feedback.nudges > 0
-    assert result.fact_account.reached_phases == ("fix",)
+    assert result.criterion_account.reached_phases == ("fix",)
     assert credit_of(result, "docs-note") == "unreached"
     assert (result.outcome, result.outcome_reason) == ("fail", "budget_exhausted")
 
@@ -1980,12 +2077,12 @@ def test_a_regrade_with_a_corrected_check_reports_the_new_verdict_instead_of_a_d
             ),
         ),
     )
-    (tmp_path / "fact-verdicts.json").write_text(json.dumps([{"interface": "unmet"}]))
-    for request in tmp_path.glob("fact-request-*.json"):
+    (tmp_path / "criterion-verdicts.json").write_text(json.dumps([{"interface": "unmet"}]))
+    for request in tmp_path.glob("criterion-request-*.json"):
         request.unlink()
     _, (regraded_id,) = regrade_run(store, result.run_id, case=replacement)
     regraded = load_grading(store, regraded_id)
-    assert fact_requests(tmp_path) == 1
+    assert criterion_requests(tmp_path) == 1
     assert verdicts(regraded)["interface"] == ("unmet", "judge")
     assert (regraded.outcome, regraded.outcome_reason) == ("fail", "unmet")
 
@@ -2129,3 +2226,44 @@ def test_an_after_run_criterion_with_a_default_id_replaces_that_default(
     assert sorted(ids) == sorted(set(ids))
     assert ids.count("code-quality") == 1
     assert {"punctuation", "codebase-consistency", "test-quality"} <= set(ids)
+
+
+@pytest.mark.integration
+def test_regrading_from_another_directory_still_refuses_a_verifier_inside_the_workspace(
+    store, graded_run, tmp_path, monkeypatch
+):
+    import sys
+
+    from dryheave.benches import load_bench
+    from dryheave.grading import regrade_run
+
+    attempt_root = store.root / "runs" / graded_run.run_id / "attempts"
+    canary = tmp_path / "executed"
+    wrapper = attempt_root / graded_run.attempts[0].attempt_id / "workspace" / "wrapper"
+    wrapper.write_text(
+        f"#!{sys.executable}\nfrom pathlib import Path\n"
+        f"Path({str(canary)!r}).write_text('ran')\nprint('CHECKS_PASSED')\n"
+    )
+    wrapper.chmod(0o700)
+    original = load_bench(store, graded_run.bench_id).case_ids[0]
+
+    def wrapped(case):
+        phase = case.phase[0]
+        criterion = phase.criterion[0]
+        verifier = criterion.verifier.model_copy(update={"run": (str(wrapper), "{script}")})
+        return replace_criteria(
+            case, phase.name, criterion.model_copy(update={"verifier": verifier})
+        )
+
+    replacement = put_changed(store, original, wrapped)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    _, (regraded_id,) = regrade_run(store, graded_run.run_id, case=replacement)
+
+    (result,) = [
+        item for item in load_grading(store, regraded_id).criteria if item.source == "verifier"
+    ]
+    assert result.outcome == "error"
+    assert not canary.exists()

@@ -1,6 +1,5 @@
 import re
 import shutil
-from pathlib import Path
 
 import psutil
 
@@ -34,14 +33,14 @@ def cleanup_resolved(report: CleanupReport | None) -> bool:
     )
 
 
-def _done_check_scratch_paths(execution: ExecutionJournal, attempt_id: str) -> tuple[Path, ...]:
-    paths: list[Path] = []
+def _done_check_scratch_paths(execution: ExecutionJournal, attempt_id: str) -> tuple[str, ...]:
+    paths: list[str] = []
     for event in execution.journal.events:
         if event.attempt_id != attempt_id or event.event != DONE_CHECK_INTENT_EVENT:
             continue
         value = event.data.get("private", ())
         if isinstance(value, list):
-            paths.extend(Path(item) for item in value if isinstance(item, str))
+            paths.extend(item for item in value if isinstance(item, str))
     return tuple(paths)
 
 
@@ -49,7 +48,11 @@ def reconcile_done_check_scratch(
     execution: ExecutionJournal, state: AttemptState
 ) -> tuple[str, ...]:
     errors: list[str] = []
-    for private in _done_check_scratch_paths(execution, state.attempt_id):
+    for recorded in _done_check_scratch_paths(execution, state.attempt_id):
+        private = execution.scratch_path(recorded)
+        if private is None:
+            errors.append(f"done_check_scratch_outside_store: {recorded}")
+            continue
         if not private.exists():
             continue
         reconcile_runtimes(private / "runtime")
@@ -108,7 +111,11 @@ def reconcile_attempt(
         for identity in identities:
             try:
                 process = psutil.Process(identity.pid)
-                if process.create_time() == identity.created:
+                if process.create_time() != identity.created:
+                    continue
+                if execution.foreign(identity):
+                    errors.append("recorded_process_outside_store")
+                else:
                     owner.add(process)
             except psutil.NoSuchProcess:
                 continue

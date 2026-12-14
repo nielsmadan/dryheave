@@ -25,9 +25,9 @@ from dryheave.reports import compare_runs, distribution, group_metrics, report_r
 from dryheave.result_models import (
     CheatCheck,
     CheckExecution,
+    CriterionAccount,
+    CriterionProgress,
     CriterionResult,
-    FactAccount,
-    FactProgress,
     Grading,
     MetricsResult,
     MetricValue,
@@ -345,7 +345,7 @@ def test_saved_variant_comparison_records_real_failure_improvement_and_selected_
     restored = parse_model(saved.read_bytes(), Comparison)
     assert restored.paired_count == 1
     assert (restored.excluded_before, restored.excluded_after) == (0, 0)
-    assert restored.pairs[0].fact_changes == {"punctuation": ("unmet", "met")}
+    assert restored.pairs[0].verdict_changes == {"punctuation": ("unmet", "met")}
     assert (restored.pairs[0].before_outcome, restored.pairs[0].after_outcome) == (
         "fail",
         "pass",
@@ -513,7 +513,7 @@ def test_group_metrics_reports_a_partial_role_known_cost_as_a_lower_bound() -> N
     assert group.cost_by_role["agent"].mean == 0.5
 
 
-def _fact_result(key: str, verdict: str = "met", phase: str = "fix") -> CriterionResult:
+def _criterion_result(key: str, verdict: str = "met", phase: str = "fix") -> CriterionResult:
     return CriterionResult(
         criterion_id=key,
         phase=phase,
@@ -528,8 +528,8 @@ def _fact_result(key: str, verdict: str = "met", phase: str = "fix") -> Criterio
 
 def _progress(
     key: str, credit: str = "unprompted", *, nudges: int = 0, first: str | None = None
-) -> FactProgress:
-    return FactProgress(
+) -> CriterionProgress:
+    return CriterionProgress(
         criterion_id=key,
         must=True,
         phase="fix",
@@ -541,19 +541,19 @@ def _progress(
 
 
 def _account(
-    *progress: FactProgress,
+    *progress: CriterionProgress,
     unaided_score: float | None = 1.0,
     replies: int = 0,
     nudge_rounds: int = 0,
     unreached: tuple[str, ...] = (),
-) -> FactAccount:
-    return FactAccount(
+) -> CriterionAccount:
+    return CriterionAccount(
         unaided_score=unaided_score,
         user_replies=replies,
         nudge_rounds=nudge_rounds,
         reached_phases=("fix",),
         unreached_phases=unreached,
-        facts=progress,
+        criteria=progress,
     )
 
 
@@ -689,7 +689,9 @@ def test_group_metrics_metric_distribution_ignores_non_numeric_values() -> None:
 
 def test_group_metrics_user_replies_distribution_counts_unaccounted_attempts_as_unknown() -> None:
     tokens = TokenUsage(provenance="fixture")
-    accounted = _fixture_grading(tokens).model_copy(update={"fact_account": _account(replies=2)})
+    accounted = _fixture_grading(tokens).model_copy(
+        update={"criterion_account": _account(replies=2)}
+    )
     unaccounted = _fixture_grading(tokens)
     group = group_metrics(
         (_fixture_attempt("attempt-1", accounted), _fixture_attempt("attempt-2", unaccounted))
@@ -699,27 +701,31 @@ def test_group_metrics_user_replies_distribution_counts_unaccounted_attempts_as_
     assert (group.criteria, group.metrics) == ((), ())
 
 
-def test_fact_group_does_not_pool_colliding_criterion_ids_across_different_cases() -> None:
-    from dryheave.fact_metrics import fact_group
+def test_credit_summary_does_not_pool_colliding_criterion_ids_across_different_cases() -> None:
+    from dryheave.criterion_metrics import credit_summary
 
     tokens = TokenUsage(provenance="fixture")
     case_a, case_b = "a" * 64, "b" * 64
 
-    def with_fact(case_id: str, verdict: str) -> Grading:
+    def with_criterion(case_id: str, verdict: str) -> Grading:
         return _fixture_grading(tokens, case_id=case_id).model_copy(
             update={
-                "criteria": (_fact_result("builds", verdict),),
-                "fact_account": _account(
+                "criteria": (_criterion_result("builds", verdict),),
+                "criterion_account": _account(
                     _progress("builds", "unprompted" if verdict == "met" else "missed")
                 ),
             }
         )
 
-    results = [with_fact(case_a, "met"), with_fact(case_a, "met"), with_fact(case_b, "unmet")]
-    group = fact_group(results, results)
+    results = [
+        with_criterion(case_a, "met"),
+        with_criterion(case_a, "met"),
+        with_criterion(case_b, "unmet"),
+    ]
+    group = credit_summary(results, results)
     assert group is not None
     assert [
-        (row.case_id, row.met, row.unmet, row.unprompted, row.attempts) for row in group.facts
+        (row.case_id, row.met, row.unmet, row.unprompted, row.attempts) for row in group.criteria
     ] == [
         (case_a, 2, 0, 2, 2),
         (case_b, 0, 1, 0, 1),
@@ -846,7 +852,7 @@ def test_compare_rejects_incompatible_runs_naming_the_simulated_user(store, monk
         compare_runs(store, "1" * 32, "2" * 32)
 
 
-def test_report_derives_group_price_basis_facts_and_counting() -> None:
+def test_report_derives_group_price_basis_criteria_and_counting() -> None:
     from dryheave.report_models import PriceBasis, RunReport
     from dryheave.reports import with_derived
 
@@ -867,7 +873,7 @@ def test_report_derives_group_price_basis_facts_and_counting() -> None:
     tokens = TokenUsage(provenance="fixture")
 
     def graded(
-        attempt_id: str, trial_id: str, facts: tuple[str, ...] | None, **update: object
+        attempt_id: str, trial_id: str, criteria: tuple[str, ...] | None, **update: object
     ) -> AttemptReport:
         role = _fixture_role("agent", tokens).model_copy(
             update={"records": (charge("estimated", "USD", "v1"), charge("unknown", None, None))}
@@ -881,15 +887,15 @@ def test_report_derives_group_price_basis_facts_and_counting() -> None:
                     _fixture_role("simulated_user", tokens),
                     _fixture_role("judge", tokens),
                 ),
-                "criteria": tuple(_fact_result(key) for key in facts or ()),
-                "fact_account": None
-                if facts is None
+                "criteria": tuple(_criterion_result(key) for key in criteria or ()),
+                "criterion_account": None
+                if criteria is None
                 else _account(
                     *(
                         _progress(key, "mentioned" if key == "deadline" else "unprompted")
-                        for key in facts
+                        for key in criteria
                     ),
-                    unaided_score=0.875 if "deadline" in facts else 1.0,
+                    unaided_score=0.875 if "deadline" in criteria else 1.0,
                 ),
                 **update,
             }
@@ -943,18 +949,20 @@ def test_report_derives_group_price_basis_facts_and_counting() -> None:
         versions=("v1",),
         dates=("2026-10-01",),
     )
-    facts = base.facts
-    assert facts is not None
-    assert (facts.attempts, facts.outcomes, facts.pass_rate) == (3, {"pass": 3}, 1.0)
-    assert (facts.unaided_score.count, facts.unaided_score.mean) == (2, pytest.approx(0.9375))
-    assert [(row.criterion_id, row.met, row.unprompted, row.mentioned) for row in facts.facts] == [
+    criteria = base.credit
+    assert criteria is not None
+    assert (criteria.attempts, criteria.outcomes, criteria.pass_rate) == (3, {"pass": 3}, 1.0)
+    assert (criteria.unaided_score.count, criteria.unaided_score.mean) == (2, pytest.approx(0.9375))
+    assert [
+        (row.criterion_id, row.met, row.unprompted, row.mentioned) for row in criteria.criteria
+    ] == [
         ("budget", 2, 2, 0),
         ("deadline", 1, 0, 1),
         ("other", 1, 1, 0),
     ]
-    other = by_variant[("other", "offline-fixture")].facts
+    other = by_variant[("other", "offline-fixture")].credit
     assert other is not None
-    assert (other.attempts, other.facts) == (1, ())
+    assert (other.attempts, other.criteria) == (1, ())
 
 
 def test_group_metrics_metric_distribution_counts_booleans_as_zero_and_one() -> None:
@@ -1026,11 +1034,11 @@ def test_group_metrics_restricts_new_summaries_to_the_latest_retained_attempt_pe
         verdict = "met" if outcome == "pass" else "unmet"
         return _fixture_grading(tokens).model_copy(
             update={
-                "fact_account": _account(
+                "criterion_account": _account(
                     _progress("right-view", "unprompted" if verdict == "met" else "missed"),
                     replies=1,
                 ),
-                "criteria": (_fact_result("right-view", verdict),),
+                "criteria": (_criterion_result("right-view", verdict),),
                 "accepted_turns": accepted_turns,
             }
         )
@@ -1069,8 +1077,8 @@ def test_group_metrics_restricts_new_summaries_to_the_latest_retained_attempt_pe
             groups=group_metrics(attempts),
         )
     ).groups[0]
-    assert group.facts is not None
-    assert [(row.met, row.unmet, row.attempts) for row in group.facts.facts] == [(1, 0, 1)]
+    assert group.credit is not None
+    assert [(row.met, row.unmet, row.attempts) for row in group.credit.criteria] == [(1, 0, 1)]
     assert group.user_replies is not None
     assert group.user_replies.count == 1
     assert group.accepted_turns.count == 2
@@ -1083,7 +1091,7 @@ def _empty_distribution() -> Distribution:
     )
 
 
-def test_group_metrics_serializer_drops_empty_criteria_metrics_facts_and_user_replies() -> None:
+def test_group_metrics_serializer_drops_empty_criteria_metrics_credit_and_user_replies() -> None:
     group = GroupMetrics(
         variant="base",
         mode="offline-fixture",
@@ -1110,7 +1118,7 @@ def test_group_metrics_serializer_drops_empty_criteria_metrics_facts_and_user_re
         user_replies=None,
     )
     parsed = json.loads(canonical_json(group))
-    assert not {"criteria", "metrics", "facts", "user_replies"} & set(parsed)
+    assert not {"criteria", "metrics", "credit", "user_replies"} & set(parsed)
 
 
 def test_portable_report_without_optional_group_fields_loads_them_defaulted(store) -> None:
@@ -1158,13 +1166,13 @@ def test_portable_report_without_optional_group_fields_loads_them_defaulted(stor
     identifier = store.put_manifest(manifest, files={})
     report = report_run(store, identifier)
     group = report.groups[0]
-    assert (group.criteria, group.metrics, group.user_replies, group.facts) == (
+    assert (group.criteria, group.metrics, group.user_replies, group.credit) == (
         (),
         (),
         None,
         None,
     )
-    assert (report.budget, report.baseline) == (None, None)
+    assert (report.budget, report.baselines, report.bench_name) == (None, (), None)
     assert (group.cache_read_tokens, group.cache_write_tokens, group.total_input_tokens) == (
         None,
         None,
@@ -1203,7 +1211,7 @@ def _topline_attempt(  # noqa: PLR0913
             "outcome_reason": {"pass": "all_met", "fail": "unmet"}.get(outcome, "unclear"),
             "counted": outcome != "indeterminate",
             "not_counted_reasons": () if outcome != "indeterminate" else ("not_scored",),
-            "fact_account": _account(unaided_score=unaided_score, nudge_rounds=nudge_rounds),
+            "criterion_account": _account(unaided_score=unaided_score, nudge_rounds=nudge_rounds),
         }
     )
     return _fixture_attempt(attempt_id, result).model_copy(update={"trial_id": trial_id})
@@ -1344,10 +1352,10 @@ def test_attempt_topline_keeps_agent_seconds_and_carries_feedback_fields() -> No
         final_done_check="passed",
         done_check_seconds=15.0,
     )
-    with_workflow = item.model_copy(
+    with_feedback = item.model_copy(
         update={"result": item.result.model_copy(update={"feedback": outcome})}
     )
-    topline = attempt_topline(with_workflow, latest=True)
+    topline = attempt_topline(with_feedback, latest=True)
     assert topline.seconds == 100.0
     assert (topline.right_first_time, topline.follow_ups, topline.follow_ups_delivered) == (
         "passed",
@@ -1423,10 +1431,10 @@ def test_attempt_topline_counts_done_checks_without_follow_ups() -> None:
     )
     attempt_a = _topline_attempt("attempt-a", "trial-a", cost=1.0, seconds=10.0)
     assert attempt_a.result is not None
-    with_workflow = attempt_a.model_copy(
+    with_feedback = attempt_a.model_copy(
         update={"result": attempt_a.result.model_copy(update={"feedback": nudged_only})}
     )
-    topline = attempt_topline(with_workflow, latest=True)
+    topline = attempt_topline(with_feedback, latest=True)
     assert (topline.right_first_time, topline.follow_ups) == ("failed", "off")
 
 
@@ -1522,31 +1530,32 @@ def test_run_setups_load_a_shared_bench_once(store, benchmark, monkeypatch):
 
 
 @pytest.mark.integration
-def test_report_joins_a_matching_baseline_as_a_baseline_row_with_its_budget(
-    store, graded_benchmark
-):
+def test_report_joins_each_matching_case_baseline_as_a_row_with_its_budget(store, graded_benchmark):
+    from conftest import baseline_run
     from dryheave.runner_models import RunBudget
 
+    case_id = store.resolve(graded_benchmark.cases[0])
+    baseline = baseline_run(store, graded_benchmark, case_id)
     bench_id = create_bench(store, graded_benchmark)
-    baseline = run_bench(store, bench_id, options=RunOptions(mode="offline-fixture"), host=HOST)
-    grade_run(store, baseline.run_id)
     budget = RunBudget(max_turns=8, max_user_replies=8, max_done_checks=5)
-    bench = run_bench(
-        store,
-        bench_id,
-        options=RunOptions(mode="offline-fixture", budget=budget, baseline_run=baseline.run_id),
-        host=HOST,
+    options = RunOptions(
+        mode="offline-fixture",
+        budget=FIRST_SHOT.budget,
+        budgets={case_id: budget},
+        baseline_runs={case_id: baseline},
     )
-    report = report_run(store, bench.run_id)
-    assert report.budget == budget
-    assert report.baseline is not None
-    variant = report.groups[0].variant
-    assert (report.baseline.run_id, report.baseline.label, report.baseline.budget) == (
-        baseline.run_id,
-        f"{variant} (n=1)",
-        RunBudget(),
+    run = run_bench(store, bench_id, options=options, host=HOST)
+    report = report_run(store, run.run_id)
+    assert (report.budget, report.budgets) == (FIRST_SHOT.budget, {case_id: budget})
+    (row,) = report.baselines
+    assert (row.case_id, row.run_id, row.label, row.budget) == (
+        case_id,
+        baseline,
+        "baseline (n=1)",
+        FIRST_SHOT.budget,
     )
-    assert report.baseline.group.counted_passes == 1
+    assert row.group.counted_passes == 1
+    assert (report.skipped_baselines, report.bench_name) == ((), None)
 
     other = create_bench(
         store,
@@ -1558,10 +1567,72 @@ def test_report_joins_a_matching_baseline_as_a_baseline_row_with_its_budget(
             }
         ),
     )
-    mismatched = run_bench(
+    mismatched = run_bench(store, other, options=options, host=HOST)
+    assert report_run(store, mismatched.run_id).baselines == ()
+
+
+@pytest.mark.integration
+def test_a_bench_file_run_names_its_report_and_notes_each_case_without_a_baseline(
+    store, graded_benchmark
+):
+    case_id = store.resolve(graded_benchmark.cases[0])
+    bench_id = create_bench(store, graded_benchmark, bench_file=True)
+    run = run_bench(store, bench_id, options=FIRST_SHOT, host=HOST)
+    report = report_run(store, run.run_id)
+    assert (report.bench_name, report.skipped_baselines) == (graded_benchmark.name, (case_id,))
+
+
+def _baseline_journal(store, bench_id, options):
+    from dryheave.journals import RunStore
+    from dryheave.runner_state import ExecutionJournal
+
+    runs = RunStore(store.root)
+    run_id = runs.create(bench_id)
+    with runs.open(run_id) as journal:
+        ExecutionJournal(journal).configure(options)
+    return ExecutionJournal(runs.inspect(run_id))
+
+
+def test_baseline_differences_allow_another_judge_but_not_another_done_check_judge(
+    store, benchmark
+):
+    from dryheave.reports import baseline_differences
+    from dryheave.role_choices import JUDGE_BUDGET, RoleChoice, claude_role_recipe
+
+    def judge(model):
+        return claude_role_recipe(RoleChoice(model, None), "claude", JUDGE_BUDGET)
+
+    def bench(judge_model, done_check_model):
+        scoring = ScoringConfig(
+            judge=judge(judge_model),
+            done_check_judge=judge(done_check_model) if done_check_model else None,
+        )
+        return load_bench(
+            store, create_bench(store, benchmark.model_copy(update={"scoring": scoring}))
+        )
+
+    case_id = store.resolve(benchmark.cases[0])
+    baseline = _baseline_journal(
         store,
-        other,
-        options=RunOptions(mode="offline-fixture", baseline_run=baseline.run_id),
-        host=HOST,
+        create_bench(
+            store,
+            benchmark.model_copy(
+                update={
+                    "scoring": ScoringConfig(
+                        judge=judge("claude-sonnet-4-6"),
+                        done_check_judge=judge("claude-haiku-4-5"),
+                    )
+                }
+            ),
+        ),
+        RunOptions(follow_ups=True, baseline_of=case_id),
     )
-    assert report_run(store, mismatched.run_id).baseline is None
+    same = bench("claude-opus-4-5", "claude-haiku-4-5")
+    assert baseline_differences(store, baseline, same, case_id, follow_ups=True) == ()
+    assert baseline_differences(store, baseline, same, case_id, follow_ups=False) == (
+        "follow-up setting",
+    )
+    assert baseline_differences(
+        store, baseline, bench("claude-opus-4-5", None), case_id, follow_ups=True
+    ) == ("done-check judge",)
+    assert baseline_differences(store, baseline, same, "e" * 64, follow_ups=True) == ("case",)

@@ -187,13 +187,13 @@ def test_cli_bench_to_capture_and_status(store, benchmark, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["data"]["trial_count"] == 1
     assert main([*prefix, "advanced", "bench-spec", "create", str(draft)]) == 0
     identifier = json.loads(capsys.readouterr().out)["data"]["id"]
-    assert main([*prefix, "run", identifier, "--mode", "offline-fixture"]) == 0
+    assert main([*prefix, "advanced", "run", identifier, "--mode", "offline-fixture"]) == 0
     result = json.loads(capsys.readouterr().out)["data"]
-    assert main([*prefix, "run", "--status", result["run_id"]]) == 0
+    assert main([*prefix, "advanced", "run", "--status", result["run_id"]]) == 0
     assert (
         json.loads(capsys.readouterr().out)["data"]["pending_grading"] == result["pending_grading"]
     )
-    assert main([*prefix, "capture", result["pending_grading"][0]]) == 0
+    assert main([*prefix, "advanced", "capture", result["pending_grading"][0]]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["capture"]["grading"] == "pending"
 
 
@@ -208,6 +208,84 @@ def test_native_requires_explicit_short_runtime(store, benchmark):
             options=RunOptions(runtime_root="/" + "x" * 70, transport="/fixture/tui-test"),
             host=HOST,
         )
+
+
+def test_a_moved_native_run_resumes_only_with_paths_for_its_new_place(
+    store, benchmark, tmp_path, monkeypatch
+):
+    from dryheave.storage import ObjectStore
+
+    identifier = create_bench(store, benchmark)
+    run_id = RunStore(store.root).create(identifier)
+    with RunStore(store.root).open(run_id) as journal:
+        ExecutionJournal(journal).configure(
+            RunOptions(runtime_root=str(tmp_path / "rt"), transport="/fixture/tui-test")
+        )
+    moved = ObjectStore(store.root.rename(tmp_path / "moved"))
+    launched = []
+    monkeypatch.setattr(
+        "dryheave.runner.TrialExecution.execute",
+        lambda execution, *_args: launched.append(execution.options.runtime_root),
+    )
+    with pytest.raises(InputError, match="started under another store"):
+        run_bench(moved, resume=run_id, host=HOST)
+    with RunStore(moved.root).open(run_id) as journal:
+        ExecutionJournal(journal).locate()
+    with pytest.raises(InputError, match="started under another store"):
+        run_bench(moved, resume=run_id, host=HOST)
+    with pytest.raises(InputError, match="cannot change frozen"):
+        run_bench(
+            moved,
+            resume=run_id,
+            options=RunOptions(runtime_root="/r", transport="/t", strict=True),
+            host=HOST,
+        )
+
+    summary = run_bench(
+        moved, resume=run_id, options=RunOptions(runtime_root="/r", transport="/t"), host=HOST
+    )
+
+    assert launched == ["/r"]
+    assert summary.options is not None
+    assert (summary.options.runtime_root, summary.options.transport) == ("/r", "/t")
+    assert run_status(moved, run_id).options == summary.options
+
+
+@pytest.mark.parametrize(
+    ("budget", "advice"),
+    [
+        ({}, "dryheave advanced run --resume RUN --runtime-root PATH --tui-test PATH"),
+        ({"max_turns": 7}, "dryheave bench run NAME"),
+    ],
+)
+def test_a_moved_native_run_refusal_names_a_command_that_can_resume_it(
+    store, benchmark, tmp_path, budget, advice
+):
+    from dryheave.storage import ObjectStore
+
+    identifier = create_bench(store, benchmark)
+    run_id = RunStore(store.root).create(identifier)
+    with RunStore(store.root).open(run_id) as journal:
+        ExecutionJournal(journal).configure(
+            RunOptions(
+                runtime_root=str(tmp_path / "rt"), transport="/fixture/tui-test", budget=budget
+            )
+        )
+    moved = ObjectStore(store.root.rename(tmp_path / "moved"))
+    with pytest.raises(InputError) as refused:
+        run_bench(moved, resume=run_id, host=HOST)
+    assert advice in str(refused.value)
+    with RunStore(moved.root).open(run_id) as journal:
+        ExecutionJournal(journal).locate()
+    with pytest.raises(InputError) as changed:
+        run_bench(
+            moved,
+            resume=run_id,
+            options=RunOptions(runtime_root="/r", transport="/t", strict=True),
+            host=HOST,
+        )
+    assert f"run {run_id}" in str(changed.value)
+    assert "--new-run" in str(changed.value)
 
 
 @pytest.mark.integration
@@ -230,7 +308,16 @@ def test_real_cli_resume_and_status_ignore_changed_workspace_runtime(store, benc
     )
     for operation in ("--resume", "--status"):
         resumed = subprocess.run(
-            [sys.executable, "-m", "dryheave", "run", operation, result.run_id, "--json"],
+            [
+                sys.executable,
+                "-m",
+                "dryheave",
+                "advanced",
+                "run",
+                operation,
+                result.run_id,
+                "--json",
+            ],
             cwd=tmp_path,
             capture_output=True,
             text=True,
@@ -271,15 +358,15 @@ def test_new_cli_run_uses_workspace_runtime_only_for_native(
 
     monkeypatch.setattr("dryheave.runner_cli.run_bench", launch)
     monkeypatch.chdir(tmp_path)
-    assert main(["run", identifier, "--mode", mode, "--json"]) == 0
+    assert main(["advanced", "run", identifier, "--mode", mode, "--json"]) == 0
     capsys.readouterr()
     assert observed[-1].runtime_root == (str(runtime) if mode == "native" else None)
     assert observed[-1].mode == mode
     if mode == "native":
-        assert main(["run", identifier, "--runtime-root", "override", "--json"]) == 2
+        assert main(["advanced", "run", identifier, "--runtime-root", "override", "--json"]) == 2
         assert "native limit" in json.loads(capsys.readouterr().err)["error"]["message"]
         override = runtime.with_name("other")
-        assert main(["run", identifier, "--runtime-root", str(override), "--json"]) == 0
+        assert main(["advanced", "run", identifier, "--runtime-root", str(override), "--json"]) == 0
         capsys.readouterr()
         assert observed[-1].runtime_root == str(override)
 
@@ -506,7 +593,7 @@ def test_load_capture_batch_traversal_does_not_grow_per_file(store, benchmark, m
     monkeypatch.setattr(store, "_manifest", visit)
     capture = load_capture(store, identifier)
     assert {entry.path for entry in capture.workspace.files} >= set(additions)
-    assert visits.count(identifier) == 3
+    assert visits.count(identifier) == 2
 
 
 @pytest.mark.integration
@@ -847,6 +934,22 @@ def test_the_turn_budget_ends_the_attempt_with_its_own_stop_reason(
     assert done_checks_of(store, result.run_id, capture.attempt_id) == ()
 
 
+@pytest.mark.integration
+def test_a_trial_runs_on_its_own_cases_budget_not_the_run_default(
+    store, graded_benchmark, tmp_path
+):
+    draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
+    options = follow_up_options().model_copy(
+        update={"budgets": {draft.cases[0]: RunBudget(max_turns=2)}}
+    )
+    result = run_bench(
+        store, create_bench(store, broken_then_fixed(draft)), options=options, host=HOST
+    )
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "turn_budget"
+    assert capture.accepted_turns == 2
+
+
 README_CRITERION = {
     "id": "readme",
     "must": True,
@@ -941,7 +1044,7 @@ def two_phases(store, graded_benchmark, tmp_path, outcomes):
     )
 
 
-def requested_facts(done_check_judge):
+def requested_criteria(done_check_judge):
     return [
         [item["criterion_id"] for item in json.loads(path.read_text())["criteria"]]
         for path in sorted(done_check_judge.glob("request-*.json"))
@@ -964,7 +1067,10 @@ def test_a_met_phase_fires_its_follow_up_and_the_next_phase_is_then_checked(
         ("done_check", "passed"),
     ]
     assert capture.feedback.events[0].failed_criteria == ("readme",)
-    assert requested_facts(done_check_judge) == [["interface", "readme"], ["interface", "readme"]]
+    assert requested_criteria(done_check_judge) == [
+        ["interface", "readme"],
+        ["interface", "readme"],
+    ]
     assert nudges_of(store, result.run_id, capture.attempt_id) == ()
 
 
@@ -1041,7 +1147,7 @@ def test_an_earlier_phase_regression_is_nudged_before_the_next_follow_up(
 
 
 @pytest.mark.integration
-def test_an_unclear_fact_is_judged_again_alone_and_still_unclear_does_not_block(
+def test_an_unclear_criterion_is_judged_again_alone_and_still_unclear_does_not_block(
     store, graded_benchmark, tmp_path
 ):
     draft, done_check_judge = done_check_benchmark(
@@ -1050,7 +1156,7 @@ def test_an_unclear_fact_is_judged_again_alone_and_still_unclear_does_not_block(
     result = run_bench(store, create_bench(store, draft), options=follow_up_options(), host=HOST)
     capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "done_check_passed"
-    assert requested_facts(done_check_judge) == [["interface"], ["interface"]]
+    assert requested_criteria(done_check_judge) == [["interface"], ["interface"]]
     (record,) = done_checks_of(store, result.run_id, capture.attempt_id)
     assert [(item.criterion_id, item.verdict) for item in record.result.judgments] == [
         ("punctuation", "met"),
@@ -1061,7 +1167,7 @@ def test_an_unclear_fact_is_judged_again_alone_and_still_unclear_does_not_block(
 
 
 @pytest.mark.integration
-def test_an_unclear_fact_is_judged_unmet_on_its_second_look(store, graded_benchmark, tmp_path):
+def test_an_unclear_criterion_is_judged_unmet_on_its_second_look(store, graded_benchmark, tmp_path):
     draft, _ = done_check_benchmark(
         store,
         graded_benchmark,
@@ -1201,9 +1307,9 @@ def test_slash_follow_ups_are_refused_before_launch_for_other_agents(
 def codex_live_profile(store):
     import sys
 
-    from dryheave.bench_run import parse_variant, variant_recipe
     from dryheave.profile_models import CaptureSpec
     from dryheave.profiles import capture_profile
+    from dryheave.role_choices import parse_variant, variant_recipe
 
     return capture_profile(
         store,
@@ -1483,7 +1589,7 @@ def test_done_checks_time_does_not_count_against_the_agent_deadline(
     import time as time_module
 
     from dryheave.done_checks import DoneCheckResult
-    from dryheave.judges import DoneCheck, FactJudgment
+    from dryheave.judges import CriterionJudgment, DoneCheck
 
     slow = {"flag": False}
     real_monotonic = time_module.monotonic
@@ -1492,7 +1598,7 @@ def test_done_checks_time_does_not_count_against_the_agent_deadline(
         now = real_monotonic()
         return now + 1_000_000.0 if slow["flag"] else now
 
-    def long_inspection(request):
+    def long_done_check(request):
         slow["flag"] = True
         return DoneCheckResult(
             check=DoneCheck(
@@ -1502,7 +1608,7 @@ def test_done_checks_time_does_not_count_against_the_agent_deadline(
                 input_digest="input",
                 status="completed",
                 judgments=tuple(
-                    FactJudgment(
+                    CriterionJudgment(
                         criterion_id=item.criterion.id,
                         verdict="met",
                         observation="Works.",
@@ -1515,7 +1621,7 @@ def test_done_checks_time_does_not_count_against_the_agent_deadline(
             seconds=0,
         )
 
-    monkeypatch.setattr("dryheave.runner_attempt.run_done_check", long_inspection)
+    monkeypatch.setattr("dryheave.runner_attempt.run_done_check", long_done_check)
     monkeypatch.setattr(time_module, "monotonic", fake_monotonic)
     draft, _ = done_check_benchmark(store, graded_benchmark, tmp_path)
     result = run_bench(

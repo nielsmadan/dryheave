@@ -296,7 +296,7 @@ def test_review_lanes_come_from_the_run_journal(store, graded_run):
         ("simulated_user", "reply", "stop"),
         ("stop", None, None),
     ]
-    assert (lanes.outcome, lanes.gaps.graded, lanes.gaps.facts) == ("pass", True, ())
+    assert (lanes.outcome, lanes.gaps.graded, lanes.gaps.criteria) == ("pass", True, ())
     with pytest.raises(NotFoundError, match="no retained attempt"):
         service.review("run", graded_run.run_id, "a-unknown")
 
@@ -332,7 +332,7 @@ def checked_benchmark(store, graded_benchmark, tmp_path, name="graded", files=No
     folder = case_folder(store, graded_benchmark.cases[0], tmp_path / "cases" / name)
     for path, content in (files or {}).items():
         (folder / path).write_bytes(content)
-    red_green_id = run_red_green(store, folder, {})
+    red_green_id = run_red_green(store, folder, {}, inherited={})
     case_id = freeze_case(store, folder, {}, name=name)
     return graded_benchmark.model_copy(update={"cases": (case_id,)}), case_id, red_green_id
 
@@ -839,6 +839,24 @@ def test_alias_index_is_served_as_human_labels_for_immutable_ids(store, graded_r
     assert all(re.fullmatch(r"[0-9a-f]{64}", identifier) for identifier in labels)
     assert graded_run.run_id not in labels
     assert ViewerService(ObjectStore(store.root / "empty")).labels().labels == {}
+
+
+@pytest.mark.integration
+def test_case_route_hashes_the_case_repository_once_per_request(
+    store, graded_benchmark, monkeypatch
+):
+    case_id = store.resolve(graded_benchmark.cases[0])
+    repository = load_frozen_case(store, case_id).source.repository
+    probe = ObjectStore._probe
+    probed: list[str] = []
+
+    def counted(self, identifier):
+        probed.append(identifier)
+        return probe(self, identifier)
+
+    monkeypatch.setattr(ObjectStore, "_probe", counted)
+    assert ViewerService(store).case(case_id).repository_id == repository
+    assert probed.count(repository) == 1
 
 
 @pytest.mark.integration

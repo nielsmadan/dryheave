@@ -22,12 +22,19 @@ from dryheave.cases import load_frozen_case
 from dryheave.cli import main
 from dryheave.errors import CancelledError, InputError, IntegrityError, LockBusyError, NotFoundError
 from dryheave.journals import RunStore
-from dryheave.judges import FactJudgeInput, FactJudgeResponse, FactJudgment, JudgeCriterion
+from dryheave.judges import (
+    CriterionJudgeInput,
+    CriterionJudgeResponse,
+    CriterionJudgment,
+    JudgeCriterion,
+)
 from dryheave.models import ObjectKind
 from dryheave.replay import (
+    ReplayOutput,
     ReplayOverrides,
     ReplayRoles,
     StoredCall,
+    _judgment_lines,
     _old_output,
     _prepare,
     _roles,
@@ -48,7 +55,7 @@ from dryheave.voices import Voice, load_frozen_voice
 VOICE = Voice(
     name="terse",
     instructions="Answer in as few words as possible.",
-    disclosure_policy="Share approved facts only when asked.",
+    disclosure_policy="Share what the user knows only when asked.",
     unknown_answer_policy="Say you do not know.",
     reviewed_agent_safe=True,
     safety_review="Hand-written test voice.",
@@ -201,7 +208,7 @@ def test_a_replacement_case_gives_the_done_check_judge_the_new_pass_if_and_conte
     store, graded_benchmark
 ):
     case = load_frozen_case(store, graded_benchmark.cases[0]).case
-    request = FactJudgeInput(
+    request = CriterionJudgeInput(
         opening_prompt=case.start.opening_prompt,
         criteria=(
             JudgeCriterion.model_validate(
@@ -239,8 +246,10 @@ def test_replay_cli_shows_old_output_next_to_new(store, graded_run, tmp_path, ca
         "--attempt",
         state.attempt_id,
     ]
-    assert main(prefix) != 0
-    assert "Choose --call ID or --all-simulated-user." in capsys.readouterr().err
+    assert main(prefix) == 2
+    assert "one of the arguments --call --all-simulated-user is required" in (
+        capsys.readouterr().err
+    )
     voice_id = store.put(ObjectKind.VOICE, VOICE)
     store.set_alias("voice/terse", voice_id)
     chosen = ["--all-simulated-user", "--voice", "terse", "--out", str(tmp_path / "out")]
@@ -354,9 +363,11 @@ def test_a_cancelled_replay_stops_with_the_cancelled_error_and_writes_no_report(
 
 
 def test_the_old_done_check_judge_output_applies_the_same_settling_as_the_run():
-    response = FactJudgeResponse(
+    response = CriterionJudgeResponse(
         judgments=(
-            FactJudgment(criterion_id="punctuation", verdict="met", observation="ok", evidence=""),
+            CriterionJudgment(
+                criterion_id="punctuation", verdict="met", observation="ok", evidence=""
+            ),
         )
     )
     stored = StoredCall(
@@ -400,7 +411,7 @@ def test_done_check_judge_calls_refuse_a_voice_and_a_missing_done_check_judge(st
     voice = load_frozen_voice(store, store.put(ObjectKind.VOICE, VOICE))
     with pytest.raises(InputError, match="--voice applies to simulated user calls"):
         _selected(held, "j-x", ReplayOverrides(voice=voice))
-    request = FactJudgeInput(
+    request = CriterionJudgeInput(
         opening_prompt="Fix it.",
         criteria=(
             JudgeCriterion.model_validate(
@@ -505,3 +516,18 @@ def test_replay_cli_without_a_workspace_defaults_to_the_current_directory(
     output = Path(json.loads(capsys.readouterr().out)["data"]["out"])
     assert output.parent == tmp_path.resolve()
     assert output.name.startswith("replay-")
+
+
+def test_replayed_judgments_print_the_report_words_for_their_verdicts():
+    output = ReplayOutput(
+        status="completed",
+        judgments=(
+            CriterionJudgment(
+                criterion_id="punctuation", verdict="unmet", observation="no period", evidence=""
+            ),
+        ),
+    )
+    assert _judgment_lines(output) == [
+        "      completed",
+        "        punctuation: not met — no period",
+    ]

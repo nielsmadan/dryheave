@@ -10,7 +10,7 @@ from dryheave.profile_models import NativeRecipe
 from dryheave.profiles import diff_profiles, load_profile
 from dryheave.role_models import RoleRecipe
 from dryheave.setup_helpers import runtime_references
-from dryheave.skills import SKILL_NAMES
+from dryheave.skill_names import ALL_SKILL_NAMES
 
 
 def test_claude_capture_targets_and_haiku_to_sonnet_derivation(store, tmp_path, capsys):
@@ -26,6 +26,7 @@ def test_claude_capture_targets_and_haiku_to_sonnet_derivation(store, tmp_path, 
         main(
             [
                 *common,
+                "advanced",
                 "profile",
                 "create",
                 "haiku",
@@ -49,7 +50,7 @@ def test_claude_capture_targets_and_haiku_to_sonnet_derivation(store, tmp_path, 
     assert "--effort high" not in response["next"]
     base = load_profile(store, "haiku")
     assert base.recipe.effort is None
-    assert base.recipe.disabled_skill_names == SKILL_NAMES
+    assert base.recipe.disabled_skill_names == ALL_SKILL_NAMES
     assert base.recipe.environment[0].name == "CLAUDE_CODE_OAUTH_TOKEN"
     assert [item.target for item in base.assets] == [
         "CLAUDE.md",
@@ -60,6 +61,7 @@ def test_claude_capture_targets_and_haiku_to_sonnet_derivation(store, tmp_path, 
         main(
             [
                 *common,
+                "advanced",
                 "profile",
                 "derive",
                 "haiku",
@@ -83,6 +85,7 @@ def test_claude_capture_targets_and_haiku_to_sonnet_derivation(store, tmp_path, 
         main(
             [
                 *common,
+                "advanced",
                 "profile",
                 "derive",
                 "sonnet-low",
@@ -99,6 +102,7 @@ def test_claude_capture_targets_and_haiku_to_sonnet_derivation(store, tmp_path, 
         main(
             [
                 *common,
+                "advanced",
                 "profile",
                 "derive",
                 "sonnet-low",
@@ -144,6 +148,7 @@ def test_friendly_claude_rejects_unsupported_options(store, capsys, flags):
                 "--store",
                 str(store.root),
                 "--json",
+                "advanced",
                 "profile",
                 "create",
                 "rejected",
@@ -160,11 +165,32 @@ def test_friendly_claude_rejects_unsupported_options(store, capsys, flags):
     assert not store.root.exists()
 
 
+def test_friendly_claude_takes_effort_from_haiku_5_5_and_refuses_it_for_haiku_4_5(store, capsys):
+    common = ["--store", str(store.root), "--json", "advanced", "profile", "create"]
+    claude = ["--agent", "claude", "--effort", "low", "--model"]
+    assert main([*common, "haiku-new", *claude, "claude-haiku-5-5"]) == 0
+    capsys.readouterr()
+    assert load_profile(store, "haiku-new").recipe.effort == "low"
+    assert main([*common, "haiku-old", *claude, "claude-haiku-4-5"]) == 2
+    assert json.loads(capsys.readouterr().err)["error"]["message"] == (
+        "Explicit Claude effort on Haiku needs Haiku 5.5 or later, named with its version "
+        "(for example claude-haiku-5-5); Haiku 4.5 has no effort setting."
+    )
+
+
+def test_friendly_claude_without_a_model_says_when_haiku_omits_effort(store, capsys):
+    common = ["--store", str(store.root), "--json", "advanced", "profile", "create", "bare"]
+    assert main([*common, "--agent", "claude"]) == 2
+    assert json.loads(capsys.readouterr().err)["error"]["message"] == (
+        "Claude profile creation requires an explicit --model; Haiku before 5.5 must omit --effort."
+    )
+
+
 @pytest.mark.parametrize(
     ("flags", "recorded"), [([], None), (["--native-version", "2.1.281"], "2.1.281")]
 )
 def test_friendly_claude_records_any_native_version(store, capsys, flags, recorded):
-    common = ["--store", str(store.root), "--json", "profile", "create", "haiku"]
+    common = ["--store", str(store.root), "--json", "advanced", "profile", "create", "haiku"]
     assert main([*common, "--agent", "claude", "--model", "claude-haiku-4-5", *flags]) == 0
     capsys.readouterr()
     assert load_profile(store, "haiku").recipe.version == recorded
@@ -172,14 +198,14 @@ def test_friendly_claude_records_any_native_version(store, capsys, flags, record
 
 @pytest.mark.parametrize("version", ["0.154.0", "0.162.1"])
 def test_friendly_codex_accepts_supported_versions(store, capsys, version):
-    common = ["--store", str(store.root), "--json", "profile", "create", "terra"]
+    common = ["--store", str(store.root), "--json", "advanced", "profile", "create", "terra"]
     assert main([*common, "--native-version", version]) == 0
     capsys.readouterr()
     assert load_profile(store, "terra").recipe.version == version
 
 
 def test_friendly_codex_rejects_unsupported_version(store, capsys):
-    common = ["--store", str(store.root), "--json", "profile", "create", "terra"]
+    common = ["--store", str(store.root), "--json", "advanced", "profile", "create", "terra"]
     assert main([*common, "--native-version", "0.160.0"]) == 2
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "invalid_input"
     assert not store.root.exists()
@@ -189,11 +215,23 @@ def test_codex_capture_and_effort_only_variant_preserve_selected_config(store, t
     config = tmp_path / "config.toml"
     config.write_text('model = "gpt-5.6-terra"\n')
     common = ["--store", str(store.root), "--json"]
-    assert main([*common, "profile", "create", "terra-low", "--config", str(config)]) == 0
+    assert (
+        main([*common, "advanced", "profile", "create", "terra-low", "--config", str(config)]) == 0
+    )
     capsys.readouterr()
     assert (
         main(
-            [*common, "profile", "derive", "terra-low", "--effort", "high", "--name", "terra-high"]
+            [
+                *common,
+                "advanced",
+                "profile",
+                "derive",
+                "terra-low",
+                "--effort",
+                "high",
+                "--name",
+                "terra-high",
+            ]
         )
         == 0
     )
@@ -215,7 +253,10 @@ def test_codex_capture_and_effort_only_variant_preserve_selected_config(store, t
 
 def test_codex_profile_creation_accepts_the_minimal_codex_effort(store, capsys):
     common = ["--store", str(store.root), "--json"]
-    assert main([*common, "profile", "create", "terra-minimal", "--effort", "minimal"]) == 0
+    assert (
+        main([*common, "advanced", "profile", "create", "terra-minimal", "--effort", "minimal"])
+        == 0
+    )
     capsys.readouterr()
     assert load_profile(store, "terra-minimal").recipe.effort == "minimal"
 
@@ -234,7 +275,7 @@ def test_legacy_serialization_does_not_add_implicit_policy_fields():
         "home_policy": "native",
         "workspace_trust": "prompt",
         "disabled_skill_paths": [],
-        "disabled_skill_names": ["dryheave-collect", "dryheave-case", "dryheave-results"],
+        "disabled_skill_names": list(ALL_SKILL_NAMES),
         "environment": [],
         "runtime_files": [],
     }
@@ -256,7 +297,7 @@ def test_legacy_serialization_does_not_add_implicit_policy_fields():
 def test_derive_options_require_a_change_and_reject_spec_mixing(store, benchmark, tmp_path, capsys):
     spec = tmp_path / "derive.json"
     spec.write_text('{"recipe_changes":{"model":"new"}}')
-    common = ["--store", str(store.root), "--json", "profile", "derive", "agent"]
+    common = ["--store", str(store.root), "--json", "advanced", "profile", "derive", "agent"]
     for flags in (
         [],
         ["--spec", str(spec), "--model", "other"],

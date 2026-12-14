@@ -20,7 +20,9 @@ def workspace_for(store, tmp_path):
 
 
 @pytest.mark.integration
-def test_capture_patch_includes_untracked_and_preserves_git_evidence(store, benchmark, tmp_path):
+def test_saved_files_patch_includes_untracked_and_preserves_git_evidence(
+    store, benchmark, tmp_path
+):
     case, root = workspace_for(store, tmp_path)
     (root / "greet.py").write_text("new result\n")
     (root / "new.py").write_text("untracked content\n")
@@ -191,7 +193,9 @@ def test_git_inventory_retains_agent_added_commit_without_classifying_it(
 
 
 @pytest.mark.integration
-def test_ignored_dependency_trees_are_pruned_before_capture_limit(store, benchmark, tmp_path):
+def test_ignored_dependency_trees_are_pruned_before_the_saved_files_limit(
+    store, benchmark, tmp_path
+):
     case, root = workspace_for(store, tmp_path)
     (root / ".gitignore").write_text("node_modules/\n.venv/\n")
     for name in ("node_modules/dependency", ".venv/packages"):

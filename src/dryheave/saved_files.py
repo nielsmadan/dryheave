@@ -18,6 +18,7 @@ from dryheave.serialization import digest
 from dryheave.storage import ObjectStore
 
 MAX_LINK_HOPS = 40
+EVIDENCE_LIMITS = SavedFilesLimits(max_bytes=128 * 1024 * 1024, max_files=30000, max_depth=32)
 
 
 @dataclass

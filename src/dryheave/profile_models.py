@@ -28,6 +28,7 @@ from dryheave.models import (
     RelativePath,
     StrictModel,
 )
+from dryheave.skill_names import ALL_SKILL_NAMES
 
 Text = Annotated[
     str, StringConstraints(min_length=1, max_length=4096, pattern=r"^[^\x00-\x1f\x7f]+$")
@@ -104,11 +105,7 @@ class NativeRecipe(StrictModel):
     home_policy: Literal["native", "isolated"] = "native"
     workspace_trust: Literal["prompt", "trusted", "untrusted"] = "prompt"
     disabled_skill_paths: tuple[Text, ...] = ()
-    disabled_skill_names: tuple[Name, ...] = (
-        "dryheave-collect",
-        "dryheave-case",
-        "dryheave-results",
-    )
+    disabled_skill_names: tuple[Name, ...] = ALL_SKILL_NAMES
     environment: tuple[EnvironmentReference, ...] = ()
     runtime_files: tuple[RuntimeFileReference, ...] = ()
     codex_discovery: Literal["disabled-plugins", "selected-plugins"] | None = None

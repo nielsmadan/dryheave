@@ -9,6 +9,7 @@ from pydantic import Field, StringConstraints, model_validator
 from dryheave.errors import ConflictError, InputError, LockBusyError
 from dryheave.filesystem import atomic_write, directory_fd, read_bytes
 from dryheave.logs.base import EvidenceExcerpt
+from dryheave.logs.user_events import InjectionReason
 from dryheave.models import Name, ObjectId, StrictModel
 from dryheave.serialization import canonical_json, digest, parse_model
 
@@ -19,6 +20,8 @@ MAX_VOICE_CANDIDATES = 256
 MAX_TRIAGED_SESSIONS = 24
 ReviewText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 RepositoryPath = Annotated[str, StringConstraints(min_length=1, max_length=4096)]
+CommitSha = Annotated[str, StringConstraints(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
+SuggestionState = Literal["recorded", "rejected", "accepted", "frozen"]
 TriageKind = Literal["config_change", "feature", "bugfix", "extraneous"]
 TriageGrade = Literal["small", "medium", "large", "easy", "hard"]
 TriageCategory = Literal[
@@ -35,25 +38,16 @@ TRIAGE_GRADES: dict[str, tuple[str, ...]] = {
     "feature": ("small", "medium", "large"),
     "bugfix": ("easy", "medium", "hard"),
 }
-InjectionReason = Literal[
-    "agents_instructions",
-    "environment_context",
-    "skill_wrapper",
-    "command_wrapper",
-    "system_reminder",
-    "harness_event",
-    "unrecognized_wrapper",
-]
 
 
-class Selection(StrictModel):
+class LogSet(StrictModel):
     name: Name
     session_ids: tuple[ObjectId, ...] = Field(min_length=1, max_length=24)
 
     @model_validator(mode="after")
     def unique_sessions(self) -> Self:
         if tuple(sorted(set(self.session_ids))) != self.session_ids:
-            raise ValueError("selection sessions must be sorted and unique")
+            raise ValueError("set sessions must be sorted and unique")
         return self
 
     @property
@@ -83,10 +77,10 @@ class TriageDecision(StrictModel):
         return cast(TriageCategory, label)
 
 
-class SelectionTriage(StrictModel):
+class LogSetTriage(StrictModel):
     schema_version: Literal[1] = 1
     name: Name
-    selection_id: ObjectId
+    set_id: ObjectId
     decisions: dict[ObjectId, TriageDecision] = Field(
         default_factory=dict, max_length=MAX_TRIAGED_SESSIONS
     )
@@ -118,7 +112,7 @@ class TriageVariety(StrictModel):
     @model_validator(mode="after")
     def measured_variety(self) -> Self:
         if self.triaged + self.untriaged != self.sessions:
-            raise ValueError("triaged and untriaged sessions must total the selected sessions")
+            raise ValueError("triaged and untriaged sessions must total the set's sessions")
         if self.chosen + self.rejected != self.triaged:
             raise ValueError("chosen and rejected decisions must total the triaged sessions")
         if sum(self.kinds.values()) != self.chosen:
@@ -141,7 +135,7 @@ class TriageEvidence(StrictModel):
     def described_once(self) -> Self:
         triaged = [item.session_id for item in self.entries]
         if len(set(triaged)) != len(triaged) or set(triaged) & set(self.untriaged):
-            raise ValueError("triage must describe each selected session at most once")
+            raise ValueError("triage must describe each session of the set at most once")
         if len(set(self.untriaged)) != len(self.untriaged):
             raise ValueError("untriaged sessions must be listed once")
         if (len(self.entries), len(self.untriaged)) != (
@@ -154,70 +148,60 @@ class TriageEvidence(StrictModel):
         return self
 
 
-class ValidationReference(StrictModel):
-    request_revision: int = Field(ge=1)
-    content_hash: ObjectId
-
-
-class ProblemDecision(StrictModel):
+class SuggestionRequest(StrictModel):
     name: Name
+    set_id: ObjectId
+    description: str = Field(default="", max_length=8000)
+    micro_bug: bool = False
+
+    @property
+    def identifier(self) -> str:
+        return digest(canonical_json(self))
+
+    @property
+    def target_maximum(self) -> int:
+        return 1 if self.micro_bug else 6
+
+
+class Suggestion(StrictModel):
+    name: Name
+    request: Name
     title: ReviewText
     category: ReviewText
-    state: Literal["rejected", "unresolved", "drafted", "frozen"]
+    state: SuggestionState = "recorded"
     session_id: ObjectId
     start_event: Name
     end_event: Name
     evidence: tuple[EvidenceExcerpt, ...] = Field(min_length=1, max_length=32)
     rationale: ReviewText
     boundary_rationale: ReviewText
+    repository: RepositoryPath
+    starting_commit: CommitSha
     starting_rationale: ReviewText
+    initial_patch: RepositoryPath | None = None
     dirty_state: Literal["unknown", "clean", "patch"]
     dirty_state_rationale: ReviewText
     micro_bug_rationale: ReviewText | None = None
-    draft_path: str | None = Field(default=None, min_length=1, max_length=4096)
-    validation: ValidationReference | None = None
+    rejection: ReviewText | None = None
+    case_path: RepositoryPath | None = None
+    repository_id: ObjectId | None = None
     case_id: ObjectId | None = None
 
     @model_validator(mode="after")
     def consistent_state(self) -> Self:
-        if (self.state in {"drafted", "frozen"}) != (self.draft_path is not None):
-            raise ValueError("drafted/frozen decisions require a draft path")
+        if (self.state == "rejected") != (self.rejection is not None):
+            raise ValueError("only rejected suggestions carry a rejection reason")
+        if (self.state in {"accepted", "frozen"}) != (self.case_path is not None):
+            raise ValueError("accepted and frozen suggestions name their case folder")
+        if (self.state in {"accepted", "frozen"}) != (self.repository_id is not None):
+            raise ValueError("accepted and frozen suggestions name their starting snapshot")
         if (self.state == "frozen") != (self.case_id is not None):
-            raise ValueError("only frozen decisions have a case ID")
-        if self.validation is not None and self.state != "drafted":
-            raise ValueError("only drafted decisions have a validation reference")
+            raise ValueError("only frozen suggestions have a case ID")
         return self
 
-
-class ProblemRequest(StrictModel):
-    name: Name
-    selection_id: ObjectId
-    description: str = Field(default="", max_length=8000)
-    micro_bug: bool = False
-    revision: int = Field(default=1, ge=1)
-    decisions: dict[Name, ProblemDecision] = Field(default_factory=dict, max_length=100)
-    gaps: tuple[ReviewText, ...] = Field(default=(), max_length=32)
-
     @property
-    def identifier(self) -> str:
-        return digest(
-            canonical_json(self.model_dump(mode="json", exclude={"revision", "decisions", "gaps"}))
-        )
-
-    @property
-    def target_maximum(self) -> int:
-        return 1 if self.micro_bug else 6
-
-    @model_validator(mode="after")
-    def bounded_candidates(self) -> Self:
-        if any(name != item.name for name, item in self.decisions.items()):
-            raise ValueError("decision keys must match their names")
-        if (
-            sum(item.state in {"drafted", "frozen"} for item in self.decisions.values())
-            > self.target_maximum
-        ):
-            raise ValueError("request exceeds its supported candidate maximum")
-        return self
+    def taken(self) -> bool:
+        return self.state in {"accepted", "frozen"}
 
 
 class VoiceCandidate(StrictModel):
@@ -238,7 +222,7 @@ class ExcludedUserEvent(StrictModel):
         if self.classification == "harness_injected" and not self.reasons:
             raise ValueError("harness-injected user events must record a recognized wrapper")
         if len(set(self.reasons)) != len(self.reasons):
-            raise ValueError("exclusion reasons must be unique")
+            raise ValueError("injection reasons must be unique")
         return self
 
 
@@ -292,7 +276,7 @@ class VoiceEvidence(StrictModel):
                 sum(getattr(item, counted) for item in self.sessions) != getattr(self, counted)
                 for counted in ("user_events", "genuine", "harness_injected", "unclassified")
             ):
-                raise ValueError("per-session evidence must total the selection counts")
+                raise ValueError("per-session evidence must total the set counts")
         if self.sufficient != (self.genuine >= self.threshold):
             raise ValueError("sufficiency must follow the genuine count against the threshold")
         excluded = self.harness_injected + self.unclassified
@@ -315,23 +299,34 @@ class VoiceRecord(StrictModel):
 class LogCatalog(StrictModel):
     schema_version: Literal[1] = 1
     revision: int = Field(default=0, ge=0)
-    selections: dict[Name, Selection] = Field(default_factory=dict, max_length=200)
-    requests: dict[Name, ProblemRequest] = Field(default_factory=dict, max_length=200)
+    sets: dict[Name, LogSet] = Field(default_factory=dict, max_length=200)
+    requests: dict[Name, SuggestionRequest] = Field(default_factory=dict, max_length=200)
+    suggestions: dict[Name, Suggestion] = Field(default_factory=dict, max_length=1000)
     voices: dict[Name, VoiceRecord] = Field(default_factory=dict, max_length=200)
-    triage: dict[Name, SelectionTriage] = Field(default_factory=dict, max_length=200)
+    triage: dict[Name, LogSetTriage] = Field(default_factory=dict, max_length=200)
 
     @model_validator(mode="after")
     def references_exist(self) -> Self:
-        for records in (self.selections, self.requests, self.voices, self.triage):
+        for records in (self.sets, self.requests, self.suggestions, self.voices, self.triage):
             if any(name != item.name for name, item in records.items()):
                 raise ValueError("catalog keys must match record names")
-        selections = {item.identifier for item in self.selections.values()}
+        sets = {item.identifier for item in self.sets.values()}
         if any(
-            item.selection_id not in selections
+            item.set_id not in sets
             for records in (self.requests, self.triage)
             for item in records.values()
         ):
-            raise ValueError("catalog references an unknown selection")
+            raise ValueError("catalog references an unknown set")
+        if set(self.requests) & set(self.suggestions):
+            raise ValueError("suggestion and request names must differ")
+        if any(item.request not in self.requests for item in self.suggestions.values()):
+            raise ValueError("suggestions must name a known request")
+        if any(
+            sum(item.taken and item.request == name for item in self.suggestions.values())
+            > request.target_maximum
+            for name, request in self.requests.items()
+        ):
+            raise ValueError("a request exceeds its supported suggestion maximum")
         return self
 
 
@@ -374,13 +369,13 @@ def save_catalog(root: Path, catalog: LogCatalog) -> LogCatalog:
     return updated
 
 
-def selection_for(catalog: LogCatalog, reference: str) -> Selection:
+def set_for(catalog: LogCatalog, reference: str) -> LogSet:
     item = next(
-        (item for item in catalog.selections.values() if reference in {item.name, item.identifier}),
+        (item for item in catalog.sets.values() if reference in {item.name, item.identifier}),
         None,
     )
     if item is None:
-        raise InputError("Unknown selection; inspect collect selections.")
+        raise InputError("Unknown set; list the sets with logs show.")
     return item
 
 
@@ -390,7 +385,7 @@ def voice_for(catalog: LogCatalog, reference: str) -> VoiceRecord:
         None,
     )
     if item is None:
-        raise InputError("Unknown voice; inspect voice list.")
+        raise InputError("Unknown voice; list the voices with voice show.")
     return item
 
 
@@ -398,11 +393,18 @@ def voice_ids(catalog: LogCatalog) -> dict[str, str]:
     return {name: record.voice_id for name, record in catalog.voices.items()}
 
 
-def request_for(catalog: LogCatalog, reference: str) -> ProblemRequest:
+def request_for(catalog: LogCatalog, reference: str) -> SuggestionRequest:
     item = next(
         (item for item in catalog.requests.values() if reference in {item.name, item.identifier}),
         None,
     )
     if item is None:
-        raise InputError("Unknown request; inspect problem list.")
+        raise InputError("Unknown request; list the requests with case suggestion show.")
+    return item
+
+
+def suggestion_for(catalog: LogCatalog, name: str) -> Suggestion:
+    item = catalog.suggestions.get(name)
+    if item is None:
+        raise InputError("Unknown suggestion; list the suggestions with case suggestion show.")
     return item

@@ -94,7 +94,7 @@ def expand_trials(
     return tuple(sorted(trials, key=lambda item: digest(f"{seed}:{item.trial_id}".encode())))
 
 
-def create_bench(store: ObjectStore, draft: BenchSpec) -> str:
+def create_bench(store: ObjectStore, draft: BenchSpec, *, bench_file: bool = False) -> str:
     pinned = validate_bench_spec(store, draft)
     variants = tuple(
         FrozenVariant(
@@ -118,6 +118,7 @@ def create_bench(store: ObjectStore, draft: BenchSpec) -> str:
         trials=expand_trials(pinned.cases, variants, pinned.repetitions, pinned.seed),
         fixture=pinned.fixture,
         initial_input_policy=pinned.initial_input_policy,
+        bench_file=bench_file,
     )
     return store.put(ObjectKind.BENCH, frozen, references=references(frozen))
 
@@ -160,8 +161,7 @@ def validate_judge(scoring: ScoringConfig, case: CaseFile | None = None) -> None
 def load_role[T: StrictModel](
     store: ObjectStore, identifier: str, model: type[T], kind: ObjectKind
 ) -> T:
-    role = store.load(identifier, model, kind=kind)
-    manifest = store.get(identifier, kind=kind)
+    role, manifest = store.load_with_manifest(identifier, model, kind=kind)
     if manifest.files or manifest.references:
         raise InputError("Role configuration must be self-contained.")
     if isinstance(role, RoleRecipe):
@@ -175,10 +175,13 @@ def load_role[T: StrictModel](
 
 
 def load_bench(store: ObjectStore, reference: str) -> FrozenBench:
-    identifier = store.resolve(reference)
-    frozen = store.load(identifier, FrozenBench, kind=ObjectKind.BENCH)
-    manifest = store.get(identifier, kind=ObjectKind.BENCH)
-    _validate_matrix(frozen, manifest)
+    with store.verified_once():
+        return _load_bench(store, store.resolve(reference))
+
+
+def _load_bench(store: ObjectStore, identifier: str) -> FrozenBench:
+    frozen, manifest = store.load_with_manifest(identifier, FrozenBench, kind=ObjectKind.BENCH)
+    _validate_trials(frozen, manifest)
     simulated_user = load_role(
         store, frozen.simulated_user_id, RoleRecipe, ObjectKind.SIMULATED_USER
     )
@@ -195,19 +198,19 @@ def load_bench(store: ObjectStore, reference: str) -> FrozenBench:
     return frozen
 
 
-def _validate_matrix(frozen: FrozenBench, manifest: Manifest) -> None:
+def _validate_trials(frozen: FrozenBench, manifest: Manifest) -> None:
     if manifest.references != references(frozen) or manifest.files:
         raise InputError("Bench input closure differs from its declared inputs.")
     if len(set(frozen.case_ids)) != len(frozen.case_ids) or len(
         {variant.name for variant in frozen.variants}
     ) != len(frozen.variants):
-        raise InputError("Frozen bench matrix contains duplicates.")
+        raise InputError("Frozen bench has duplicate cases or variants.")
     if len(frozen.case_ids) * len(frozen.variants) * frozen.repetitions > MAX_TRIALS:
-        raise InputError("Frozen bench matrix exceeds its bound.")
+        raise InputError("Frozen bench exceeds its trial bound.")
     if frozen.trials != expand_trials(
         frozen.case_ids, frozen.variants, frozen.repetitions, frozen.seed
     ):
-        raise InputError("Frozen bench expansion does not match its matrix.")
+        raise InputError("Frozen bench expansion does not match its cases and variants.")
 
 
 def inspect_bench(store: ObjectStore, reference: str) -> tuple[FrozenBench | None, str | None]:
@@ -220,7 +223,7 @@ def inspect_bench(store: ObjectStore, reference: str) -> tuple[FrozenBench | Non
         if evidence.manifest.kind != ObjectKind.BENCH:
             raise InputError("Expected frozen bench evidence.")
         frozen = parse_model(canonical_json(evidence.manifest.payload), FrozenBench)
-        _validate_matrix(frozen, evidence.manifest)
+        _validate_trials(frozen, evidence.manifest)
         return frozen, failure
     except DryheaveError:
         return None, failure

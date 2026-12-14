@@ -1,6 +1,7 @@
 import os
 import re
 import shutil
+import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -148,6 +149,7 @@ class ObjectStore:
     def __init__(self, root: Path, *, read_budget: int | None = None) -> None:
         self.root = root.expanduser().absolute()
         self.read_budget = read_budget
+        self._scope = threading.local()
         check_store_format(self.root)
 
     def _blob_ceiling(self) -> int:
@@ -161,6 +163,17 @@ class ObjectStore:
 
     def object_path(self, identifier: str) -> Path:
         return self.root / "objects" / validated_id(identifier)
+
+    @contextmanager
+    def verified_once(self) -> Iterator[None]:
+        if getattr(self._scope, "verified", None) is not None:
+            yield
+            return
+        self._scope.verified = set()
+        try:
+            yield
+        finally:
+            self._scope.verified = None
 
     @contextmanager
     def native_lock(self) -> Iterator[None]:
@@ -295,15 +308,23 @@ class ObjectStore:
             raise IntegrityError(f"Object content is missing: {identifier}") from error
         return manifest
 
-    def verify(self, identifier: str) -> Manifest:
+    def verify(self, identifier: str, *, fresh: bool = False) -> Manifest:
+        closures: set[str] | None = getattr(self._scope, "verified", None)
+        if fresh and closures is not None:
+            closures.clear()
         pending = [validated_id(identifier)]
         verified: dict[str, Manifest] = {}
         while pending:
             current = pending.pop()
             if current in verified:
                 continue
+            if closures is not None and current in closures:
+                verified[current] = self._manifest(current)
+                continue
             verified[current] = self._probe(current)
             pending.extend(verified[current].references)
+        if closures is not None:
+            closures.update(verified)
         return verified[identifier]
 
     def read_evidence(self, reference: str) -> ObjectEvidence:
@@ -329,8 +350,13 @@ class ObjectStore:
     def load[T: StrictModel](
         self, reference: str, model: type[T], *, kind: ObjectKind | None = None
     ) -> T:
+        return self.load_with_manifest(reference, model, kind=kind)[0]
+
+    def load_with_manifest[T: StrictModel](
+        self, reference: str, model: type[T], *, kind: ObjectKind | None = None
+    ) -> tuple[T, Manifest]:
         manifest = self.get(reference, kind=kind)
-        return parse_model(canonical_json(manifest.payload), model)
+        return parse_model(canonical_json(manifest.payload), model), manifest
 
     def read_envelope(self, reference: str) -> Manifest:
         return self._manifest(self.resolve(reference))

@@ -28,6 +28,7 @@ import {
   labelNames,
   labelledId,
   priceBasis,
+  reportWord,
   reasoningMap,
   roleTotals,
   shortId,
@@ -573,4 +574,11 @@ test("topline formatters render compact durations, token counts, costs and turns
     ["$0.91", "1.50 EUR", "unknown"],
   );
   assert.deepEqual([formatTurns(2), formatTurns(2.5), formatTurns(null)], ["2", "2.5", "unknown"]);
+});
+
+test("reportWord says stored verdicts and outcomes in the report words", () => {
+  assert.deepEqual(
+    ["met", "unmet", "unclear", "disputed", "pass", "fail", "indeterminate"].map(reportWord),
+    ["met", "not met", "unclear", "conflicting", "pass", "fail", "no verdict"],
+  );
 });

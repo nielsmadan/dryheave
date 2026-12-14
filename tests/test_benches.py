@@ -66,7 +66,7 @@ def test_frozen_bench_id_is_pinned(store):
     assert identifier == "269b8037e7552cf398d16cc4b5476ccf0a5759a9ad03af14297c5cd5a7e0572f"
 
 
-def test_matrix_validation_rejects_alias_duplicates_and_unknown_facts(store, benchmark):
+def test_trial_validation_rejects_alias_duplicates_and_unknown_criteria(store, benchmark):
     store.set_alias("same-task", store.resolve("task"))
     with pytest.raises(InputError, match="same case"):
         validate_bench_spec(store, benchmark.model_copy(update={"cases": ("task", "same-task")}))
@@ -157,10 +157,10 @@ def test_frozen_done_check_judge_revalidated_on_load(store, benchmark):
 @pytest.mark.parametrize(
     "graded, judge_kind, valid",
     [
-        ("judged-fact", "absent", False),
-        ("judged-fact", "scripted", False),
-        ("judged-fact", "disabled", False),
-        ("judged-fact", "enabled", True),
+        ("judged-criterion", "absent", False),
+        ("judged-criterion", "scripted", False),
+        ("judged-criterion", "disabled", False),
+        ("judged-criterion", "enabled", True),
         ("rubric", "absent", True),
         ("rubric", "scripted", False),
         ("none", "scripted", False),
@@ -175,7 +175,7 @@ def test_judge_usability_is_checked_in_drafts_and_frozen_loads(
         "user_knows": "Keep the public interface.",
         "pass_if": "The implementation preserves the existing public interface.",
     }
-    if graded == "judged-fact":
+    if graded == "judged-criterion":
         case_id = put_changed(
             store, benchmark.cases[0], lambda case: add_criteria(case, "fix", interface)
         )

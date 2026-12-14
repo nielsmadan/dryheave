@@ -44,3 +44,21 @@ def test_run_budget_rejects_out_of_range_or_unknown_figures(figures):
 
 def test_run_budget_accepts_zero_done_checks():
     assert RunBudget(max_done_checks=0).max_done_checks == 0
+
+
+def test_run_options_record_the_case_a_baseline_run_is_for_only_when_set():
+    plain = RunOptions(mode="offline-fixture").model_dump(mode="json")
+    assert set(plain) == {"mode", "strict", "runtime_root", "transport", "budget"}
+    baseline = RunOptions(mode="offline-fixture", baseline_of="c" * 64)
+    assert baseline.model_dump(mode="json")["baseline_of"] == "c" * 64
+    assert RunOptions.model_validate_json(baseline.model_dump_json()) == baseline
+
+
+def test_run_options_give_a_case_its_own_budget_and_record_per_case_baselines():
+    case_budget = RunBudget(max_turns=11, max_user_replies=8, max_done_checks=6)
+    options = RunOptions(budgets={"c" * 64: case_budget}, baseline_runs={"c" * 64: "f" * 32})
+    assert options.for_case("c" * 64).budget == case_budget
+    assert options.for_case("d" * 64).budget == RunBudget()
+    dumped = options.model_dump(mode="json")
+    assert dumped["baseline_runs"] == {"c" * 64: "f" * 32}
+    assert RunOptions.model_validate_json(options.model_dump_json()) == options

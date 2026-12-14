@@ -2,7 +2,7 @@ from typing import Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from dryheave.judges import FactJudgment, FactVerdict
+from dryheave.judges import CriterionJudgment, CriterionVerdict
 from dryheave.models import Name, ObjectId, RelativePath, StrictModel
 from dryheave.result_models import CheckExecution, RedGreenStatus, verifier_verdict
 from dryheave.role_models import RoleCall
@@ -10,13 +10,15 @@ from dryheave.role_models import RoleCall
 RedGreenFlag = Literal["met_on_red", "unmet_on_green"]
 
 
-def execution_verdict(execution: CheckExecution | None) -> FactVerdict:
+def execution_verdict(execution: CheckExecution | None) -> CriterionVerdict:
     if execution is None or execution.outcome not in {"pass", "fail"}:
         return "unclear"
     return verifier_verdict(execution) or "unclear"
 
 
-def red_green_flags(red: FactVerdict, green: FactVerdict | None) -> tuple[RedGreenFlag, ...]:
+def red_green_flags(
+    red: CriterionVerdict, green: CriterionVerdict | None
+) -> tuple[RedGreenFlag, ...]:
     flags: list[RedGreenFlag] = []
     if red == "met":
         flags.append("met_on_red")
@@ -25,7 +27,7 @@ def red_green_flags(red: FactVerdict, green: FactVerdict | None) -> tuple[RedGre
     return tuple(flags)
 
 
-def criterion_status(red: FactVerdict, green: FactVerdict | None) -> RedGreenStatus:
+def criterion_status(red: CriterionVerdict, green: CriterionVerdict | None) -> RedGreenStatus:
     if red_green_flags(red, green):
         return "failed"
     return "passed" if red == "unmet" and green == "met" else "unavailable"
@@ -36,14 +38,14 @@ class CriterionRedGreen(StrictModel):
     phase: Name | None
     must: bool
     source: Literal["verifier", "judge"]
-    red: FactVerdict
-    green: FactVerdict | None
+    red: CriterionVerdict
+    green: CriterionVerdict | None
     flags: tuple[RedGreenFlag, ...]
     status: RedGreenStatus
     red_execution: CheckExecution | None = None
     green_execution: CheckExecution | None = None
-    red_judgment: FactJudgment | None = None
-    green_judgment: FactJudgment | None = None
+    red_judgment: CriterionJudgment | None = None
+    green_judgment: CriterionJudgment | None = None
 
     @model_validator(mode="after")
     def observed_verdicts(self) -> Self:
