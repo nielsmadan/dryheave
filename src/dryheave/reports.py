@@ -449,7 +449,7 @@ def _report_run(
     for state in execution.attempts.values():
         result = load_grading(store, state.grading_id) if state.grading_id else None
         raw: Literal["available", "invalid", "unavailable"] = "unavailable"
-        current = ("current_inputs_invalid",) if input_error else ()
+        current: tuple[str, ...] = ("current_inputs_invalid",) if input_error else ()
         capture_id = state.capture_id or state.quarantine_id
         if capture_id:
             try:
