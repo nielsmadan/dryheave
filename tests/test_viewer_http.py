@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from conftest import HOST, HOSTILE, case_folder, judged_case_benchmark
+from conftest import HOST, HOSTILE, case_folder, judged_case_benchmark, newest_wheel
 from dryheave import journals, viewer_http
 from dryheave.benches import create_bench
 from dryheave.constants import VERSION
@@ -962,10 +962,7 @@ def test_wheel_packaging_configuration_carries_every_viewer_asset():
 
 @pytest.mark.packaging
 def test_built_wheel_contains_every_viewer_asset():
-    wheels = sorted((Path(__file__).resolve().parents[1] / "dist").glob("*.whl"))
-    assert wheels, "run just build before the packaging tests"
-    newest = max(wheels, key=lambda path: path.stat().st_mtime)
-    with zipfile.ZipFile(newest) as archive:
+    with zipfile.ZipFile(newest_wheel()) as archive:
         members = set(archive.namelist())
         for _, name, _ in viewer_http.VIEWER_ASSETS:
             member = f"dryheave/resources/viewer/{name}"

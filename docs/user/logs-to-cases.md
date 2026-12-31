@@ -492,8 +492,7 @@ A draft simulated user of kind `codex` uses a versioned trusted-native adapter,
 not a tool-free role. A simulated user with zero calls explicitly freezes zero replies.
 Legacy JSON spec commands remain supported.
 
-New native runs resolve transport from `advanced run --tui-test`, workspace `tui_test`,
-then PATH. `advanced run --grade` starts grading only after complete capture and owned
+`advanced run --grade` starts grading only after complete capture and owned
 cleanup; it can run the bench's frozen judge. Capture-only `advanced run` remains
 available. A failure retains the announced run ID and evidence; use
 `advanced run --resume RUN_ID` or `grade RUN_ID` separately. Viewing never starts models.

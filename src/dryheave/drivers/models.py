@@ -147,6 +147,10 @@ class ProcessIdentity(StrictModel):
     parent_pid: int | None = None
 
 
+# The terminal is gone and its tree stopped, but this attempt's evidence may be incomplete.
+CLOSED_WITH_LOSS = frozenset({"terminal_close_unfinished", "terminal_process_died"})
+
+
 class CleanupReport(StrictModel):
     terminal_closed: bool
     known_writers_stopped: bool

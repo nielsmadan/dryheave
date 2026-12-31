@@ -36,9 +36,7 @@ def outcome(**changes):
         "repository": "created",
         "commit": FIRST,
         "skills": (SkillRefresh(target=AGENTS), SkillRefresh(target=CLAUDE)),
-        "tui_test": Path("/bin/tui-test"),
-        "installed_version": None,
-        "ready": True,
+        "packaged_version": "0.1.2",
     }
     return InitOutcome(**(values | changes))
 
@@ -117,10 +115,11 @@ def test_a_kept_retired_skill_is_reported_without_the_refused_skill_hint():
     ]
 
 
-def test_the_tui_test_line_names_an_install_or_the_action_when_none_is_supported():
-    assert tui_test_line(outcome(installed_version="0.1.1")) == "0.1.1 installed at /bin/tui-test"
-    assert tui_test_line(outcome(ready=False)) == f"no supported version found. {TUI_TEST_ACTION}"
-    assert outcome(ready=False).next_text.endswith(f"Before native runs: {TUI_TEST_ACTION}")
+def test_the_tui_test_line_names_the_package_or_the_action_when_it_is_missing():
+    assert tui_test_line(outcome()) == "0.1.2 (installed with dryheave)"
+    missing = outcome(packaged_version=None)
+    assert tui_test_line(missing) == f"package not found. {TUI_TEST_ACTION}"
+    assert missing.next_text.endswith(f"Before native runs: {TUI_TEST_ACTION}")
 
 
 def test_the_next_steps_enter_the_workspace_only_from_elsewhere():
@@ -157,7 +156,7 @@ def test_the_init_summary_lists_the_setup_then_numbered_steps():
             " (checkpoint commits: ask)"
         ),
         "  skills    installed in .agents/skills and .claude/skills",
-        "  tui-test  /bin/tui-test",
+        "  tui-test  0.1.2 (installed with dryheave)",
         "",
         "Next steps:",
         "  1. cd 'bench two'",

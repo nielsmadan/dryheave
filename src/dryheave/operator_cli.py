@@ -1,5 +1,6 @@
 import argparse
 import os
+import sys
 from importlib.resources import files
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from dryheave.filesystem import atomic_write, directory_fd
 from dryheave.skill_names import SKILL_NAMES
 from dryheave.skills import list_skills, manage_skills
 from dryheave.storage import ObjectStore
+from dryheave.tui_test_release import TUI_TEST_UNUSED_HELP, unused_tui_test_notice
 from dryheave.workspaces import initialized_workspace
 
 
@@ -25,8 +27,10 @@ def _manage(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValu
 
 
 def _doctor(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValue]:
+    notice = unused_tui_test_notice(flag=args.tui_test is not None, configured=False)
+    if notice is not None:
+        print(notice, file=sys.stderr, flush=True)
     return runtime_doctor(
-        args.tui_test,
         environment=os.environ,
         agent=args.agent,
         runtime_root=args.runtime_root,
@@ -69,7 +73,7 @@ def register_operators(registry: CommandRegistry) -> None:
         "visible credential, without model calls or state discovery.",
         audiences=("user",),
     )
-    doctor.add_argument("--tui-test", default="tui-test")
+    doctor.add_argument("--tui-test", help=TUI_TEST_UNUSED_HELP)
     doctor.add_argument("--agent", choices=["codex", "claude"])
     doctor.add_argument("--runtime-root", type=Path)
     registry.handler(doctor, _doctor)

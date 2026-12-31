@@ -247,14 +247,39 @@ def test_a_moved_native_run_resumes_only_with_paths_for_its_new_place(
 
     assert launched == ["/r"]
     assert summary.options is not None
-    assert (summary.options.runtime_root, summary.options.transport) == ("/r", "/t")
+    assert (summary.options.runtime_root, summary.options.transport) == (
+        "/r",
+        "/fixture/tui-test",
+    )
     assert run_status(moved, run_id).options == summary.options
+
+
+@pytest.mark.parametrize(
+    "supplied", [None, "/recorded", "/other"], ids=["none", "same-root", "other-root"]
+)
+def test_resuming_a_run_recorded_with_a_tui_test_program_keeps_what_it_recorded(
+    store, benchmark, monkeypatch, supplied
+):
+    run_id = RunStore(store.root).create(create_bench(store, benchmark))
+    recorded = RunOptions(runtime_root="/recorded", transport="/fixture/tui-test")
+    with RunStore(store.root).open(run_id) as journal:
+        ExecutionJournal(journal).configure(recorded)
+        frozen = [event for event in journal.events if event.event == "run-options"]
+    monkeypatch.setattr("dryheave.runner.TrialExecution.execute", lambda *_args: None)
+    options = RunOptions(runtime_root=supplied) if supplied else None
+
+    summary = run_bench(store, resume=run_id, options=options, host=HOST)
+
+    root = supplied or recorded.runtime_root
+    assert summary.options == recorded.model_copy(update={"runtime_root": root})
+    with RunStore(store.root).open(run_id) as journal:
+        assert [event for event in journal.events if event.event == "run-options"] == frozen
 
 
 @pytest.mark.parametrize(
     ("budget", "advice"),
     [
-        ({}, "dryheave advanced run --resume RUN --runtime-root PATH --tui-test PATH"),
+        ({}, "dryheave advanced run --resume RUN --runtime-root PATH`, repeating"),
         ({"max_turns": 7}, "dryheave bench run NAME"),
     ],
 )

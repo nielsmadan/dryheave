@@ -83,5 +83,5 @@ def test_the_install_prompt_offers_exactly_two_choices(answers, choice):
 
 
 def test_a_cancelled_install_prompt_stops_init():
-    with pytest.raises(CancelledError, match="--install-tui-test or --tui-test PATH"):
+    with pytest.raises(CancelledError, match="or pass --install-tui-test"):
         choose_install(NEWEST, stdin=io.StringIO(""), output=io.StringIO(), environment={})

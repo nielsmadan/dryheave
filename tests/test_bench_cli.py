@@ -32,7 +32,7 @@ from dryheave.role_choices import parse_variant
 from dryheave.runner import FollowUpPlan, run_bench
 from dryheave.runner_models import RunBudget, RunOptions
 from dryheave.runner_state import ExecutionJournal
-from dryheave.workspaces import initialize_workspace
+from dryheave.workspaces import Workspace, initialize_workspace
 
 REVIEW = FollowUpPlan(
     {"case": (FollowUpStep("fix-follow-up-1", "fix", "/code-review --quick", None),)},
@@ -375,12 +375,25 @@ def test_bench_create_refuses_a_case_named_by_object_id_and_accepts_its_name(
     assert _bench_file(bench_workspace)["cases"] == [{"case": "task", "baseline": "skipped"}]
 
 
-def test_bench_run_without_tui_test_says_how_to_record_one(bench_workspace, tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    with pytest.raises(InputError, match=r"`dryheave init --install-tui-test` in the workspace"):
-        bench_cli._native_paths(
-            bench_cli.RunSettings(bench_workspace, progress=bench_cli._progress)
+@pytest.mark.parametrize(
+    ("recorded", "told"),
+    [(None, []), ("/opt/old", ["tui_test in dryheave.toml is no longer used"])],
+)
+def test_bench_run_says_when_a_recorded_tui_test_is_unused(
+    bench_workspace, monkeypatch, recorded, told
+):
+    def stop(_settings):
+        raise InputError("stop here")
+
+    monkeypatch.setattr(bench_cli, "_native_runtime", stop)
+    config = bench_workspace.config.model_copy(update={"tui_test": recorded})
+    workspace = Workspace(bench_workspace.root, config)
+    said = []
+    with pytest.raises(InputError, match="stop here"):
+        bench_cli.run_request(
+            bench_cli.RunSettings(workspace, progress=said.append), None, None, HOST
         )
+    assert [line.partition(":")[0] for line in said] == told
 
 
 def test_bench_run_resumes_its_unfinished_run_and_refuses_a_changed_bench_without_new_run(
@@ -583,7 +596,7 @@ def _run_launch_checks(store, variants, profiles, *, follow_ups=True, plan=NO_FO
         store,
         variants,
         profiles,
-        (store.root / "rt", store.root / "tui-test"),
+        store.root / "rt",
         follow_ups=follow_ups,
         plan=plan,
         host=HostContext({"HOME": str(store.root)}, store.root),

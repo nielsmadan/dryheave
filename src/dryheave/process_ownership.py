@@ -9,6 +9,7 @@ from dryheave.drivers.models import CleanupReport, ProcessIdentity
 from dryheave.errors import DryheaveError, LimitError
 
 PUBLISH_INTERVAL = 1.0
+STOP_POLL_SECONDS = 0.05
 
 
 class ProcessOwner:
@@ -167,7 +168,7 @@ class ProcessOwner:
                 remaining = max(0.0, deadline - time.monotonic())
                 wait_deadline = time.monotonic() + remaining / (1 if hard else 2)
                 while self._alive() and time.monotonic() < wait_deadline:
-                    time.sleep(min(self.interval, max(0, wait_deadline - time.monotonic())))
+                    time.sleep(min(STOP_POLL_SECONDS, max(0, wait_deadline - time.monotonic())))
             survivors = {(p.pid, p.create_time()) for p in self._alive()}
             return CleanupReport(
                 terminal_closed=terminal_closed,

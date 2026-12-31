@@ -117,16 +117,14 @@ def run_status(store: ObjectStore, run_id: str) -> RunSummary:
 
 def _options(options: RunOptions) -> RunOptions:
     if options.mode == "native":
-        if options.runtime_root is None or options.transport is None:
-            raise InputError("Native run requires --runtime-root PATH and --tui-test PATH.")
+        if options.runtime_root is None:
+            raise InputError("Native run requires --runtime-root PATH.")
         root = Path(options.runtime_root).absolute()
         if len(os.fsencode(root / ("x" * 10))) > MAX_RUNTIME_PATH_BYTES:
             raise InputError(
                 "Runtime root must leave room for a unique 10-byte child within the 70-byte TUI_TEST_HOME limit."
             )
-        return options.model_copy(
-            update={"runtime_root": str(root), "transport": str(Path(options.transport).absolute())}
-        )
+        return options.model_copy(update={"runtime_root": str(root)})
     if options.runtime_root is not None or options.transport is not None:
         raise InputError("Offline fixture mode has no native terminal runtime.")
     return options
@@ -244,12 +242,12 @@ def _advanced_expressible(options: RunOptions) -> bool:
 def _resume_advice(options: RunOptions) -> str:
     if _advanced_expressible(options):
         return (
-            "resume it here with `dryheave advanced run --resume RUN --runtime-root PATH "
-            "--tui-test PATH`, repeating the options it started with"
+            "resume it here with `dryheave advanced run --resume RUN --runtime-root PATH`, "
+            "repeating the options it started with"
         )
     return (
         "resume it with `dryheave bench run NAME` for the bench that started it, which passes "
-        "the runtime root and tui-test itself; `advanced run --resume` cannot express its "
+        "the runtime root itself; `advanced run --resume` cannot express its "
         "budget and baseline options"
     )
 
@@ -310,10 +308,7 @@ def run_bench(  # noqa: PLR0913
         execution = ExecutionJournal(journal)
         supplied = _resume_options(execution, options)
         with store.native_lock(), cancellation_signals(cancelled):
-            execution.locate(
-                runtime_root=supplied.runtime_root if supplied else None,
-                transport=supplied.transport if supplied else None,
-            )
+            execution.locate(runtime_root=supplied.runtime_root if supplied else None)
             reconcile_store_ownership(store, execution)
             try:
                 bench = load_bench(store, journal.metadata.bench_id)

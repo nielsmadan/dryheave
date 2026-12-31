@@ -294,10 +294,10 @@ class TrialExecution:
         self.state = self.journal.own(self.state, identities)
 
     def _transport_event(self, name: str, model: StrictModel | dict[str, JsonValue]) -> None:
-        if name == "launch-observed" and isinstance(model, LaunchObservation):
+        if isinstance(model, LaunchObservation):
             self.update(launch=model)
         if self.terminal is not None:
-            self.terminal.owner.publish(self.own, force=name == "launch-observed")
+            self.terminal.owner.publish(self.own, force=isinstance(model, LaunchObservation))
 
     def _setup(self, inherited: Mapping[str, str]) -> None:
         started = time.monotonic()
@@ -375,12 +375,10 @@ class TrialExecution:
                 limits=limits,
                 cancelled=self.cancelled,
             )
-        if self.options.runtime_root is None or self.options.transport is None:
-            raise InputError(
-                "Native mode requires an explicit short runtime root and tui-test executable."
-            )
+        if self.options.runtime_root is None:
+            raise InputError("Native mode requires an explicit short runtime root.")
         runtime = Path(self.options.runtime_root) / uuid4().hex[:10]
-        terminal = TuiTestTerminal(Path(self.options.transport), runtime, limits=limits)
+        terminal = TuiTestTerminal(runtime, limits=limits)
         self.terminal = terminal
         terminal.artifacts.on_record = self._transport_event
         self.update(

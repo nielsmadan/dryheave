@@ -1,6 +1,6 @@
 # A supported tui-test range, installed by init
 
-Status: accepted. Date: 2026-11-03.
+Status: superseded by [0007](0007-tui-test-package.md). Date: 2026-11-03.
 
 The terminal driver used to require one exact tui-test build, 0.1.0-beta.3, and
 setup told the user to install that build by hand. tui-test publishes a release

@@ -88,12 +88,14 @@ without a judge and grading records them `not_run`, while `bench run` and
 
 ```sh
 uv run dryheave --store .dryheave advanced run greeting --mode native \
-  --tui-test .tools/tui-test/tui-test --runtime-root .cache/rt --json
+  --runtime-root .cache/rt --json
 ```
 
 The native run honors the materialized `LaunchPlan` and uses the real
-`tui-test` transport (a supported 0.1.x release). The CLI resolves new-run transport from an explicit option,
-workspace config, then PATH; omitted resume options never resolve new defaults.
+`tui-test` package that dryheave depends on
+([driver](drivers.md#transport-protocol-and-cleanup)); each attempt's launch records its
+version. `RunOptions.transport` holds the program path of runs started before the package
+was used; new runs leave it empty. Omitted resume options never resolve new defaults.
 It requires a configured or explicit short runtime root: each generated
 10-character attempt child must keep the absolute `TUI_TEST_HOME` at 70 bytes or
 less. The runtime root is recorded and never silently relocated. Keep the runner
@@ -215,10 +217,10 @@ A native role runtime may hold up to 4096 entries and 64 MiB beyond the call's
 byte budget (its own Claude or Codex state, such as Claude's plugin directory
 cache); other role directories up to 256 entries. A call stopped by one of these limits records
 the limit on that call; the attempt's merged cleanup keeps only errors that leave
-cleanup unresolved. A terminal close is retried once. A close whose
-acknowledgement is lost still counts if the daemon exits by itself within the cleanup
-bound; a daemon that has to be killed, or whose identity no longer matches the owned
-launch, records `terminal_close_failed`.
+cleanup unresolved. How the
+terminal process ended decides the terminal's
+[close errors](drivers.md#transport-protocol-and-cleanup); one that has to be killed records
+`terminal_close_failed`, which leaves cleanup unresolved.
 The agent's overall deadline covers all simulated user time, with independent role
 call/count/total budgets. A parent deadline can end a call before its own budget.
 SIGINT and SIGTERM request cancellation and cleanup. No new agent input follows
@@ -513,8 +515,8 @@ loading benchmark dependencies, so corrupt frozen inputs cannot prevent recorded
 writers from being stopped. Dependency failures remain journaled and block new
 agent calls; stopped invalid attempts can be graded as not counted.
 
-A launch intent saves the attempt, workspace/runtime/session and exact LaunchPlan
-before agent launch. Each submission saves its driver ID, prompt hash and
+A launch intent saves the attempt, workspace/runtime/session, exact LaunchPlan and the
+terminal process's identity before agent launch. Each submission saves its driver ID, prompt hash and
 pre-submit cursor before typing. Call intents precede external role calls.
 The driver reconciles ambiguous Enter delivery against native acceptance without
 resending. Accepted turns and delivery attempts are distinct observations.
@@ -524,11 +526,12 @@ stops only recorded PID/creation-time identities, drains retained native logs an
 captures the remaining evidence. It does not relaunch an interrupted agent or
 repeat an ambiguous role call. Recovery durations may be unknown and its
 interaction coverage is explicitly partial. A terminal launch whose ownership
-was never observed remains an unresolved cleanup failure; automatic continuation
+was never observed, or whose terminal process died while starting an agent whose identity was
+never recorded, remains an unresolved cleanup failure; automatic continuation
 is refused. Explicit `--retry TRIAL_ID` creates another retained attempt and never
 erases the prior attempt's possible spending. Unstarted trials can continue after
-reconciliation. Resume pins execution options except the runtime root and `tui-test`,
-which follow the store when it moves (see [moved stores](storage.md#moved-stores)), and
+reconciliation. Resume pins execution options except the runtime root, which
+follows the store when it moves (see [moved stores](storage.md#moved-stores)), and
 rejects a conflicting bench.
 
 Fresh `ownership-reconciled` events determine whether later execution is safe.

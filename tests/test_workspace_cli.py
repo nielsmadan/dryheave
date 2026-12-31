@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from conftest import Terminal, fake_commands
 from dryheave.cli import main
 from dryheave.processes import CommandResult
 from dryheave.skills import OWNER_FILE, SKILL_NAMES, bundled_skill
+from dryheave.tui_test_release import TUI_TEST_ACTION
 from dryheave.workspace_cli import should_confirm_folder, transport_action
 from dryheave.workspaces import CONFIG_FILE
 
@@ -61,7 +63,7 @@ def test_init_prompts_on_two_terminals_and_uses_the_numbered_answer(
 ):
     prompt, _ = on_terminal(monkeypatch, "2\n")
     args = ["init", str(tmp_path / "ws"), "--runtime-root", str(short_runtime)]
-    assert main([*args, "--tui-test", "/opt/tui-test"]) == 0
+    assert main(args) == 0
     assert "2. auto" in prompt.getvalue()
     assert 'commit = "auto"' in (tmp_path / "ws" / CONFIG_FILE).read_text()
 
@@ -72,7 +74,7 @@ def test_the_flag_skips_the_prompt_even_on_terminals(
 ):
     prompt, _ = on_terminal(monkeypatch, "3\n")
     args = ["init", str(tmp_path / "ws"), "--runtime-root", str(short_runtime)]
-    assert main([*args, "--git-commit", "auto", "--tui-test", "/opt/tui-test"]) == 0
+    assert main([*args, "--git-commit", "auto"]) == 0
     assert prompt.getvalue() == ""
     assert 'commit = "auto"' in (tmp_path / "ws" / CONFIG_FILE).read_text()
 
@@ -418,6 +420,7 @@ def test_init_accepts_a_directory_that_already_holds_objects_or_runs_folders(
 
 
 def on_path(monkeypatch, found):
+    monkeypatch.setattr("dryheave.workspace_cli.packaged_tui_test_version", lambda: None)
     monkeypatch.setattr(
         "shutil.which",
         lambda name, *rest: found() if name == "tui-test" else FOUND(name, *rest),
@@ -460,6 +463,20 @@ def on_terminal(monkeypatch, answers):
 
 def init_args(tmp_path, short_runtime, *arguments):
     return ["init", str(tmp_path / "ws"), "--runtime-root", str(short_runtime), *arguments]
+
+
+@pytest.mark.parametrize("arguments", [(), ("--install-tui-test",), ("--tui-test", "/opt/old")])
+def test_init_uses_the_packaged_tui_test_without_a_lookup_or_a_recorded_path(
+    tmp_path, short_runtime, monkeypatch, arguments
+):
+    calls = fake_install(monkeypatch, tmp_path / "bin" / "tui-test")
+    prompt, stdout = on_terminal(monkeypatch, "")
+    args = init_args(tmp_path, short_runtime, "--git-commit", "off", *arguments)
+    assert main(args) == 0
+    assert ("--tui-test is no longer used" in prompt.getvalue()) is ("--tui-test" in arguments)
+    assert f"  tui-test  {version('tui-test')} (installed with dryheave)" in stdout.getvalue()
+    assert calls == []
+    assert "tui_test" not in (tmp_path / "ws" / CONFIG_FILE).read_text()
 
 
 def test_init_stops_before_writing_when_the_user_will_install_tui_test(
@@ -519,9 +536,8 @@ def test_init_without_a_terminal_creates_the_workspace_and_names_the_install(
     data = init(
         capsys, tmp_path / "ws", "--runtime-root", str(short_runtime), "--git-commit", "off"
     )
-    assert data["tui_test"] is None
-    assert "run dryheave init on a terminal (or with --install-tui-test)" in data["next"]
-    assert "TUI_TEST_VERSION=0.1.1 sh" in data["next"]
+    assert (data["packaged_tui_test"], data["tui_test"]) == (None, None)
+    assert data["next"].endswith(f"Before native runs: {TUI_TEST_ACTION}")
     assert calls == []
 
 
@@ -559,16 +575,17 @@ def test_the_install_flag_installs_without_a_prompt_and_reports_the_install(
     assert calls[2].argv[0] == "sh"
 
 
-def test_the_summary_names_the_tui_test_version_it_installed(
-    tmp_path, short_runtime, monkeypatch, capsys
+def test_rerunning_init_keeps_a_recorded_tui_test_and_reports_the_package(
+    tmp_path, short_runtime, capsys
 ):
-    without_tui_test(monkeypatch)
-    installed = tmp_path / "bin" / "tui-test"
-    fake_install(monkeypatch, installed)
-    arguments = ["--runtime-root", str(short_runtime), "--git-commit", "off"]
-    assert main(["init", str(tmp_path / "ws"), *arguments, "--install-tui-test"]) == 0
-    out = capsys.readouterr().out
-    assert f"  tui-test  0.1.3 installed at {installed}" in out.splitlines()
+    init(capsys, tmp_path / "ws", "--runtime-root", str(short_runtime), "--git-commit", "off")
+    config = tmp_path / "ws" / CONFIG_FILE
+    config.write_text('tui_test = "/opt/old"\n' + config.read_text())
+    data = init(capsys, tmp_path / "ws")
+    assert (data["packaged_tui_test"], data["tui_test"]) == (version("tui-test"), None)
+    assert 'tui_test = "/opt/old"' in config.read_text()
+    assert main(["init", str(tmp_path / "ws"), "--json"]) == 0
+    assert "tui_test in dryheave.toml is no longer used" in capsys.readouterr().err
 
 
 def test_init_keeps_a_supported_tui_test_without_offering_an_install(
@@ -652,22 +669,18 @@ def test_workspace_problems_stop_init_before_any_lookup(tmp_path, monkeypatch, c
 
 
 @pytest.mark.parametrize(
-    ("explicit", "usable", "install", "interactive", "action"),
+    ("usable", "install", "interactive", "action"),
     [
-        (True, False, True, True, "explicit"),
-        (False, True, True, True, "keep"),
-        (False, False, True, False, "install"),
-        (False, False, False, True, "ask"),
-        (False, False, False, False, "skip"),
+        (True, True, True, "keep"),
+        (False, True, False, "install"),
+        (False, False, True, "ask"),
+        (False, False, False, "skip"),
     ],
 )
-def test_the_transport_action_prefers_explicit_then_usable_then_install_then_asking(
-    explicit, usable, install, interactive, action
+def test_the_transport_action_prefers_usable_then_install_then_asking(
+    usable, install, interactive, action
 ):
-    assert (
-        transport_action(explicit=explicit, usable=usable, install=install, interactive=interactive)
-        == action
-    )
+    assert transport_action(usable=usable, install=install, interactive=interactive) == action
 
 
 def non_empty_folder(tmp_path):
@@ -692,8 +705,6 @@ def folder_init_args(target, short_runtime, *arguments):
         str(short_runtime),
         "--git-commit",
         "off",
-        "--tui-test",
-        "/opt/tui-test",
         *arguments,
     ]
 
@@ -768,13 +779,13 @@ def test_init_json_in_a_non_empty_folder_on_a_terminal_creates_without_asking(
     assert (target / CONFIG_FILE).is_file()
 
 
+@pytest.mark.parametrize("folder", ["empty", "new"])
 def test_init_in_an_empty_or_new_folder_on_a_terminal_never_asks(
-    tmp_path, short_runtime, monkeypatch
+    tmp_path, short_runtime, monkeypatch, folder
 ):
     (tmp_path / "empty").mkdir()
     prompt, _ = on_terminal(monkeypatch, "n\n")
-    assert main(folder_init_args(tmp_path / "empty", short_runtime)) == 0
-    assert main(folder_init_args(tmp_path / "new", short_runtime / "second")) == 0
+    assert main(folder_init_args(tmp_path / folder, short_runtime)) == 0
     assert "Continue?" not in prompt.getvalue()
 
 

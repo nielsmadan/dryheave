@@ -82,8 +82,9 @@ from dryheave.runner_cli import grade_captured_run
 from dryheave.runner_models import RunBudget, RunOptions
 from dryheave.serialization import validation_message
 from dryheave.storage import ObjectStore
+from dryheave.tui_test_release import unused_tui_test_notice
 from dryheave.workspace_git import checkpoint
-from dryheave.workspaces import Workspace, resolve_transport, validate_runtime_root
+from dryheave.workspaces import Workspace, validate_runtime_root
 
 RESUME_ADVICE: dict[type[DryheaveError], str] = {
     MissingSkillError: "If the skill was added to the live Codex config after run {run} "
@@ -125,25 +126,17 @@ class RunSettings:
     check_only: bool = False
 
 
-def _native_paths(settings: RunSettings) -> tuple[Path, Path]:
-    workspace = settings.workspace
-    runtime_root = workspace.path("running")
-    transport = resolve_transport(None, workspace)
-    if transport is None:
-        raise InputError(
-            "No tui-test was found for this workspace or on PATH. Install and record it with "
-            "`dryheave init --install-tui-test` in the workspace (or record one with "
-            "`dryheave init --tui-test PATH`); `dryheave doctor` shows what is missing."
-        )
+def _native_runtime(settings: RunSettings) -> Path:
+    runtime_root = settings.workspace.path("running")
     validate_runtime_root(runtime_root)
-    return Path(runtime_root).absolute(), transport
+    return runtime_root
 
 
 def _launch_checks(  # noqa: PLR0913
     store: ObjectStore,
     variants: tuple[VariantChoice, ...],
     profiles: dict[str, str],
-    paths: tuple[Path, Path],
+    runtime_root: Path,
     *,
     follow_ups: bool,
     plan: FollowUpPlan,
@@ -163,7 +156,7 @@ def _launch_checks(  # noqa: PLR0913
                     store,
                     profile,
                     root,
-                    paths=paths,
+                    runtime_root=runtime_root,
                     environment=host.environment,
                     manifests=manifests,
                     follow_ups=follow_ups,
@@ -345,15 +338,14 @@ def _run_options(
     store: ObjectStore,
     bench_id: str,
     request: BenchRequest,
-    paths: tuple[Path, Path],
+    runtime_root: Path,
     progress: Progress,
 ) -> RunOptions:
     with store.verified_once():
         _check_baselines(store, load_bench(store, bench_id), request)
         return RunOptions(
             mode="native",
-            runtime_root=str(paths[0]),
-            transport=str(paths[1]),
+            runtime_root=str(runtime_root),
             follow_ups=request.follow_ups,
             budget=request.budget,
             budgets=_derived_budgets(store, request, progress),
@@ -366,11 +358,16 @@ def run_request(
     settings: RunSettings, store: ObjectStore, request: BenchRequest, host: HostContext
 ) -> dict[str, JsonValue]:
     progress = settings.progress
-    paths = _native_paths(settings)
+    notice = unused_tui_test_notice(
+        flag=False, configured=settings.workspace.config.tui_test is not None
+    )
+    if notice is not None:
+        progress(notice)
+    runtime_root = _native_runtime(settings)
     bench_id, profiles = _frozen_bench(store, request)
     fresh = settings.new_run or settings.check_only
     with store.verified_once():
-        options = _run_options(store, bench_id, request, paths, progress)
+        options = _run_options(store, bench_id, request, runtime_root, progress)
         previous = resumable_run(store, bench_id, options)
         if not fresh:
             _refuse_changed_bench(store, load_bench(store, bench_id), options, request, previous)
@@ -388,7 +385,7 @@ def run_request(
             store,
             request.variants,
             profiles,
-            paths,
+            runtime_root,
             follow_ups=follow_ups_enabled(options),
             plan=next_step,
             host=host,

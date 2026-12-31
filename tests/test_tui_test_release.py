@@ -1,18 +1,20 @@
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
 
 from dryheave.processes import CommandResult
 from dryheave.tui_test_release import (
-    TUI_TEST_ACTION,
     TUI_TEST_SPECIFIER,
     TUI_TEST_SUPPORTED,
     manual_install,
     newest_supported_release,
+    packaged_tui_test_version,
     parse_tui_test_version,
     reported_version,
     supported_tui_test,
     tui_test_install_command,
+    unused_tui_test_notice,
     version_probe,
 )
 
@@ -101,6 +103,26 @@ def test_install_advice_names_the_version_command_and_rerun():
         f"  {tui_test_install_command('0.1.3')}\n"
         "then rerun dryheave init."
     )
-    assert TUI_TEST_ACTION.endswith(
-        f"install the last tested one yourself: {tui_test_install_command('0.1.1')}"
-    )
+
+
+def test_the_packaged_version_is_none_without_the_package(monkeypatch):
+    assert packaged_tui_test_version() == version("tui-test")
+    monkeypatch.setattr("dryheave.tui_test_release.TUI_TEST_PACKAGE", "no-such-package-here")
+    assert packaged_tui_test_version() is None
+
+
+@pytest.mark.parametrize(
+    ("flag", "configured", "start", "end"),
+    [
+        (True, True, "--tui-test is no longer used", "installed with dryheave."),
+        (False, True, "tui_test in dryheave.toml is no longer used", "to stop this message."),
+    ],
+    ids=["flag", "config"],
+)
+def test_an_unused_tui_test_setting_gets_one_notice(flag, configured, start, end):
+    notice = unused_tui_test_notice(flag=flag, configured=configured)
+    assert (notice.startswith(start), notice.endswith(end)) == (True, True)
+
+
+def test_nothing_is_said_without_a_tui_test_setting():
+    assert unused_tui_test_notice(flag=False, configured=False) is None

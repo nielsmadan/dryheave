@@ -1,11 +1,13 @@
 import re
 import shutil
+from pathlib import Path
 
 import psutil
 
 from dryheave.attempt_layout import ROLES
 from dryheave.done_check_scratch import writers_confirmed_stopped
-from dryheave.drivers.models import CleanupReport, ProcessIdentity
+from dryheave.drivers.models import CLOSED_WITH_LOSS, CleanupReport, ProcessIdentity
+from dryheave.drivers.terminal_protocol import agent_unaccounted, terminal_loss
 from dryheave.errors import InputError
 from dryheave.feedback_loop import DONE_CHECK_INTENT_EVENT
 from dryheave.filesystem import directory_names
@@ -29,7 +31,10 @@ ACTIVE_STAGES = {
 
 def cleanup_resolved(report: CleanupReport | None) -> bool:
     return bool(
-        report and report.terminal_closed and report.known_writers_stopped and not report.errors
+        report
+        and report.terminal_closed
+        and report.known_writers_stopped
+        and set(report.errors) <= CLOSED_WITH_LOSS
     )
 
 
@@ -127,17 +132,26 @@ def reconcile_attempt(
         owner.publish(publish, force=True)
     identity_known = (
         not state.launch_attempted
-        or (state.launch is not None and state.launch.daemon is not None)
+        or (
+            state.launch is not None
+            and state.launch.daemon is not None
+            and not agent_unaccounted(
+                Path(state.launch.runtime), state.launch.daemon, (*state.owned, *report.owned)
+            )
+        )
         or (execution.options is not None and execution.options.mode == "offline-fixture")
         or (previous is not None and previous.terminal_closed)
     )
     if not identity_known:
         errors.append("launch_ownership_unobserved")
+    losses = {error for error in (previous.errors if previous else ()) if error in CLOSED_WITH_LOSS}
+    if state.launch is not None and (loss := terminal_loss(Path(state.launch.runtime))):
+        losses.add(loss)
     cleanup = report.model_copy(
         update={
             "terminal_closed": identity_known and report.known_writers_stopped,
             "known_writers_stopped": identity_known and report.known_writers_stopped and not errors,
-            "errors": tuple(dict.fromkeys((*report.errors, *errors))),
+            "errors": tuple(dict.fromkeys((*report.errors, *errors, *sorted(losses)))),
         }
     )
     if cleanup_resolved(cleanup):

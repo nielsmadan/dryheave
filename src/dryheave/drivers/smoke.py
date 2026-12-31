@@ -28,7 +28,7 @@ class TransportSmokeResult(StrictModel):
     cleanup: CleanupReport
 
 
-def smoke_transport(executable: Path, runtime: Path) -> TransportSmokeResult:
+def smoke_transport(runtime: Path) -> TransportSmokeResult:
     plan = LaunchPlan(
         profile_id="0" * 64,
         agent=AgentKind.CODEX,
@@ -52,7 +52,7 @@ def smoke_transport(executable: Path, runtime: Path) -> TransportSmokeResult:
     limits = DriverLimits(duration_seconds=10, command_seconds=3)
     message = "-literal first line\nUnicode: \u03bb"
     expected = ("\x1b[200~" + message + "\x1b[201~\r").encode().hex()
-    with TuiTestTerminal(executable, runtime, limits=limits) as terminal:
+    with TuiTestTerminal(runtime, limits=limits) as terminal:
         atomic_write(runtime / "receiver.py", RECEIVER.encode(), replace=False)
         terminal.start(plan, environment)
         deadline = time.monotonic() + 5

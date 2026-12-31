@@ -1,10 +1,12 @@
 import re
 from collections.abc import Iterable
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from dryheave.models import CommandSpec
 from dryheave.processes import CommandResult
 
+TUI_TEST_PACKAGE = "tui-test"
 TUI_TEST_MINIMUM = (0, 1, 0)
 TUI_TEST_SERIES = TUI_TEST_MINIMUM[:2]
 TUI_TEST_TESTED_VERSION = "0.1.1"
@@ -43,6 +45,26 @@ def parse_tui_test_version(output: str) -> str | None:
 def supported_tui_test(version: str) -> bool:
     key = _version_key(version)
     return key is not None and _supported(key)
+
+
+def packaged_tui_test_version() -> str | None:
+    try:
+        return version(TUI_TEST_PACKAGE)
+    except PackageNotFoundError:
+        return None
+
+
+TUI_TEST_ACTION = "Reinstall dryheave with its tui-test dependency."
+TUI_TEST_UNUSED_HELP = "No longer used; accepted so that existing commands keep working."
+
+
+def unused_tui_test_notice(*, flag: bool, configured: bool) -> str | None:
+    package = "is no longer used: runs use the tui-test package installed with dryheave."
+    if flag:
+        return f"--tui-test {package}"
+    if configured:
+        return f"tui_test in dryheave.toml {package} Delete the key to stop this message."
+    return None
 
 
 def newest_supported_release(tags: Iterable[str]) -> str | None:
@@ -89,11 +111,3 @@ def manual_install(version: str) -> str:
         f"  {tui_test_install_command(version)}\n"
         "then rerun dryheave init."
     )
-
-
-TUI_TEST_TESTED_COMMAND = tui_test_install_command(TUI_TEST_TESTED_VERSION)
-TUI_TEST_ACTION = (
-    f"Install a supported tui-test ({TUI_TEST_SUPPORTED}): run dryheave init on a terminal "
-    "(or with --install-tui-test) to install the newest release, or install the last tested "
-    f"one yourself: {TUI_TEST_TESTED_COMMAND}"
-)

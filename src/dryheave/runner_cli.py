@@ -1,5 +1,6 @@
 import argparse
 import os
+import sys
 from pathlib import Path
 from threading import Event
 
@@ -19,7 +20,8 @@ from dryheave.native_recovery import cleanup_resolved
 from dryheave.runner import cancellation_signals, load_capture, run_bench, run_status
 from dryheave.runner_models import RunBudget, RunOptions, RunSummary
 from dryheave.storage import ObjectStore
-from dryheave.workspaces import Workspace, resolve_transport, validate_runtime_root
+from dryheave.tui_test_release import TUI_TEST_UNUSED_HELP, unused_tui_test_notice
+from dryheave.workspaces import Workspace, validate_runtime_root
 
 
 def _validate(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
@@ -66,19 +68,25 @@ def _run(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
         return run_status(store, args.status).model_dump(mode="json")
     runtime_root = args.runtime_root
     workspace: Workspace | None = args.benchmark_workspace
-    transport = args.tui_test
-    if not args.resume and args.mode != "offline-fixture":
+    new_native_run = not args.resume and args.mode != "offline-fixture"
+    notice = unused_tui_test_notice(
+        flag=args.tui_test is not None,
+        configured=new_native_run
+        and workspace is not None
+        and workspace.config.tui_test is not None,
+    )
+    if notice is not None:
+        print(notice, file=sys.stderr, flush=True)
+    if new_native_run:
         if runtime_root is None and workspace is not None:
             runtime_root = workspace.path("running")
         if runtime_root is not None:
             validate_runtime_root(runtime_root)
-        transport = resolve_transport(transport, workspace)
     options = None
     if (
         not args.resume
         or args.mode
         or args.runtime_root
-        or args.tui_test
         or args.strict
         or args.follow_ups
         or args.max_done_checks is not None
@@ -88,7 +96,6 @@ def _run(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
                 "mode": args.mode or "native",
                 "strict": args.strict,
                 "runtime_root": str(runtime_root) if runtime_root else None,
-                "transport": str(transport) if transport else None,
                 "follow_ups": args.follow_ups,
                 "budget": {}
                 if args.max_done_checks is None
@@ -189,7 +196,7 @@ def register_runner(registry: CommandRegistry) -> None:
         f"simulated user is done (default {RunBudget().max_done_checks}).",
     )
     run.add_argument("--runtime-root", type=Path)
-    run.add_argument("--tui-test", type=Path)
+    run.add_argument("--tui-test", type=Path, help=TUI_TEST_UNUSED_HELP)
     run.add_argument(
         "--grade",
         action="store_true",

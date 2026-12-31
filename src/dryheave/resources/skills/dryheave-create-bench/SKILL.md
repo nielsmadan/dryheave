@@ -93,6 +93,6 @@ of them alone.
 - A case is not frozen, or its folder changed since its freeze: freeze it again with the
   create-case skill, then run its baseline again before relying on `--budget-from-baseline`.
 - `--budget-from-baseline` with explicit figures or `--no-follow-ups` is refused: choose one.
-- The launch check names a missing tool, credential or tui-test: `dryheave doctor --json` shows
+- The launch check names a missing tool or credential: `dryheave doctor --json` shows
   what each agent needs; ask the user to fix it, never look for credentials yourself.
 - A Haiku model before 5.5 with an effort is refused: drop the `@EFFORT`.

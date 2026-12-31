@@ -168,13 +168,12 @@ def launch_check(  # noqa: PLR0913
     profile_id: str,
     root: Path,
     *,
-    paths: tuple[Path, Path],
+    runtime_root: Path,
     environment: Mapping[str, str],
     manifests: Mapping[AgentKind, LiveConfigManifest],
     follow_ups: bool,
     commands: tuple[str, ...] = (),
 ) -> Observation:
-    runtime_root, transport = paths
     workspace = root / profile_id[:12] / WORKSPACE
     workspace.mkdir(parents=True)
     plan = materialize_profile(
@@ -190,7 +189,7 @@ def launch_check(  # noqa: PLR0913
         )
     limits = DriverLimits.for_duration(LAUNCH_CHECK_SECONDS)
     artifacts = ArtifactWriter(workspace.parent / TERMINAL, limits.max_artifact_bytes)
-    terminal = TuiTestTerminal(transport, runtime_root / uuid4().hex[:10], limits=limits)
+    terminal = TuiTestTerminal(runtime_root / uuid4().hex[:10], limits=limits)
     source = NativeLogSource(
         native_log_root(Path(plan.config_roots["config"]), plan.agent),
         plan.agent,

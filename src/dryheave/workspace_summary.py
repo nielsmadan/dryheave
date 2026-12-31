@@ -130,9 +130,7 @@ class InitOutcome:
     repository: Repository
     commit: Mapping[str, JsonValue]
     skills: Sequence[SkillRefresh]
-    tui_test: Path | None
-    installed_version: str | None
-    ready: bool
+    packaged_version: str | None
 
     @property
     def skill_folders(self) -> list[str]:
@@ -144,7 +142,7 @@ class InitOutcome:
         folders = self.skill_folders
         located = f" {OTHER_AGENTS} find the skills in {_names(folders)}." if folders else ""
         steps = f"{START} {VOICE_STEP}: {invocations}.{located}"
-        return steps if self.ready else f"{steps} Before native runs: {TUI_TEST_ACTION}"
+        return steps if self.packaged_version else f"{steps} Before native runs: {TUI_TEST_ACTION}"
 
 
 def git_line(outcome: InitOutcome, cwd: Path) -> str:
@@ -165,11 +163,9 @@ def skills_lines(outcome: InitOutcome) -> list[str]:
 
 
 def tui_test_line(outcome: InitOutcome) -> str:
-    if not outcome.ready or outcome.tui_test is None:
-        return f"no supported version found. {TUI_TEST_ACTION}"
-    if outcome.installed_version is not None:
-        return f"{outcome.installed_version} installed at {outcome.tui_test}"
-    return str(outcome.tui_test)
+    if outcome.packaged_version is None:
+        return f"package not found. {TUI_TEST_ACTION}"
+    return f"{outcome.packaged_version} (installed with dryheave)"
 
 
 def next_steps(outcome: InitOutcome, cwd: Path) -> list[str]:
