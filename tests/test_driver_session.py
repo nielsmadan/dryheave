@@ -9,6 +9,7 @@ from conftest import (
     CHANNEL,
     EDIT_PERMISSION,
     FIX_SCOPE,
+    QUESTION_MENU,
     AskedQuestion,
     ClaudeQuestionUI,
     ScreenUI,
@@ -1389,17 +1390,20 @@ def test_screen_keys_move_the_highlight_then_enter_continues_the_turn(tmp_path, 
     assert [item["changed"] for item in artifacts(tmp_path, "screen-result")] == [True] * 3
 
 
-def test_screen_text_is_typed_into_the_focused_text_row(tmp_path, driver_plan):
-    ui = ScreenUI(FIX_SCOPE)
+@pytest.mark.parametrize(
+    ("template", "key"), [(FIX_SCOPE, "3"), (QUESTION_MENU, "5")], ids=["2.1.296", "2.1.355"]
+)
+def test_screen_text_is_typed_into_the_focused_text_row(tmp_path, driver_plan, template, key):
+    ui = ScreenUI(template)
     terminal = ScreenTerminal(ui)
     session = screen_session(tmp_path, driver_plan, terminal)
     with session:
-        act(session, key="3")
+        act(session, key=key)
         typed = act(session, text="Only the prefix bug")
-        assert "\u276f 3. Only the prefix bug" in typed.text
+        assert f"\u276f {key}. Only the prefix bug" in typed.text
         assert act(session, key="Enter").state == "completed"
         assert (terminal.keys, terminal.typed, ui.answer) == (
-            ["3", "Enter"],
+            [key, "Enter"],
             ["Only the prefix bug"],
             "Only the prefix bug",
         )

@@ -1,0 +1,17 @@
+⏺ Which punctuation should it end with?
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Punctuation
+
+  │ Which punctuation should the greeting use?
+  ❯ 1. Exclamation mark (Recommended)
+       Returns "Hello, <name>!"
+    2. Period
+       Returns "Hello, <name>."
+    3. Comma only
+       Returns "Hello, <name>" with nothing after the name
+    4. Question mark
+       Returns "Hello, <name>?"
+    5. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

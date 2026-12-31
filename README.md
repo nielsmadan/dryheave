@@ -383,7 +383,9 @@ Codex variants run with `--sandbox danger-full-access` (recorded as launch issue
 not used because it silently blocks writes outside the repository, such as
 Xcode's DerivedData. Bench variants also trust the case workspace, so the case
 repository's own Codex config, hooks and exec policies load without a sandbox;
-trust a case repository as you would your own code. A live Codex agent
+trust a case repository as you would your own code. A Claude variant keeps the live
+config's permission rules, and a trial stops with `needs_input` at a permission prompt,
+so allow the commands the case needs in that config. A live Codex agent
 inherits the operator's environment without `CLAUDE_CODE_OAUTH_TOKEN`,
 `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. Codex variants bind `auth.json`
 by symlink from `CODEX_AUTH_FILE`, or from `auth.json` under `$CODEX_HOME` or
