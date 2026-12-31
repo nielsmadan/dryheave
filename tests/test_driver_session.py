@@ -10,6 +10,7 @@ from conftest import (
     EDIT_PERMISSION,
     FIX_SCOPE,
     NAME_MENU,
+    RECORDED_REVIEW,
     UNPARSED_MENU,
     UNSEEN_REVIEW,
     AskedQuestion,
@@ -17,6 +18,7 @@ from conftest import (
     MenuQuestion,
     MenuUI,
     ScreenUI,
+    SingleBoxesUI,
     TabbedMenuUI,
 )
 from dryheave.drivers.artifacts import ArtifactWriter
@@ -1282,6 +1284,101 @@ def test_tabbed_questions_are_answered_up_to_the_unseen_last_screen(
         ]
         assert (second.state, second.reason, session.answered) == ("unsupported", UNRECOGNIZED, 1)
         assert session.screen().text == ui.render()
+
+
+def test_tabbed_questions_are_submitted_through_the_recorded_review(tmp_path, driver_plan):
+    ui = TabbedMenuUI((COLOUR, DAYS), last=RECORDED_REVIEW)
+    session, terminal = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        first = session.answer(session.question(), DialogSelection(choices=("Red",)))
+        assert first.state == "structured_input"
+        result = session.answer(session.question(), DialogSelection(choices=("Monday",)))
+        assert (result.state, session.answered, ui.answer) == ("completed", 2, "submitted")
+        assert terminal.keys == ["Enter", "Space", *["Down"] * 4, "Enter", "Enter"]
+
+
+def test_a_review_with_an_unticked_tab_is_not_submitted(tmp_path, driver_plan):
+    ui = TabbedMenuUI((COLOUR,), last=RECORDED_REVIEW)
+    session, _ = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        ui.title = lambda: "  Ask  Colour   Submit"
+        result = session.answer(session.question(), DialogSelection(choices=("Red",)))
+        assert (result.reason, ui.answer, session.answered) == (
+            "The answer review could not be submitted with every question answered.",
+            None,
+            0,
+        )
+
+
+@pytest.mark.parametrize("last", [None, RECORDED_REVIEW], ids=["closes", "review"])
+@pytest.mark.parametrize(
+    ("ticks", "extra"), [(True, []), (False, ["Enter"])], ids=["typing-ticks", "enter-ticks"]
+)
+def test_a_single_checkbox_question_is_submitted_with_a_tick_and_text(
+    tmp_path, driver_plan, ticks, extra, last
+):
+    ui = SingleBoxesUI((DAYS,), ticks=ticks, last=last)
+    session, terminal = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        result = session.answer(
+            session.question(), DialogSelection(choices=("Tuesday",), text="Sunday")
+        )
+        assert (result.state, session.answered, ui.answer) == ("completed", 1, "submitted")
+        assert ui.answers == ["Tuesday, Sunday"]
+        assert terminal.keys == [
+            *("Down", "Space", "Down", "Down", *extra, "Down", "Enter"),
+            *([] if last is None else ["Enter"]),
+        ]
+
+
+@pytest.mark.parametrize(
+    ("selection", "answer"),
+    [
+        (DialogSelection(choices=("Monday", "Tuesday")), "Monday, Tuesday"),
+        (DialogSelection(text="Sunday"), "Sunday"),
+    ],
+    ids=["ticks", "text"],
+)
+def test_a_single_checkbox_question_takes_ticks_or_text_alone(
+    tmp_path, driver_plan, selection, answer
+):
+    ui = SingleBoxesUI((DAYS,))
+    session, _ = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        result = session.answer(session.question(), selection)
+        assert (result.state, ui.answers) == ("completed", [answer])
+
+
+def test_an_unseen_screen_after_a_single_checkbox_question_is_not_counted(tmp_path, driver_plan):
+    ui = SingleBoxesUI((DAYS,), last=UNSEEN_REVIEW)
+    session, _ = asking_session(tmp_path, driver_plan, ui, terminal=ScreenTerminal(ui))
+    with session:
+        result = session.answer(session.question(), DialogSelection(choices=("Monday",)))
+        assert (result.reason, ui.answers, session.answered) == (UNRECOGNIZED, ["Monday"], 0)
+
+
+def test_a_ticked_but_blank_text_row_is_never_submitted(tmp_path, driver_plan):
+    ui = SingleBoxesUI((DAYS,))
+    session, terminal = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        ui.ticked = {ui.text_row}
+        result = session.answer(session.question(), DialogSelection(choices=("Monday",)))
+        assert (result.state, result.reason, ui.answers) == (
+            "unsupported",
+            "The dialog does not show exactly the chosen answer; it was not submitted.",
+            [],
+        )
+        assert "Enter" not in terminal.keys
+
+
+def test_text_typed_into_an_already_ticked_row_keeps_its_tick(tmp_path, driver_plan):
+    ui = SingleBoxesUI((DAYS,), ticks=False)
+    session, terminal = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        ui.ticked = {ui.text_row}
+        result = session.answer(session.question(), DialogSelection(text="Sunday"))
+        assert (result.state, ui.answers) == ("completed", ["Sunday"])
+        assert terminal.keys == [*["Down"] * 4, "Enter"]
 
 
 @pytest.mark.parametrize(

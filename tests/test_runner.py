@@ -13,12 +13,14 @@ from conftest import (
     FIX_SCOPE,
     FIXED_GREETING,
     HOST,
+    RECORDED_REVIEW,
     UNPARSED_MENU,
     UNSEEN_REVIEW,
     AskedQuestion,
     ClaudeQuestionUI,
     MenuQuestion,
     ScreenUI,
+    SingleBoxesUI,
     TabbedMenuUI,
     broken_then_fixed,
     done_check_benchmark,
@@ -2085,9 +2087,18 @@ def test_an_invalid_dialog_answer_is_retried_once_then_needs_input(store, benchm
     capture = load_capture(store, result.pending_grading[0])
     assert capture.stop_reason == "needs_input"
     assert [(call.status, call.error) for call in capture.role_calls] == [
-        ("failed", "invalid_dialog_answer"),
-        ("failed", "invalid_dialog_answer"),
+        ("failed", "invalid_dialog_answer: a choice is not an exact option label"),
+        ("failed", "invalid_dialog_answer: the dialog takes exactly one answer"),
     ]
+    blobs = store.read_blobs(result.pending_grading[0])
+    first, retried = (
+        json.loads(blobs[f"evidence/simulated-user/{call.call_id}/000001-request.json"])
+        for call in capture.role_calls
+    )
+    assert "correction" not in first
+    assert retried["correction"] == (
+        "Your answer to the dialog was rejected: a choice is not an exact option label."
+    )
     assert (terminals[0].keys, ui.answers, capture.feedback) == ([], {}, None)
 
 
@@ -2933,6 +2944,56 @@ def test_moving_through_an_unnumbered_last_screen_is_one_answer(store, benchmark
     assert (capture.stop_reason, ui.answer) == ("simulated_user_stop", "submitted")
     assert terminal.keys == ["Enter", *keys]
     assert screen_events(capture) == [("dialog", "answered", len(keys))]
+
+
+@pytest.mark.integration
+def test_choices_beside_a_stop_answer_a_single_checkbox_question(store, benchmark, monkeypatch):
+    from dryheave.role_models import ScriptStep, SimulatedUserDecision
+
+    days = MenuQuestion("Days", "Which days?", ("Monday", "Tuesday"), multi=True)
+    chosen = SimulatedUserDecision(action="stop", choices=("Tuesday",), reason="That day.")
+    draft = claude_draft(
+        store,
+        benchmark,
+        ScriptStep(assistant=days.question, decision=chosen),
+        *benchmark.simulated_user.script,
+    )
+    ui = SingleBoxesUI((days,))
+    capture, _, _ = run_screen(store, draft, monkeypatch, ui)
+    assert (capture.stop_reason, ui.answers) == ("simulated_user_stop", ["Tuesday"])
+    assert screen_events(capture) == [("dialog", "answered", 1)]
+
+
+@pytest.mark.integration
+def test_an_answer_is_not_recorded_until_the_recorded_review_is_sent(store, benchmark, monkeypatch):
+    draft = claude_draft(
+        store,
+        benchmark,
+        screen_step(screen_reply(key="Enter", target="Red"), COLOUR.question),
+        screen_step(screen_reply(key="Enter", target="Submit answers"), "Submit answers"),
+        *benchmark.simulated_user.script,
+    )
+    ui = TabbedMenuUI((COLOUR,), last=RECORDED_REVIEW)
+    title = ui.title
+    ui.title = lambda: title() if ui.answers else title().replace("Ask  ", "Ask  \u2190 ")
+    capture, _, _ = run_screen(store, draft, monkeypatch, ui)
+    assert (capture.stop_reason, ui.answer) == ("simulated_user_stop", "submitted")
+    assert screen_events(capture) == [("dialog", "answered", 2)]
+
+
+@pytest.mark.integration
+def test_a_review_with_an_unticked_tab_stops_the_attempt_unsent(store, benchmark, monkeypatch):
+    draft = claude_draft(
+        store,
+        benchmark,
+        screen_step(screen_reply(key="Enter", target="Red"), COLOUR.question),
+        screen_step(screen_reply(key="Enter", target="Submit answers"), "Submit answers"),
+    )
+    ui = TabbedMenuUI((COLOUR,), last=RECORDED_REVIEW)
+    ui.title = lambda: f"  Ask  {'' if ui.answers else '\u2190 '}Colour   Submit"
+    capture, _, _ = run_screen(store, draft, monkeypatch, ui)
+    assert (capture.stop_reason, ui.answers, ui.answer) == ("needs_input", ["Red"], None)
+    assert capture.feedback is None
 
 
 class ScrolledTabsUI(TabbedMenuUI):

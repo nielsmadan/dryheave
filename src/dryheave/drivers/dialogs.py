@@ -129,6 +129,9 @@ MENU_OPTION = re.compile(r"  (?P<marker>[\u276f ]) (?P<number>[1-9]\d*)\. (?P<la
 MENU_CONTINUATION = " " * 7
 MENU_BOXED = re.compile("  [\u276f ] 1\\. \\[.\\] ")
 MENU_SUBMIT_ROW = re.compile("  (?P<marker>[\u276f ])    (?P<label>Next|Submit)")
+MENU_BLANK_TICKED = "[\u2714]"
+MENU_REVIEW_ROWS = ["  \u276f 1. Submit answers", "    2. Cancel"]
+MENU_REVIEW_QUESTION = "Submit answers?"
 MENU_PLAIN_QUESTION = re.compile("  [^\\s\u276f\u2502].*")
 MENU_EDITOR = "(?: \u00b7 ctrl\\+g to edit in [^\u00b7]+)?"
 MENU_FOOTERS = {
@@ -141,8 +144,12 @@ MENU_FOOTERS = {
         ("boxes", "option"): "\u2190/\u2192 to switch \u00b7 space to toggle",
         ("boxes", "text"): f"enter to confirm{MENU_EDITOR}",
         ("boxes", "submit"): "enter to confirm",
+        ("single-boxes", "option"): "space to toggle",
+        ("single-boxes", "text"): f"enter to confirm{MENU_EDITOR}",
+        ("single-boxes", "submit"): "enter to confirm",
     }.items()
 }
+MENU_BOX_FORMS = {"boxes", "single-boxes"}
 MENU_CHECKBOX = re.compile(r"\[.\]\s|[\u2610\u2611\u2612\u25a1\u25a0\u25cb\u25cf\u25ef\u25c9]")
 CODEX_QUESTION = re.compile(r"Question \d+/\d+(?:\s|$)")
 CODEX_SUBMIT = re.compile(r"(?:^|\| )\S+ to submit (?:answer|all)(?: \||$)", re.IGNORECASE)
@@ -385,7 +392,7 @@ def answerable_screen(agent: AgentKind, screen: Screen) -> bool:
     ):
         return False
     parsed = question_dialog(screen) if agent == AgentKind.CLAUDE else None
-    return parsed is None or parsed.kind != "question"
+    return parsed is None or (parsed.kind == "review" and parsed.complete)
 
 
 def claude_dialog(screen: Screen) -> Observation | None:
@@ -415,7 +422,12 @@ def question_dialog(screen: Screen) -> QuestionDialog | None:
     visible = [index for index, line in enumerate(lines) if line.strip()]
     if not visible:
         return None
-    return _review(lines, visible) or _question(lines, visible) or _menu(lines, visible)
+    return (
+        _review(lines, visible)
+        or _question(lines, visible)
+        or _menu_review(lines, visible)
+        or _menu(lines, visible)
+    )
 
 
 def _review(lines: list[str], visible: list[int]) -> QuestionDialog | None:
@@ -496,25 +508,64 @@ def _question(lines: list[str], visible: list[int]) -> QuestionDialog | None:
     )
 
 
-def _menu(lines: list[str], visible: list[int]) -> QuestionDialog | None:
+def _menu_parts(lines: list[str], visible: list[int]) -> tuple[str, list[str], str] | None:
     top = next((index for index in reversed(visible) if RULE.fullmatch(lines[index])), None)
     if top is None:
         return None
     title, *body = lines[top + 1 : visible[-1]] or [""]
+    return title, body, lines[visible[-1]]
+
+
+def _menu_review(lines: list[str], visible: list[int]) -> QuestionDialog | None:
+    parts = _menu_parts(lines, visible)
+    if parts is None:
+        return None
+    title, body, keys = parts
+    tabs = _menu_tabs(title)
+    if tabs is None or not MENU_FOOTERS["tabs", "option"].fullmatch(keys):
+        return None
+    answers = body[1 : 1 + len(tabs)]
+    if body != ["", *answers, "", *MENU_REVIEW_ROWS, ""]:
+        return None
+    found = [
+        re.fullmatch(rf"  {re.escape(tab.removesuffix(COMMITTED))}: {{2,}}(?P<answer>\S.*)", line)
+        for tab, line in zip(tabs, answers, strict=True)
+    ]
+    given = [match["answer"] for match in found if match]
+    if len(given) != len(tabs) or permission_like("\n".join([title, *tabs, *answers, *given])):
+        return None
+    return QuestionDialog(
+        kind="review",
+        question=MENU_REVIEW_QUESTION,
+        rows=tuple(DialogRow(kind="option", label=label) for label in ("Submit answers", "Cancel")),
+        focused=0,
+        tabbed=True,
+        complete=all(tab.endswith(COMMITTED) for tab in tabs),
+    )
+
+
+def _menu(lines: list[str], visible: list[int]) -> QuestionDialog | None:
+    parts = _menu_parts(lines, visible)
+    if parts is None:
+        return None
+    title, body, keys = parts
     form = _menu_form(title, body)
     if form is None:
         return None
+    boxed = form in MENU_BOX_FORMS
     asked, question = _menu_question(body[1:])
     entries = body[1 + len(asked) : -1]
-    submit = MENU_SUBMIT_ROW.fullmatch(entries[-1]) if form == "boxes" else None
+    submit = MENU_SUBMIT_ROW.fullmatch(entries[-1]) if boxed else None
     numbered = _menu_rows(entries[:-1] if submit else entries)
     if not question or numbered is None or len(numbered) <= MIN_ROWS:
         return None
-    rows = _menu_dialog_rows(numbered, submit)
+    if form == "single-boxes" and submit is not None and submit["label"] != "Submit":
+        return None
+    rows = _menu_dialog_rows(numbered, submit, blank_text=form == "single-boxes")
     focused = [index for index, (_, focus) in enumerate(numbered) if focus]
     if submit is not None and submit["marker"] == "\u276f":
         focused.append(len(numbered))
-    if rows is None or len(focused) != 1 or (form == "boxes") != (submit is not None):
+    if rows is None or len(focused) != 1 or boxed != (submit is not None):
         return None
     kind = rows[focused[0]].kind
     typed = kind == "text" or rows[len(numbered) - 1].checked is True
@@ -525,9 +576,7 @@ def _menu(lines: list[str], visible: list[int]) -> QuestionDialog | None:
         *(line.removeprefix(MENU_GUTTER) for line in asked),
         *(CHROME_PREFIX.sub("", text) for words in shown for text in (*words, " ".join(words))),
     ]
-    if not MENU_FOOTERS[form, kind].fullmatch(lines[visible[-1]]) or permission_like(
-        "\n".join(wording)
-    ):
+    if not MENU_FOOTERS[form, kind].fullmatch(keys) or permission_like("\n".join(wording)):
         return None
     return QuestionDialog(
         kind="question",
@@ -535,17 +584,20 @@ def _menu(lines: list[str], visible: list[int]) -> QuestionDialog | None:
         rows=tuple(rows),
         focused=focused[0],
         multi_select=submit is not None,
-        tabbed=form != "single",
+        tabbed=form in {"tabs", "boxes"},
     )
 
 
 def _menu_form(title: str, body: list[str]) -> str | None:
     if len(body) < QUESTION_TAIL or body[0] or body[-1]:
         return None
+    boxed = any(map(MENU_BOXED.match, body))
     if _menu_tabs(title) is not None:
-        return "boxes" if any(map(MENU_BOXED.match, body)) else "tabs"
+        return "boxes" if boxed else "tabs"
     heading = MENU_TITLE.fullmatch(title)
-    return "single" if heading and not MENU_SEVERAL.search(heading["header"]) else None
+    if heading is None or MENU_SEVERAL.search(heading["header"]):
+        return None
+    return "single-boxes" if boxed else "single"
 
 
 def _menu_tabs(title: str) -> list[str] | None:
@@ -578,17 +630,24 @@ def menu_asks(screen: Screen, question: str) -> bool:
     )
 
 
-def tabbed_menu(text: str) -> bool:
+def review_may_follow(text: str) -> bool:
     menu = _claude_menu(text)
-    return menu is not None and menu[0].startswith(CLAUDE_TABS_TITLE)
+    return menu is not None and (
+        menu[0].startswith(CLAUDE_TABS_TITLE)
+        or any(CHECKBOX_ROW.match(ROW_PREFIX.sub("", line)) for line in menu)
+    )
 
 
-def menu_unparsed(screen: Screen) -> bool:
-    return _claude_menu(screen.text) is not None and question_dialog(screen) is None
+def menu_unsent(screen: Screen) -> bool:
+    found = question_dialog(screen)
+    return _claude_menu(screen.text) is not None and (found is None or found.kind == "review")
 
 
 def _menu_dialog_rows(
-    numbered: list[tuple[list[str], bool]], submit: re.Match[str] | None
+    numbered: list[tuple[list[str], bool]],
+    submit: re.Match[str] | None,
+    *,
+    blank_text: bool = False,
 ) -> list[DialogRow] | None:
     *options, (text, _) = numbered
     if submit is None:
@@ -601,7 +660,12 @@ def _menu_dialog_rows(
             ),
             DialogRow(kind="text", label=" ".join(text)),
         ]
-    found = [_row(label) for label in (*(words[0] for words, _ in options), " ".join(text))]
+    last = (
+        DialogRow(kind="text", label="", checked=True)
+        if blank_text and text == [MENU_BLANK_TICKED]
+        else _row(" ".join(text))
+    )
+    found = [*(_row(words[0]) for words, _ in options), last]
     rows = [row for row in found if row is not None and row.checked is not None]
     if len(rows) != len(numbered):
         return None

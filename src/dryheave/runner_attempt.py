@@ -47,9 +47,9 @@ from dryheave.drivers.auth import RuntimeBindings
 from dryheave.drivers.dialogs import (
     awaits_screen,
     delivered_prompt,
-    menu_unparsed,
+    menu_unsent,
+    review_may_follow,
     screen_identity,
-    tabbed_menu,
 )
 from dryheave.drivers.fake import FakeEventSource
 from dryheave.drivers.log_source import NativeLogSource, native_log_root
@@ -104,6 +104,7 @@ from dryheave.profile_models import LiveConfigManifest
 from dryheave.repositories import materialize_repository
 from dryheave.role_calls import (
     CallContext,
+    dialog_problem,
     dialog_projection,
     dialog_selection,
     invoke_role,
@@ -153,15 +154,27 @@ FALLBACK_DECISION = SimulatedUserDecision(
 )
 FEEDBACK_EVENT = "feedback"
 INVALID_DIALOG_ANSWER = "invalid_dialog_answer"
+INVALID_DIALOG_PREFIX = f"{INVALID_DIALOG_ANSWER}: "
 INVALID_SCREEN_ANSWER = "invalid_screen_answer"
-UNANSWERED_REJECTIONS = frozenset({INVALID_DIALOG_ANSWER, INVALID_SCREEN_ANSWER})
-RETRIED_REJECTIONS = frozenset({STOP_WITH_FINDINGS, "empty_reply", *UNANSWERED_REJECTIONS})
+RETRIED_REJECTIONS = frozenset({STOP_WITH_FINDINGS, "empty_reply"})
 SCREEN_ACTIONS = 8
 SCREEN_WAITS = 4
 SCREEN_STEPS = 32
 SCREEN_WAIT_SECONDS = 60.0
 TURN_PENDING = frozenset({"working", "accepted", "delivery_uncertain"})
 SCREEN_UNSETTLED = frozenset({"cancelled", "timeout", "exited", "error"})
+
+
+def _unanswered(error: str | None) -> bool:
+    return error == INVALID_SCREEN_ANSWER or (error or "").startswith(INVALID_DIALOG_PREFIX)
+
+
+def _correction(error: str | None) -> str | None:
+    if error == STOP_WITH_FINDINGS:
+        return STOP_CORRECTION
+    if error is None or not error.startswith(INVALID_DIALOG_PREFIX):
+        return None
+    return f"Your answer to the dialog was rejected: {error.removeprefix(INVALID_DIALOG_PREFIX)}."
 
 
 @dataclass(frozen=True)
@@ -655,7 +668,7 @@ class TrialExecution:
             following = driver.screen() if awaits_screen(observation) else None
             if following is None or screen_identity(following.text) != tally.identity:
                 shown = following or Screen(text=observation.text, exited=None)
-                unsent = tabbed_menu(current.text) and menu_unparsed(shown)
+                unsent = review_may_follow(current.text) and menu_unsent(shown)
                 if (
                     tally.pressed
                     and not unsent
@@ -1089,7 +1102,7 @@ class TrialExecution:
             stopped = (
                 context.cleanup.known_writers_stopped
                 if context.cleanup is not None
-                else call.error in RETRIED_REJECTIONS
+                else call.error in RETRIED_REJECTIONS or _unanswered(call.error)
             )
             if retry and stopped and self._interruption() is None:
                 return self._simulated_user_turn(
@@ -1097,14 +1110,14 @@ class TrialExecution:
                     retry=False,
                     nudges=nudges,
                     dialog=dialog,
-                    correction=STOP_CORRECTION if call.error == STOP_WITH_FINDINGS else None,
+                    correction=_correction(call.error),
                 )
             if call.error == STOP_WITH_FINDINGS and self._interruption() is None:
                 self.journal.evidence(self.state, "simulated-user-fallback", FALLBACK_DECISION)
                 return FALLBACK_DECISION
             self.update(
                 stop_reason=self._interruption()
-                or ("needs_input" if call.error in UNANSWERED_REJECTIONS else "role_error")
+                or ("needs_input" if _unanswered(call.error) else "role_error")
             )
             return None
         return call.decision
@@ -1122,9 +1135,8 @@ class TrialExecution:
         if dialog is not None and dialog.screen is not None:
             return None if screen_answer(decision) else INVALID_SCREEN_ANSWER
         if dialog is not None and dialog.prompt is not None:
-            return (
-                INVALID_DIALOG_ANSWER if dialog_selection(dialog.prompt, decision) is None else None
-            )
+            problem = dialog_problem(dialog.prompt, decision)
+            return None if problem is None else INVALID_DIALOG_PREFIX + problem
         return "empty_reply" if decision.action == "reply" and not decision.text.strip() else None
 
     def _replace_call(self, call: RoleCall) -> None:

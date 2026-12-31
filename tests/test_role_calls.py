@@ -17,6 +17,7 @@ from dryheave.role_calls import (
     CallContext,
     _codex_usage,
     decision_schema,
+    dialog_problem,
     dialog_projection,
     dialog_selection,
     invoke_role,
@@ -481,6 +482,58 @@ def test_dialog_answers_must_use_the_offered_labels(dialog, decision, selection)
     assert dialog_selection(dialog, decision) == selection
 
 
+@pytest.mark.parametrize(
+    ("dialog", "decision", "problem"),
+    [
+        (
+            FEATURE_DIALOG,
+            SimulatedUserDecision(
+                action="stop", stop_kind="declined", choices=("Search",), reason="No."
+            ),
+            "it declined the question",
+        ),
+        (
+            AUTH_DIALOG,
+            SimulatedUserDecision(action="stop", reason="Done."),
+            "it stopped without choosing",
+        ),
+        (AUTH_DIALOG, answer(("Passwords",)), "a choice is not an exact option label"),
+        (FEATURE_DIALOG, answer(("Search", "Search")), "it names an option twice"),
+        (FEATURE_DIALOG, answer(text="Sharing"), "the dialog takes no text"),
+        (AUTH_DIALOG, answer(text="TLS\nand keys"), "the text has more than one line"),
+        (AUTH_DIALOG, answer(("OAuth", "API key")), "the dialog takes exactly one answer"),
+        (AUTH_DIALOG, answer(("OAuth",)), None),
+    ],
+)
+def test_a_rejected_dialog_answer_names_its_cause(dialog, decision, problem):
+    assert dialog_problem(dialog, decision) == problem
+
+
+def native_stop(**fields):
+    value = {"action": "stop", "text": "", "criterion_ids": [], "reason": "Both fit."}
+    return json.dumps({**value, "stop_kind": "done", "choices": [], **fields}).encode()
+
+
+def test_native_dialog_choices_beside_a_stop_are_kept_with_their_text():
+    content = native_stop(choices=["Search"], text="Sharing")
+    decision = native_decision(content, dialog=True)
+    assert (decision.action, decision.choices, decision.text) == ("reply", ("Search",), "Sharing")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"text": "Bye."}, {"choices": ["Search"], "stop_kind": "declined"}],
+    ids=["no-choices", "declined"],
+)
+def test_a_native_dialog_stop_without_an_answer_stays_a_stop(fields):
+    assert native_decision(native_stop(**fields), dialog=True).action == "stop"
+
+
+def test_the_dialog_schema_offers_only_a_finished_reply():
+    properties = decision_schema(screen=False, dialog=True)["properties"]
+    assert (properties["action"]["enum"], properties["stop_kind"]["enum"]) == (["reply"], ["done"])
+
+
 def test_a_dialog_reply_may_carry_choices_without_text():
     assert answer(("OAuth",)).text == ""
     with pytest.raises(ValidationError):
@@ -535,6 +588,16 @@ def test_scripted_simulated_user_matches_the_dialog_question(store, benchmark, t
     request = dialog_projection(request_for(store), AUTH_DIALOG, None, 128 * 1024)
     call, _ = invoke(recipe, request, tmp_path)
     assert (call.status, call.decision) == ("completed", decision)
+
+
+def test_a_scripted_dialog_stop_with_choices_is_recorded_as_a_reply(store, benchmark, tmp_path):
+    from dryheave.role_models import ScriptStep
+
+    decision = SimulatedUserDecision(action="stop", choices=("OAuth",), reason="That one.")
+    recipe = RoleRecipe(script=(ScriptStep(assistant=AUTH_DIALOG.question, decision=decision),))
+    request = dialog_projection(request_for(store), AUTH_DIALOG, None, 128 * 1024)
+    call, _ = invoke(recipe, request, tmp_path)
+    assert (call.decision.action, call.decision.choices) == ("reply", ("OAuth",))
 
 
 FIX_SCOPE = Path("tests/fixtures/claude-2.1.296-fix-scope.txt").read_text()

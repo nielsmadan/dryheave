@@ -20,7 +20,7 @@ from dryheave.drivers.dialogs import (
     escalation,
     footer,
     menu_asks,
-    menu_unparsed,
+    menu_unsent,
     permission_like,
     question_dialog,
     screen_lines,
@@ -76,6 +76,19 @@ def focused_on(asked: QuestionDialog, index: int) -> Callable[[QuestionDialog], 
 
 def toggled(asked: QuestionDialog, index: int, wanted: bool) -> Callable[[QuestionDialog], bool]:
     return lambda found: same_question(found, asked) and found.rows[index].checked is wanted
+
+
+def carries(found: QuestionDialog, selection: DialogSelection) -> bool:
+    text = " ".join((selection.text or "").split())
+    return all(
+        row.checked is (row.label in selection.choices)
+        if row.kind == "option"
+        else (row.checked in {None, True} and " ".join(row.label.split()) == text)
+        if text
+        else not row.checked
+        for row in found.rows
+        if row.kind != "submit"
+    )
 
 
 def row_index(asked: QuestionDialog, kind: str, label: str | None = None) -> int | None:
@@ -533,6 +546,8 @@ class DriverSession:
             if current is None or submit is None:
                 return "Dialog selection could not be verified on screen."
             current = self._focus(asked, current, submit)
+            if current is not None and not carries(current, selection):
+                return "The dialog does not show exactly the chosen answer; it was not submitted."
         else:
             target = (
                 row_index(asked, "text")
@@ -558,15 +573,16 @@ class DriverSession:
             return None
         target = " ".join(text.split())
 
-        def shown(found: QuestionDialog) -> bool:
+        def written(found: QuestionDialog) -> bool:
             return (
-                same_question(found, asked)
-                and found.focused == index
-                and " ".join(found.rows[index].label.split()) == target
+                same_question(found, asked) and " ".join(found.rows[index].label.split()) == target
             )
 
+        def taken(found: QuestionDialog) -> bool:
+            return written(found) and found.rows[index].checked in {None, True}
+
         def settled(found: QuestionDialog) -> bool:
-            return shown(found) and found.rows[index].checked in {None, True}
+            return taken(found) and found.focused == index
 
         for attempt in range(2):
             if attempt:
@@ -576,9 +592,9 @@ class DriverSession:
             found = self._await(settled)
             if found is not None:
                 return found
-            unticked = question_dialog(self.terminal.state())
-            if unticked is not None and shown(unticked) and not settled(unticked):
-                return self._key("Enter", settled)
+            late = question_dialog(self.terminal.state())
+            if late is not None and late.focused == index and written(late):
+                return late if taken(late) else self._key("Enter", taken)
         return None
 
     def _focus(
@@ -635,7 +651,8 @@ class DriverSession:
             advanced = advanced and outcome is None
         if not advanced:
             return self._dialog_stop("The question dialog did not advance after its answer.")
-        if outcome is None and asked.tabbed and menu_unparsed(self.terminal.state()):
+        may_review = asked.tabbed or asked.multi_select
+        if outcome is None and may_review and menu_unsent(self.terminal.state()):
             return self.reconcile(wait=True)
         self.answered += 1
         self.artifacts.record("dialog-answered", {"question": asked.question})
