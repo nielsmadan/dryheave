@@ -1,0 +1,13 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Colour   Days   Submit
+
+  Which colour word belongs in README.md?
+  ❯ 1. Red
+       Add Red to README.md
+    2. Green
+       Add Green to README.md
+    3. Blue
+       Add Blue to README.md
+    4. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

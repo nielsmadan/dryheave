@@ -191,6 +191,7 @@ class QuestionDialog(StrictModel):
     rows: tuple[DialogRow, ...] = Field(min_length=1)
     focused: int | None
     multi_select: bool = False
+    tabbed: bool = False
     complete: bool = True
 
     @property

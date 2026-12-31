@@ -44,7 +44,13 @@ from dryheave.done_checks import (
 )
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.auth import RuntimeBindings
-from dryheave.drivers.dialogs import awaits_screen, delivered_prompt, screen_identity
+from dryheave.drivers.dialogs import (
+    awaits_screen,
+    delivered_prompt,
+    menu_unparsed,
+    screen_identity,
+    tabbed_menu,
+)
 from dryheave.drivers.fake import FakeEventSource
 from dryheave.drivers.log_source import NativeLogSource, native_log_root
 from dryheave.drivers.models import (
@@ -648,8 +654,11 @@ class TrialExecution:
                 )
             following = driver.screen() if awaits_screen(observation) else None
             if following is None or screen_identity(following.text) != tally.identity:
+                shown = following or Screen(text=observation.text, exited=None)
+                unsent = tabbed_menu(current.text) and menu_unparsed(shown)
                 if (
                     tally.pressed
+                    and not unsent
                     and (
                         following is not None or screen_identity(observation.text) != tally.identity
                     )
@@ -659,7 +668,7 @@ class TrialExecution:
                     self._answered(follow_up_id, tally.before)
                 tally = ScreenTally(
                     () if following is None else screen_identity(following.text),
-                    self._call_ids(),
+                    tally.before if unsent else self._call_ids(),
                 )
             if following is None:
                 return (

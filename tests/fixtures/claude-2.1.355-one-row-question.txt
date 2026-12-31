@@ -1,0 +1,15 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Colour
+
+  Which colour word should be added as the last line of README.md?
+  ❯ 1. Red
+       Add 'Red' as the last line of README.md
+    2. Green
+       Add 'Green' as the last line of README.md
+    3. Blue
+       Add 'Blue' as the last line of README.md
+    4. Yellow
+       Add 'Yellow' as the last line of README.md
+    5. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

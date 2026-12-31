@@ -1416,6 +1416,106 @@ class MenuUI(ScreenUI):
         return text.replace(SELECT_FOOTER, self.submit_footer) if typing else text
 
 
+MENU_KEYS = "\u2191/\u2193 to navigate \u00b7 enter to confirm \u00b7 esc to cancel"
+UNSEEN_REVIEW = f"  Everything answered\n  \u276f Send\n    Back\n\n  {MENU_KEYS}"
+
+
+@dataclass(frozen=True)
+class MenuQuestion:
+    tab: str
+    question: str
+    options: tuple[str, ...]
+    multi: bool = False
+
+
+class TabbedMenuUI:
+    def __init__(
+        self, questions: tuple[MenuQuestion, ...], *, last: str | None = None, ticks: bool = True
+    ) -> None:
+        self.questions, self.last, self.ticks = questions, last, ticks
+        self.index = self.focus = 0
+        self.typed = ""
+        self.ticked: set[int] = set()
+        self.answers: list[str] = []
+        self.answer: str | None = None
+
+    @property
+    def open(self) -> bool:
+        return self.answer is None
+
+    @property
+    def text_row(self) -> int:
+        return len(self.questions[self.index].options)
+
+    def press(self, key: str) -> None:
+        if self.index == len(self.questions):
+            if key == "Enter":
+                self.answer = "submitted"
+            self.focus = {"Up": 0, "Down": 1}.get(key, self.focus)
+            return
+        question = self.questions[self.index]
+        if key in {"Up", "Down"}:
+            last = self.text_row + question.multi
+            self.focus = max(0, min(last, self.focus + (1 if key == "Down" else -1)))
+        elif question.multi and self.focus <= self.text_row:
+            if key == "Enter" or (key == "Space" and self.focus < self.text_row):
+                self.ticked ^= {self.focus}
+        elif key == "Enter":
+            chosen = sorted(self.ticked) if question.multi else [self.focus]
+            self.answers.append(", ".join([*question.options, self.typed][row] for row in chosen))
+            self.index, self.focus, self.typed, self.ticked = self.index + 1, 0, "", set()
+            if self.index == len(self.questions) and self.last is None:
+                self.answer = "submitted"
+
+    def type(self, text: str) -> None:
+        if self.focus == self.text_row:
+            self.typed += text
+            if self.questions[self.index].multi and self.ticks:
+                self.ticked.add(self.focus)
+
+    def title(self) -> str:
+        tabs = [
+            question.tab
+            + (" \u2714" if index < self.index or (index == self.index and self.ticked) else "")
+            for index, question in enumerate(self.questions)
+        ]
+        return "  Ask  " + "   ".join([*tabs, "Submit"])
+
+    def render(self) -> str:
+        head = ["\u2500" * 120, self.title(), ""]
+        if self.index == len(self.questions):
+            last = self.last or ""
+            if self.focus:
+                last = last.replace("\u276f Send\n    Back", "  Send\n  \u276f Back")
+            return "\n".join([*head, last])
+        question = self.questions[self.index]
+        rows = []
+        for row, label in enumerate([*question.options, self.typed or "Type something else"]):
+            marker = "\u276f" if row == self.focus else " "
+            box = f"[{'\u2714' if row in self.ticked else ' '}] " if question.multi else ""
+            rows.append(f"  {marker} {row + 1}. {box}{label}")
+            if row < self.text_row:
+                rows.append(" " * (11 if question.multi else 7) + f"About {label}")
+        if question.multi:
+            rows.append(f"  {'\u276f' if self.focus > self.text_row else ' '}    Next")
+        return "\n".join([*head, f"  {question.question}", *rows, "", self.footer()])
+
+    def footer(self) -> str:
+        multi = self.questions[self.index].multi
+        switch = "\u2190/\u2192 to switch \u00b7 "
+        editor = " \u00b7 ctrl+g to edit in Vim"
+        if self.focus < self.text_row:
+            keys = switch + ("space to toggle" if multi else "enter to select")
+        elif self.focus == self.text_row:
+            keys = ("enter to confirm" if multi else "enter to submit") + editor
+        else:
+            keys = "enter to confirm"
+        return f"  \u2191/\u2193 to navigate \u00b7 {keys} \u00b7 esc to cancel"
+
+    def screen(self) -> Screen:
+        return Screen(text=self.render(), exited=None, cursor={"x": 0, "y": 0})
+
+
 @dataclass(frozen=True)
 class Baseline:
     source: Path

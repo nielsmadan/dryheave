@@ -1,0 +1,16 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Colour ✔   Days ✔   Submit
+
+  Which days belong in README.md? Tick all that apply.
+    1. [ ] Monday
+           Include Monday
+    2. [✔] Tuesday
+           Include Tuesday
+    3. [ ] Wednesday
+           Include Wednesday
+    4. [✔] Thursday
+           Include Thursday
+    5. [ ] Type something else
+  ❯    Next
+
+  ↑/↓ to navigate · enter to confirm · esc to cancel

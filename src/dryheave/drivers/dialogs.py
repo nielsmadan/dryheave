@@ -115,18 +115,34 @@ CLAUDE_QUESTION_ROWS = {
     "Type something else",
     "Chat about this",
 }
-CLAUDE_MENU_TITLE = "Ask \u00b7 "
+CLAUDE_TABS_TITLE = "Ask  "
+CLAUDE_MENU_TITLES = ("Ask \u00b7 ", CLAUDE_TABS_TITLE)
 CLAUDE_MENU_FOOTER = re.compile(r"\benter to \S+.* esc to cancel$", re.IGNORECASE)
-MENU_TITLE = re.compile(rf"  {CLAUDE_MENU_TITLE}(?P<header>\S.*)")
+MENU_NAVIGATION = "\u2191/\u2193 to navigate \u00b7 "
+CLAUDE_MENU_NAVIGATION = re.compile(rf"{MENU_NAVIGATION}.*\besc to cancel$", re.IGNORECASE)
+MENU_TITLE = re.compile("  Ask \u00b7 (?P<header>\\S.*)")
+MENU_TABS = re.compile(r"  Ask  (?P<tabs>\S.*)   Submit")
+MENU_TAB_GAP = "   "
 MENU_SEVERAL = re.compile("[\u2610\u2612\u2713\u2714\u2190\u2192\u00b7]|\\d\\s*(?:/|of)\\s*\\d")
 MENU_GUTTER = "  \u2502"
 MENU_OPTION = re.compile(r"  (?P<marker>[\u276f ]) (?P<number>[1-9]\d*)\. (?P<label>\S.*)")
 MENU_CONTINUATION = " " * 7
-MENU_SELECT_FOOTER = "  \u2191/\u2193 to navigate \u00b7 enter to select \u00b7 esc to cancel"
-MENU_SUBMIT_FOOTER = re.compile(
-    "  \u2191/\u2193 to navigate \u00b7 enter to submit"
-    r"(?: \u00b7 ctrl\+g to edit in [^\u00b7]+)? \u00b7 esc to cancel"
-)
+MENU_BOXED = re.compile("  [\u276f ] 1\\. \\[.\\] ")
+MENU_SUBMIT_ROW = re.compile("  (?P<marker>[\u276f ])    (?P<label>Next|Submit)")
+MENU_PLAIN_QUESTION = re.compile("  [^\\s\u276f\u2502].*")
+MENU_EDITOR = "(?: \u00b7 ctrl\\+g to edit in [^\u00b7]+)?"
+MENU_FOOTERS = {
+    form: re.compile(f"  {MENU_NAVIGATION}{keys} \u00b7 esc to cancel")
+    for form, keys in {
+        ("single", "option"): "enter to select",
+        ("single", "text"): f"enter to submit{MENU_EDITOR}",
+        ("tabs", "option"): "\u2190/\u2192 to switch \u00b7 enter to select",
+        ("tabs", "text"): f"enter to submit{MENU_EDITOR}",
+        ("boxes", "option"): "\u2190/\u2192 to switch \u00b7 space to toggle",
+        ("boxes", "text"): f"enter to confirm{MENU_EDITOR}",
+        ("boxes", "submit"): "enter to confirm",
+    }.items()
+}
 MENU_CHECKBOX = re.compile(r"\[.\]\s|[\u2610\u2611\u2612\u25a1\u25a0\u25cb\u25cf\u25ef\u25c9]")
 CODEX_QUESTION = re.compile(r"Question \d+/\d+(?:\s|$)")
 CODEX_SUBMIT = re.compile(r"(?:^|\| )\S+ to submit (?:answer|all)(?: \||$)", re.IGNORECASE)
@@ -143,6 +159,13 @@ class BodyLine:
 
 
 def dialog(agent: AgentKind, screen: Screen) -> Observation | None:
+    found = _known_dialog(agent, screen)
+    if found is None and agent == AgentKind.CLAUDE and _claude_menu(screen.text) is not None:
+        return unrecognized(screen.text)
+    return found
+
+
+def _known_dialog(agent: AgentKind, screen: Screen) -> Observation | None:
     text = screen.text
     lines = text.splitlines()
     special = claude_dialog(screen) if agent == AgentKind.CLAUDE else None
@@ -232,9 +255,11 @@ def screen_lines(text: str) -> tuple[str, ...]:
 
 def screen_identity(text: str) -> tuple[str, ...]:
     lines = [line.strip() for line in screen_lines(text)]
-    menu = _claude_menu([line for line in lines if line])
+    menu = _claude_menu(text)
     if menu is not None:
-        lines = menu
+        title, *rest = menu
+        rows = [line.removeprefix("\u276f").lstrip() for line in rest[:-1]]
+        lines = [title.replace(COMMITTED, ""), *rows]
     kept: list[str] = []
     in_option = False
     for line in lines:
@@ -308,16 +333,23 @@ def composer_ready(agent: AgentKind, screen: Screen) -> bool:
     )
 
 
-def _claude_menu(lines: list[str]) -> list[str] | None:
-    rules = [index for index, line in enumerate(lines) if RULE.fullmatch(line)]
-    menu = lines[rules[-1] + 1 :] if rules else []
-    found = (
-        len(menu) >= QUESTION_TAIL
-        and menu[0].startswith(CLAUDE_MENU_TITLE)
-        and menu[1].startswith("\u2502")
-        and CLAUDE_MENU_FOOTER.search(menu[-1]) is not None
+def _claude_menu(text: str) -> list[str] | None:
+    lines = [line.strip() for line in normalized(text).splitlines() if line.strip()]
+    below = list(takewhile(lambda line: not RULE.fullmatch(line), reversed(lines)))[::-1]
+    found = 0 < len(below) < len(lines) and below[0].startswith(CLAUDE_MENU_TITLES)
+    return below if found else None
+
+
+def _menu_chrome(text: str) -> bool:
+    menu = _claude_menu(text)
+    return (
+        menu is not None
+        and len(menu) >= QUESTION_TAIL
+        and (
+            CLAUDE_MENU_NAVIGATION.match(menu[-1]) is not None
+            or (menu[1].startswith("\u2502") and CLAUDE_MENU_FOOTER.search(menu[-1]) is not None)
+        )
     )
-    return menu if found else None
 
 
 def question_chrome(agent: AgentKind, text: str) -> bool:
@@ -334,7 +366,7 @@ def question_chrome(agent: AgentKind, text: str) -> bool:
         return (
             (bool(markers) and not options_after_marker)
             or ("Submit answers" in rows and REVIEW_TITLE in lines)
-            or _claude_menu(lines) is not None
+            or _menu_chrome(text)
         )
     if agent == AgentKind.CODEX:
         return any(map(CODEX_SUBMIT.search, lines[-CODEX_FOOTER_TAIL:])) and any(
@@ -465,63 +497,119 @@ def _question(lines: list[str], visible: list[int]) -> QuestionDialog | None:
 
 
 def _menu(lines: list[str], visible: list[int]) -> QuestionDialog | None:
-    footer = lines[visible[-1]]
     top = next((index for index in reversed(visible) if RULE.fullmatch(lines[index])), None)
-    typing = MENU_SUBMIT_FOOTER.fullmatch(footer) is not None
-    if top is None or not (typing or footer == MENU_SELECT_FOOTER):
+    if top is None:
         return None
     title, *body = lines[top + 1 : visible[-1]] or [""]
-    heading = MENU_TITLE.fullmatch(title)
-    if heading is None or MENU_SEVERAL.search(heading["header"]):
-        return None
-    if len(body) < QUESTION_TAIL or body[0] or body[-1]:
+    form = _menu_form(title, body)
+    if form is None:
         return None
     asked, question = _menu_question(body[1:])
-    rows = _menu_rows(body[1 + len(asked) : -1])
-    if not question or rows is None or len(rows) <= MIN_ROWS:
+    entries = body[1 + len(asked) : -1]
+    submit = MENU_SUBMIT_ROW.fullmatch(entries[-1]) if form == "boxes" else None
+    numbered = _menu_rows(entries[:-1] if submit else entries)
+    if not question or numbered is None or len(numbered) <= MIN_ROWS:
         return None
-    *options, (text, _) = rows
-    focused = [index for index, (_, focus) in enumerate(rows) if focus]
-    shown = options if typing else rows
+    rows = _menu_dialog_rows(numbered, submit)
+    focused = [index for index, (_, focus) in enumerate(numbered) if focus]
+    if submit is not None and submit["marker"] == "\u276f":
+        focused.append(len(numbered))
+    if rows is None or len(focused) != 1 or (form == "boxes") != (submit is not None):
+        return None
+    kind = rows[focused[0]].kind
+    typed = kind == "text" or rows[len(numbered) - 1].checked is True
+    shown = [words for words, _ in (numbered[:-1] if typed else numbered)]
     wording = [
         title,
         question,
         *(line.removeprefix(MENU_GUTTER) for line in asked),
-        *(text for words, _ in shown for text in (*words, " ".join(words))),
+        *(CHROME_PREFIX.sub("", text) for words in shown for text in (*words, " ".join(words))),
     ]
-    if (
-        len(focused) != 1
-        or (focused[0] == len(options)) != typing
-        or any(MENU_CHECKBOX.match(words[0]) for words, _ in options)
-        or permission_like("\n".join(wording))
+    if not MENU_FOOTERS[form, kind].fullmatch(lines[visible[-1]]) or permission_like(
+        "\n".join(wording)
     ):
         return None
     return QuestionDialog(
         kind="question",
         question=question,
-        rows=(
-            *(DialogRow(kind="option", label=words[0]) for words, _ in options),
-            DialogRow(kind="text", label=" ".join(text)),
-        ),
+        rows=tuple(rows),
         focused=focused[0],
+        multi_select=submit is not None,
+        tabbed=form != "single",
     )
+
+
+def _menu_form(title: str, body: list[str]) -> str | None:
+    if len(body) < QUESTION_TAIL or body[0] or body[-1]:
+        return None
+    if _menu_tabs(title) is not None:
+        return "boxes" if any(map(MENU_BOXED.match, body)) else "tabs"
+    heading = MENU_TITLE.fullmatch(title)
+    return "single" if heading and not MENU_SEVERAL.search(heading["header"]) else None
+
+
+def _menu_tabs(title: str) -> list[str] | None:
+    match = MENU_TABS.fullmatch(title)
+    tabs = match["tabs"].split(MENU_TAB_GAP) if match else []
+    names = [tab.removesuffix(COMMITTED) for tab in tabs]
+    fits = all(name and name == name.strip() and not MENU_SEVERAL.search(name) for name in names)
+    return tabs if tabs and fits else None
 
 
 def _menu_question(lines: list[str]) -> tuple[list[str], str]:
     asked = list(takewhile(lambda line: line.startswith(MENU_GUTTER), lines))
+    if not asked and lines and MENU_PLAIN_QUESTION.fullmatch(lines[0]):
+        asked = lines[:1]
     return asked, " ".join(" ".join(line.removeprefix(MENU_GUTTER) for line in asked).split())
 
 
-def menu_asks(screen: Screen, question: str) -> bool:
+def _menu_below_rule(screen: Screen) -> list[str]:
     lines = [line.rstrip() for line in screen.text.splitlines()]
     below = list(takewhile(lambda line: not RULE.fullmatch(line), reversed(lines)))[::-1]
-    menu = [line for line in below if line]
+    return [line for line in below if line] if len(below) < len(lines) else []
+
+
+def menu_asks(screen: Screen, question: str) -> bool:
+    menu = _menu_below_rule(screen)
     return (
-        len(below) < len(lines)
-        and bool(menu)
-        and MENU_TITLE.fullmatch(menu[0]) is not None
+        bool(menu)
+        and menu[0].strip().startswith(CLAUDE_MENU_TITLES)
         and _menu_question(menu[1:])[1] == question
     )
+
+
+def tabbed_menu(text: str) -> bool:
+    menu = _claude_menu(text)
+    return menu is not None and menu[0].startswith(CLAUDE_TABS_TITLE)
+
+
+def menu_unparsed(screen: Screen) -> bool:
+    return _claude_menu(screen.text) is not None and question_dialog(screen) is None
+
+
+def _menu_dialog_rows(
+    numbered: list[tuple[list[str], bool]], submit: re.Match[str] | None
+) -> list[DialogRow] | None:
+    *options, (text, _) = numbered
+    if submit is None:
+        if any(MENU_CHECKBOX.match(words[0]) for words, _ in options):
+            return None
+        return [
+            *(
+                DialogRow(kind="option", label=words[0].removesuffix(COMMITTED).rstrip())
+                for words, _ in options
+            ),
+            DialogRow(kind="text", label=" ".join(text)),
+        ]
+    found = [_row(label) for label in (*(words[0] for words, _ in options), " ".join(text))]
+    rows = [row for row in found if row is not None and row.checked is not None]
+    if len(rows) != len(numbered):
+        return None
+    return [
+        *rows[:-1],
+        rows[-1].model_copy(update={"kind": "text"}),
+        DialogRow(kind="submit", label=submit["label"]),
+    ]
 
 
 def _menu_rows(lines: list[str]) -> list[tuple[list[str], bool]] | None:
