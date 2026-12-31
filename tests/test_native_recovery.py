@@ -326,7 +326,8 @@ def test_setup_descendant_is_durable_before_cleanup_and_survives_parent_exit(
         "import pathlib,subprocess,sys,time\n"
         f"root=pathlib.Path({str(root)!r})\n"
         f"child=subprocess.Popen([sys.executable,'-c',{child!r},str(root/'heartbeat')],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n"
-        "(root/'child-pid').write_text(str(child.pid))\n"
+        "(root/'child-pid.partial').write_text(str(child.pid))\n"
+        "(root/'child-pid.partial').rename(root/'child-pid')\n"
         "end=time.monotonic()+12\n"
         "while not (root/'release').exists() and time.monotonic()<end: time.sleep(.02)\n"
     )
