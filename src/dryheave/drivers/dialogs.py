@@ -49,7 +49,7 @@ CLAUDE_STARTUP = (
 CONFIRM_FOOTER = re.compile(
     r"(?:press )?enter (?:to )?(?:confirm|continue)"
     r"(?:(?: or | \u00b7 )esc (?:to )?(?:cancel|go back|skip))?"
-    r"|esc to cancel"
+    r"|(?:tab to amend \u00b7 )?esc to cancel"
 )
 QUESTION_FOOTER = re.compile(r"\S+ to select(?: \u00b7 .+)? \u00b7 \S+ to cancel", re.IGNORECASE)
 CHAT_ROW = re.compile(r"(?P<marker>\u276f)?\s*(?:(?P<number>\d+)\. )?Chat about this")
@@ -108,7 +108,15 @@ INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff]")
 ROW_PREFIX = re.compile(r"^[\u276f\u203a\u00bb>]?\s*(?:\d+\.\s+)?")
 OPTION_LINE = re.compile(r"[\u276f\u203a\u00bb>]|\d+\.\s|\[.\]\s")
 CHROME_PREFIX = re.compile(r"^[\u276f\u203a\u00bb>]?\s*(?:\d+\.\s+)?(?:\[.\]\s+)?")
-CLAUDE_QUESTION_ROWS = {"Type something", "Type something.", "Type something...", "Chat about this"}
+CLAUDE_QUESTION_ROWS = {
+    "Type something",
+    "Type something.",
+    "Type something...",
+    "Type something else",
+    "Chat about this",
+}
+CLAUDE_MENU_TITLE = "Ask \u00b7 "
+CLAUDE_MENU_FOOTER = re.compile(r"\benter to \S+.* esc to cancel$", re.IGNORECASE)
 CODEX_QUESTION = re.compile(r"Question \d+/\d+(?:\s|$)")
 CODEX_SUBMIT = re.compile(r"(?:^|\| )\S+ to submit (?:answer|all)(?: \||$)", re.IGNORECASE)
 CLAUDE_CHROME_TAIL = 6
@@ -212,11 +220,17 @@ def screen_lines(text: str) -> tuple[str, ...]:
 
 
 def screen_identity(text: str) -> tuple[str, ...]:
-    return tuple(
-        line
-        for line in (line.strip() for line in screen_lines(text))
-        if line and not OPTION_LINE.match(line)
-    )
+    lines = [line.strip() for line in screen_lines(text)]
+    menu = _claude_menu([line for line in lines if line])
+    if menu is not None:
+        lines = menu
+    kept: list[str] = []
+    in_option = False
+    for line in lines:
+        in_option = bool(line) and (in_option or OPTION_LINE.match(line) is not None)
+        if line and not in_option:
+            kept.append(line)
+    return tuple(kept)
 
 
 def permission_like(text: str) -> bool:
@@ -283,6 +297,18 @@ def composer_ready(agent: AgentKind, screen: Screen) -> bool:
     )
 
 
+def _claude_menu(lines: list[str]) -> list[str] | None:
+    rules = [index for index, line in enumerate(lines) if RULE.fullmatch(line)]
+    menu = lines[rules[-1] + 1 :] if rules else []
+    found = (
+        len(menu) >= QUESTION_TAIL
+        and menu[0].startswith(CLAUDE_MENU_TITLE)
+        and menu[1].startswith("\u2502")
+        and CLAUDE_MENU_FOOTER.search(menu[-1]) is not None
+    )
+    return menu if found else None
+
+
 def question_chrome(agent: AgentKind, text: str) -> bool:
     lines = [line.strip() for line in normalized(text).splitlines() if line.strip()]
     if agent == AgentKind.CLAUDE:
@@ -294,8 +320,10 @@ def question_chrome(agent: AgentKind, text: str) -> bool:
             for index, line in enumerate(tail)
             if index > markers[-1]
         )
-        return (bool(markers) and not options_after_marker) or (
-            "Submit answers" in rows and REVIEW_TITLE in lines
+        return (
+            (bool(markers) and not options_after_marker)
+            or ("Submit answers" in rows and REVIEW_TITLE in lines)
+            or _claude_menu(lines) is not None
         )
     if agent == AgentKind.CODEX:
         return any(map(CODEX_SUBMIT.search, lines[-CODEX_FOOTER_TAIL:])) and any(

@@ -644,6 +644,23 @@ def test_the_claude_fix_scope_question_is_an_unparsed_answerable_screen():
     )
 
 
+def claude_fixture(name):
+    text = (Path(__file__).parent / "fixtures" / f"claude-{name}.txt").read_text()
+    return Screen(text=text, exited=None, cursor={"x": 0, "y": 0})
+
+
+def test_the_claude_question_menu_without_a_chat_row_is_answerable():
+    screen = claude_fixture("2.1.355-question")
+    assert parse(screen.text) is None
+    assert answerable_screen(AgentKind.CLAUDE, screen)
+
+
+def test_a_claude_command_permission_with_an_amend_hint_is_an_approval():
+    screen = claude_fixture("2.1.355-command-permission")
+    assert dialog(AgentKind.CLAUDE, screen).state == "approval"
+    assert not answerable_screen(AgentKind.CLAUDE, screen)
+
+
 @pytest.mark.parametrize(
     ("agent", "text", "answerable"),
     [
@@ -1067,13 +1084,21 @@ CHROME_PERMISSION = (
 )
 
 
-@pytest.mark.parametrize("marker", ["Type something.", "Chat about this"])
+@pytest.mark.parametrize("marker", ["Type something.", "Type something else", "Chat about this"])
 def test_agent_printed_question_rows_above_a_short_permission_prompt_are_not_chrome(marker):
     screen = Screen(
         text=CHROME_PERMISSION.format(marker=marker), exited=None, cursor={"x": 1, "y": 8}
     )
     assert question_chrome(AgentKind.CLAUDE, screen.text) is False
     assert answerable_screen(AgentKind.CLAUDE, screen) is False
+
+
+def test_a_question_menu_imitated_inside_a_permission_prompt_is_not_chrome():
+    text = (
+        " Bash command\n\n  cat <<EOF\n" + "\u2500" * 40 + "\n  Ask \u00b7 x\n  \u2502 y\n  EOF\n\n"
+        " Do you want to continue?\n \u276f 1. Yes\n   2. No\n\n tab to amend \u00b7 esc to cancel"
+    )
+    assert question_chrome(AgentKind.CLAUDE, text) is False
 
 
 @pytest.mark.parametrize("key", ["Enter", "1", "Space"])

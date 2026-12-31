@@ -650,6 +650,9 @@ class TrialExecution:
             if following is None or screen_identity(following.text) != tally.identity:
                 if (
                     tally.pressed
+                    and (
+                        following is not None or screen_identity(observation.text) != tally.identity
+                    )
                     and observation.state not in SCREEN_UNSETTLED
                     and observation.reason != SCREEN_KEY_UNCERTAIN
                 ):

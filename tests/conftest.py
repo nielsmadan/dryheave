@@ -1327,6 +1327,7 @@ class ClaudeQuestionUI:
 
 
 FIX_SCOPE = Path(__file__).parent.joinpath("fixtures/claude-2.1.296-fix-scope.txt").read_text()
+QUESTION_MENU = Path(__file__).parent.joinpath("fixtures/claude-2.1.355-question.txt").read_text()
 CHANNEL = (
     " Which release channel?\n\n"
     "\u276f 1. Stable\n  2. Beta\n  3. Nightly\n  4. Type something.\n\n  5. Chat about this\n\n"
@@ -1340,8 +1341,10 @@ EDIT_PERMISSION = (
     "  2. Yes, allow all edits during this session (shift+tab)\n"
     "  3. No, and tell Claude what to do differently (esc)\n"
 )
-SCREEN_OPTION = re.compile(r"(?P<marker>[\u276f ]) (?P<number>\d+)\. (?P<label>.+)")
-TEXT_ROW = "Type something."
+SCREEN_OPTION = re.compile(
+    r"(?P<indent>(?:  )?)(?P<marker>[\u276f ]) (?P<number>\d+)\. (?P<label>.+)"
+)
+TEXT_ROWS = {"Type something.", "Type something else"}
 
 
 class ScreenUI:
@@ -1350,6 +1353,7 @@ class ScreenUI:
         matches = [(index, SCREEN_OPTION.fullmatch(line)) for index, line in enumerate(self.lines)]
         self.rows = [index for index, match in matches if match]
         self.labels = [match["label"] for _, match in matches if match]
+        self.indents = [match["indent"] for _, match in matches if match]
         self.focus = 0
         self.typed = ""
         self.answer: str | None = None
@@ -1368,22 +1372,25 @@ class ScreenUI:
             self.press("Enter")
         elif key == "Enter":
             label = self.labels[self.focus]
-            if label == TEXT_ROW:
+            if label in TEXT_ROWS:
                 self.answer = self.typed or None
             else:
                 self.answer = label
 
     def type(self, text: str) -> None:
-        if self.open and self.labels[self.focus] == TEXT_ROW:
+        if self.open and self.labels[self.focus] in TEXT_ROWS:
             self.typed += text
 
     def render(self) -> str:
         lines = list(self.lines)
         for position, index in enumerate(self.rows):
             label = self.labels[position]
-            shown = self.typed if label == TEXT_ROW and self.typed else label
+            shown = self.typed if label in TEXT_ROWS and self.typed else label
             marker = "\u276f" if position == self.focus else " "
-            lines[index] = f"{marker} {position + 1}. {shown}"
+            row = f"{self.indents[position]}{marker} {position + 1}. "
+            lines[index] = textwrap.fill(
+                shown, 100, initial_indent=row, subsequent_indent=" " * len(row)
+            )
         return "\n".join(lines)
 
     def screen(self) -> Screen:

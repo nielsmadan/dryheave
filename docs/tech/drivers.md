@@ -272,11 +272,12 @@ screen)` is true only when all of these hold:
   and the screen is not a Claude question `question_dialog` parses.
 - `question_chrome(agent, text)` finds the agent's own question-tool chrome:
   - Claude (AskUserQuestion): a row reading "Type something.", "Type something" (the
-    multi-select placeholder) or "Chat about this" among the last six visible
+    multi-select placeholder), "Type something else" (2.1.355) or "Chat about this" among the last six visible
     lines, compared after normalisation and with any highlight marker, number,
     checkbox and indentation removed, with no other numbered option row below the
     last such row (so agent text printed above a short permission prompt never
-    qualifies); or its "Submit answers" row there under a "Review your answers" title.
+    qualifies); its "Submit answers" row there under a "Review your answers" title; or the
+    2.1.355 question menu described below.
   - Codex (`request_user_input`, wording from the 0.162.1 binary): a
     `Question N/M` header line, and in the last two visible lines a footer with a
     `<key> to submit answer` or `<key> to submit all` hint.
@@ -299,7 +300,13 @@ complete list of permission wording. Anchored approval, trust, startup, auth and
 disabled-input screens never qualify. The live Claude 2.1.296 question in
 `tests/fixtures/claude-2.1.296-fix-scope.txt` qualifies: its `☐` tab line sits
 one column right of the question body, which `question_dialog` rejects, and it
-shows the "Type something." and "Chat about this" rows.
+shows the "Type something." and "Chat about this" rows. The 2.1.355 question menu
+(`claude-2.1.355-question.txt`) also qualifies: its footer and missing "Chat about
+this" row do not fit `question_dialog`. Typed text replaces its "Type something else"
+row, so an `Ask · …` title directly under the last rule, a `│` question line and a
+footer reading "enter to … esc to cancel" count as chrome too. No typed text has been
+seen live in this menu. Its "Do you want to proceed?"
+prompt, with the footer `tab to amend · esc to cancel`, is `approval`.
 
 `DriverSession.screen()` returns the current screen when it qualifies, else `None`.
 A screen that `composer_ready()` classifies as the composer (a Claude `❯` row

@@ -13,6 +13,7 @@ from conftest import (
     FIX_SCOPE,
     FIXED_GREETING,
     HOST,
+    QUESTION_MENU,
     AskedQuestion,
     ClaudeQuestionUI,
     ScreenUI,
@@ -2370,21 +2371,49 @@ def test_a_screen_is_answered_one_key_at_a_time_guided_by_the_follow_up_hint(
 
 
 @pytest.mark.integration
-def test_free_text_is_typed_into_a_screen_then_submitted(store, benchmark, monkeypatch):
+@pytest.mark.parametrize(
+    ("template", "seen", "key"),
+    [
+        (FIX_SCOPE, "Apply fixes for the Should Fix findings?", "3"),
+        (QUESTION_MENU, "Which punctuation should the greeting use?", "5"),
+    ],
+    ids=["2.1.296", "2.1.355"],
+)
+def test_wrapped_free_text_is_typed_into_a_screen_then_submitted_once(
+    store, benchmark, monkeypatch, template, seen, key
+):
+    text = "Only fix the prefix bug, " + "and leave every other finding as it is, " * 4 + "please"
+    draft = claude_draft(
+        store,
+        benchmark,
+        screen_step(screen_reply(key=key, target=text), seen),
+        screen_step(screen_reply(text=text, target=text), seen),
+        screen_step(screen_reply(key="Enter", target=text), seen),
+        *benchmark.simulated_user.script,
+    )
+    ui = ScreenUI(template)
+    capture, terminal, _ = run_screen(store, draft, monkeypatch, ui)
+    assert capture.stop_reason == "simulated_user_stop"
+    assert (terminal.keys, terminal.typed, ui.answer) == ([key, "Enter"], [text], text)
+    assert capture.feedback == answered_dialogs(capture)
+
+
+@pytest.mark.integration
+def test_a_screen_that_stops_being_answerable_while_open_is_not_recorded_as_answered(
+    store, benchmark, monkeypatch
+):
     text = "Only fix the prefix bug"
     draft = claude_draft(
         store,
         benchmark,
         screen_step(screen_reply(key="3", target=text)),
         screen_step(screen_reply(text=text, target=text)),
-        screen_step(screen_reply(key="Enter", target=text)),
-        *benchmark.simulated_user.script,
     )
-    ui = ScreenUI(FIX_SCOPE)
+    ui = ScreenUI("\n".join(line for line in FIX_SCOPE.split("\n") if "Chat about" not in line))
     capture, terminal, _ = run_screen(store, draft, monkeypatch, ui)
-    assert capture.stop_reason == "simulated_user_stop"
-    assert (terminal.keys, terminal.typed, ui.answer) == (["3", "Enter"], [text], text)
-    assert capture.feedback == answered_dialogs(capture)
+    assert (terminal.typed, ui.answer) == ([text], None)
+    assert capture.stop_reason == "needs_input"
+    assert capture.feedback is None
 
 
 class BusyUI(ScreenUI):
