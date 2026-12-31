@@ -527,6 +527,20 @@ STARTUP_TRUST = f"""
 
  Enter to confirm \u00b7 Esc to cancel
 """
+STARTUP_REPOSITORY_TRUST = f"""
+{RULE}
+ Trust this repository?
+
+ /tmp/project
+
+ An earlier Yes doesn't cover it.
+ Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+
+ \u276f No, continue without trusting the repository
+   Yes, I trust this repository
+
+ enter to confirm \u00b7 esc to cancel
+"""
 STARTUP_IMPORTS = f"""
  {RULE}
  Allow external CLAUDE.md file imports?
@@ -540,7 +554,7 @@ STARTUP_IMPORTS = f"""
 """
 
 
-@pytest.mark.parametrize("text", [STARTUP_TRUST, STARTUP_IMPORTS])
+@pytest.mark.parametrize("text", [STARTUP_TRUST, STARTUP_REPOSITORY_TRUST, STARTUP_IMPORTS])
 def test_unnumbered_startup_prompts_need_operator_policy_and_are_not_questions(text):
     screen = Screen(text=text, exited=None)
     assert parse(text) is None

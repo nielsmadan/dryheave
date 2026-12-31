@@ -12,6 +12,7 @@ from conftest import (
     put_changed,
     with_follow_ups,
 )
+from dryheave.attempt_layout import WORKSPACE
 from dryheave.bench_models import ScoringConfig
 from dryheave.bench_run import (
     attempt_progress_lines,
@@ -40,6 +41,7 @@ from dryheave.report_models import (
     MetricSummary,
     RunReport,
 )
+from dryheave.repositories import Git, SnapshotLimits, create_empty_repository
 from dryheave.result_models import (
     CriterionResult,
     Grading,
@@ -608,6 +610,7 @@ def _launch_check(  # noqa: PLR0913
     environment=None,
     runtime_files=(),
     linked=None,
+    real_repository=False,
 ):
     from contextlib import nullcontext
     from types import SimpleNamespace
@@ -652,6 +655,10 @@ def _launch_check(  # noqa: PLR0913
         return plan
 
     monkeypatch.setattr(bench_run, "materialize_profile", materialize)
+    if not real_repository:
+        monkeypatch.setattr(
+            bench_run, "create_empty_repository", lambda root: root.mkdir(parents=True)
+        )
     if not runtime_files:
         monkeypatch.setattr(bench_run, "RuntimeBindings", lambda *args: nullcontext())
     monkeypatch.setattr(bench_run, "launch_environment", lambda *args: {})
@@ -802,6 +809,23 @@ def test_launch_check_types_follow_up_commands_into_codex_as_skill_mentions(
         "$release-notes",
     ]
     assert (terminal.clears, terminal.enters, terminal.typed) == (4, 0, "")
+
+
+@pytest.mark.integration
+def test_launch_check_workspace_is_a_repository_apart_from_the_one_around_it(
+    store, tmp_path, monkeypatch
+):
+    create_empty_repository(tmp_path)
+    _launch_check(
+        store,
+        tmp_path,
+        monkeypatch,
+        partial(_MenuTerminal, commands=()),
+        real_repository=True,
+    )
+    workspace = tmp_path / "checks" / ("a" * 12) / WORKSPACE
+    top = Git(workspace, SnapshotLimits()).run("rev-parse", "--show-toplevel").stdout
+    assert Path(top.decode().strip()) == workspace.resolve()
 
 
 def test_launch_check_skips_slash_probing_when_follow_ups_are_off(store, tmp_path, monkeypatch):
