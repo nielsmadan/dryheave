@@ -1235,6 +1235,13 @@ def test_unparsed_question_tool_screens_remain_answerable(name):
     )
 
 
+@pytest.mark.parametrize("tab", ["Colour", "Days"])
+def test_a_menu_review_with_an_unticked_tab_is_not_answerable(tab):
+    screen = Screen(text=MENU_REVIEW.replace(f"{tab} \u2714", tab), exited=None, cursor={})
+    assert question_dialog(screen).kind == "review"
+    assert not answerable_screen(AgentKind.CLAUDE, screen)
+
+
 def test_a_parsed_review_screen_is_answerable():
     screen = Screen(text=REVIEW_SCREEN, exited=None, cursor={"x": 0, "y": 0})
     assert (question_dialog(screen).kind, answerable_screen(AgentKind.CLAUDE, screen)) == (
@@ -1411,3 +1418,114 @@ def test_a_bare_allow_option_is_never_pressed(key):
 )
 def test_delivered_prompt_turns_slash_commands_into_codex_skill_mentions(prompt, agent, expected):
     assert delivered_prompt(agent, prompt) == expected
+
+
+ITEMS = ("Rope", "Lamp", "Map")
+EMPTY_TEXT = "Type something else"
+
+
+@pytest.mark.parametrize(
+    ("name", "ticked", "text", "focused"),
+    [
+        ("option-focused", (), (EMPTY_TEXT, False), 0),
+        ("text-focused", ("Lamp",), (EMPTY_TEXT, False), 3),
+        ("submit-focused", ("Lamp",), (EMPTY_TEXT, False), 4),
+        ("blank-text-ticked", ("Lamp",), ("", True), 3),
+        ("blank-ticked-submit-focused", ("Lamp",), ("", True), 4),
+    ],
+)
+def test_a_recorded_single_checkbox_question_is_parsed(name, ticked, text, focused):
+    label, checked = text
+    assert parse(claude_fixture(f"2.1.355-single-boxes-{name}").text) == QuestionDialog(
+        kind="question",
+        question="Which items belong in the packing list in README.md? (Select all that apply.)",
+        rows=(
+            *(DialogRow(kind="option", label=item, checked=item in ticked) for item in ITEMS),
+            DialogRow(kind="text", label=label, checked=checked),
+            DialogRow(kind="submit", label="Submit"),
+        ),
+        focused=focused,
+        multi_select=True,
+    )
+
+
+SINGLE_BOXES = claude_fixture("2.1.355-single-boxes-option-focused").text
+SINGLE_BLANK = claude_fixture("2.1.355-single-boxes-blank-text-ticked").text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        SINGLE_BOXES.replace("space to toggle", "\u2190/\u2192 to switch \u00b7 space to toggle"),
+        SINGLE_BOXES.replace("       Submit\n", "       Next\n"),
+        SINGLE_BOXES.replace("       Submit\n", ""),
+        SINGLE_BOXES.replace("2. [ ] Lamp", "2. Lamp"),
+        SINGLE_BOXES.replace("2. [ ] Lamp", "2. [\u2714]"),
+        SINGLE_BOXES.replace("2. [ ] Lamp", "2. [ ] Yes, and don't ask again"),
+        SINGLE_BOXES.replace("Which items", "Do you want to proceed? Which items"),
+        SINGLE_BLANK.replace("4. [\u2714]", "4. [ ]"),
+        BOXES_NEXT.replace("5. [ ] Type something else", "5. [\u2714]"),
+    ],
+    ids=[
+        "tabbed-footer",
+        "next-row",
+        "no-submit-row",
+        "one-row-without-box",
+        "blank-option",
+        "permission-option",
+        "permission-question",
+        "blank-unticked-text",
+        "blank-text-below-tabs",
+    ],
+)
+def test_screens_that_do_not_fit_the_single_checkbox_menu_are_not_parsed(text):
+    assert text not in {SINGLE_BOXES, SINGLE_BLANK, BOXES_NEXT}
+    assert parse(text) is None
+
+
+MENU_REVIEW = claude_fixture("2.1.355-review").text
+
+
+@pytest.mark.parametrize(
+    ("text", "complete"),
+    [
+        (MENU_REVIEW, True),
+        (MENU_REVIEW.replace("Days \u2714", "Days"), False),
+        (MENU_REVIEW.replace("Colour \u2714", "Colour"), False),
+    ],
+    ids=["recorded", "last-tab-without-tick", "first-tab-without-tick"],
+)
+def test_the_menu_review_is_complete_only_with_a_tick_on_every_tab(text, complete):
+    found = parse(text)
+    assert (found.kind, found.options, found.focused, found.complete) == (
+        "review",
+        ("Submit answers", "Cancel"),
+        0,
+        complete,
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        MENU_REVIEW.replace("  Days:    Tuesday, Thursday\n", ""),
+        MENU_REVIEW.replace("  Days:    Tuesday, Thursday", "  Days:"),
+        MENU_REVIEW.replace("  Days:  ", "  Weeks: "),
+        MENU_REVIEW.replace("2. Cancel", "2. Back"),
+        MENU_REVIEW.replace("\u276f 1.", "  1.").replace("  2.", "\u276f 2."),
+        MENU_REVIEW.replace("enter to select", "enter to confirm"),
+        MENU_REVIEW.replace("Colour:  Blue", "Colour:  Allow this command?"),
+    ],
+    ids=[
+        "answer-missing",
+        "answer-empty",
+        "other-name",
+        "other-row",
+        "cancel-focused",
+        "other-footer",
+        "permission-wording",
+    ],
+)
+def test_screens_that_do_not_fit_the_menu_review_are_not_parsed(text):
+    assert text != MENU_REVIEW
+    assert parse(text) is None

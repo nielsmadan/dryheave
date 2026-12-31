@@ -425,9 +425,12 @@ most recent follow-up before the current position. The dialogue ends with the
 turn's user prompt. The dialog instruction asks for `choices` with exact option
 labels (one for single select, one or more for multi-select), or free single-line
 `text` with no choices when `allows_text` is set and nothing fits. A reply may then
-carry choices without text. A decision that does not fit the dialog is recorded as
-a failed call with error `invalid_dialog_answer` and retried once; a second failure
-stops with `needs_input`. A plain reply with empty text is likewise a failed
+carry choices without text. The output schema of Claude and Codex roles offers only `reply` here. If `choices` still
+arrive with `stop`, they are the answer, unless `stop_kind` is `declined`. A decision
+that does not fit the dialog is recorded as a failed call with error
+`invalid_dialog_answer: <cause>`, which the transcript shows, and retried once with the
+cause in `correction`; a second failure stops with `needs_input`. Older runs hold
+`invalid_dialog_answer` without a cause. A plain reply with empty text is likewise a failed
 `empty_reply` call. The driver applies a valid answer and the same turn continues;
 a dialog it cannot parse or cannot verify on screen stops with `needs_input`.
 
@@ -449,7 +452,8 @@ request with `SimulatedUserInput.screen` (the raw screen, trailing whitespace tr
 when the request exceeds `max_input_bytes` only the bottom lines that fit are
 kept), the voice, the dialogue so far and the same `if_asked` as a selection
 dialog, under `SCREEN_INSTRUCTION`. Only these requests carry the screen fields in
-the Codex/Claude output schema; other requests keep their schema and bytes. The
+the Codex/Claude output schema; a selection dialog's schema is narrowed as described
+above, and other requests keep their schema and bytes. The
 decision returns `screen_kind` (`question`, `approval` or `busy`), for a question
 exactly one `screen_action` (`{"key": ...}` or `{"text": ...}`, no control
 characters, no leading `/`, `!` or `$`, at most 2000 characters) and `screen_target`

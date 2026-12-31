@@ -241,7 +241,8 @@ DIALOG = (
     "user would, guided by if_asked when present. Do not stop: reply with choices holding the "
     "exact labels of the options you pick, exactly one unless multi_select is true, then "
     "one or more, and leave text empty. When allows_text is true and no option fits, leave "
-    "choices empty and give a short single-line answer in text instead. "
+    "choices empty and give a short single-line answer in text instead. When correction is "
+    "present it says why your previous answer was rejected; follow it. "
 )
 SCREEN = (
     "The assistant's terminal shows the screen in screen, waiting for input the harness could "
@@ -268,8 +269,9 @@ SIMULATED_USER_PROTOCOL = (
     "otherwise done, and leave choices empty. " + PROTOCOL_LIMITS
 )
 DIALOG_PROTOCOL = (
-    PROTOCOL_RULES + "Return only a reply JSON object with text, criterion_ids, reason, stop_kind "
-    "and choices, with stop_kind done. " + PROTOCOL_LIMITS
+    PROTOCOL_RULES
+    + "Return only a JSON object with action, text, criterion_ids, reason, stop_kind "
+    "and choices, with action reply and stop_kind done. " + PROTOCOL_LIMITS
 )
 SCREEN_PROTOCOL = (
     PROTOCOL_RULES

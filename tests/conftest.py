@@ -1423,6 +1423,12 @@ MENU_KEYS = "\u2191/\u2193 to navigate \u00b7 enter to confirm \u00b7 esc to can
 UNSEEN_REVIEW = f"  Everything answered\n  \u276f Send\n    Back\n\n  {MENU_KEYS}"
 
 
+RECORDED_REVIEW = (
+    "\n  \u276f 1. Submit answers\n    2. Cancel\n\n  \u2191/\u2193 to navigate"
+    " \u00b7 \u2190/\u2192 to switch \u00b7 enter to select \u00b7 esc to cancel"
+)
+
+
 @dataclass(frozen=True)
 class MenuQuestion:
     tab: str
@@ -1488,6 +1494,16 @@ class TabbedMenuUI:
         head = ["\u2500" * 120, self.title(), ""]
         if self.index == len(self.questions):
             last = self.last or ""
+            if last == RECORDED_REVIEW:
+                last = "\n".join(
+                    [
+                        *(
+                            f"  {item.tab}:  {given}"
+                            for item, given in zip(self.questions, self.answers, strict=True)
+                        ),
+                        RECORDED_REVIEW,
+                    ]
+                )
             if self.focus:
                 last = last.replace("\u276f Send\n    Back", "  Send\n  \u276f Back")
             return "\n".join([*head, last])
@@ -1517,6 +1533,30 @@ class TabbedMenuUI:
 
     def screen(self) -> Screen:
         return Screen(text=self.render(), exited=None, cursor={"x": 0, "y": 0})
+
+
+class SingleBoxesUI(TabbedMenuUI):
+    def title(self) -> str:
+        if self.index == len(self.questions):
+            return super().title()
+        return f"  Ask \u00b7 {self.questions[self.index].tab}"
+
+    def press(self, key: str) -> None:
+        if self.index == 0 and key == "Space" and self.focus == self.text_row and not self.typed:
+            self.ticked ^= {self.focus}
+        else:
+            super().press(key)
+
+    def render(self) -> str:
+        text = super().render()
+        if self.index < len(self.questions):
+            text = text.replace("    Next\n", "    Submit\n")
+            if self.text_row in self.ticked and not self.typed:
+                text = text.replace("[\u2714] Type something else", "[\u2714]")
+        return text
+
+    def footer(self) -> str:
+        return super().footer().replace("\u2190/\u2192 to switch \u00b7 ", "")
 
 
 @dataclass(frozen=True)

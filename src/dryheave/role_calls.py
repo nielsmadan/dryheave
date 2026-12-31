@@ -198,7 +198,7 @@ def screen_answer(decision: SimulatedUserDecision) -> bool:
     return decision.screen_kind is not None and decision.screen_action is None
 
 
-def decision_schema(*, screen: bool) -> dict[str, JsonValue]:
+def decision_schema(*, screen: bool, dialog: bool = False) -> dict[str, JsonValue]:
     schema = role_schema(SimulatedUserDecision)
     if screen:
         return schema
@@ -207,26 +207,41 @@ def decision_schema(*, screen: bool) -> dict[str, JsonValue]:
         raise InputError("Simulated user decision schema has no properties.")
     for name in SCREEN_FIELDS:
         properties.pop(name, None)
+    if dialog:
+        for name, only in (("action", "reply"), ("stop_kind", "done")):
+            properties[name] = {"enum": [only], "type": "string"}
     schema["required"] = list(properties)
     schema.pop("$defs", None)
     return schema
 
 
+def dialog_problem(dialog: DialogPrompt, decision: SimulatedUserDecision) -> str | None:
+    choices, text = decision.choices, decision.text.strip()
+    problems = (
+        (
+            decision.action == "stop" and decision.stop_kind == "declined",
+            "it declined the question",
+        ),
+        (decision.action == "stop", "it stopped without choosing"),
+        (not choices and not text, "it has neither choices nor text"),
+        (len(set(choices)) != len(choices), "it names an option twice"),
+        (not set(choices) <= set(dialog.options), "a choice is not an exact option label"),
+        (bool(text) and not dialog.allows_text, "the dialog takes no text"),
+        ("\n" in text, "the text has more than one line"),
+        (
+            not dialog.multi_select and len(choices) + bool(text) > 1,
+            "the dialog takes exactly one answer",
+        ),
+    )
+    return next((problem for found, problem in problems if found), None)
+
+
 def dialog_selection(
     dialog: DialogPrompt, decision: SimulatedUserDecision
 ) -> DialogSelection | None:
-    choices, text = decision.choices, decision.text.strip()
-    if (
-        decision.action != "reply"
-        or len(set(choices)) != len(choices)
-        or not set(choices) <= set(dialog.options)
-        or (text and (not dialog.allows_text or "\n" in text))
-    ):
+    if dialog_problem(dialog, decision) is not None:
         return None
-    single = (len(choices) == 1 and not text) or (not choices and bool(text))
-    if not (bool(choices or text) if dialog.multi_select else single):
-        return None
-    return DialogSelection(choices=choices, text=text or None)
+    return DialogSelection(choices=decision.choices, text=decision.text.strip() or None)
 
 
 def _truncate_rationale(rationale: str, limit: int) -> str:
@@ -348,8 +363,15 @@ def role_environment(recipe: RoleRecipe, inherited: Mapping[str, str]) -> dict[s
     return selected
 
 
-def native_decision(content: bytes) -> SimulatedUserDecision:
+def dialog_reply(value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    chosen = value.get("choices") and value.get("stop_kind") != "declined"
+    return {**value, "action": "reply"} if chosen else value
+
+
+def native_decision(content: bytes, *, dialog: bool = False) -> SimulatedUserDecision:
     value = parse_json(content)
+    if dialog:
+        value = dialog_reply(value)
     if value.get("action") == "stop":
         value = {**value, "text": ""}
     elif value.get("action") == "reply":
@@ -438,8 +460,17 @@ def invoke_role(
             response = _scripted(recipe, request, context.index)
         else:
             response = _native(
-                recipe, content, artifacts, context, screen=request.screen is not None
+                recipe,
+                content,
+                artifacts,
+                context,
+                screen=request.screen is not None,
+                dialog=request.dialog is not None,
             )
+        if request.dialog is not None:
+            value = dialog_reply(response.decision.model_dump(mode="json"))
+            decision = parse_model(canonical_json(value), SimulatedUserDecision)
+            response = response.model_copy(update={"decision": decision})
         if time.monotonic() > context.deadline or context.cancelled.is_set():
             raise InputError("Role exhausted the overall agent deadline or was cancelled.")
         if not set(response.decision.criterion_ids) <= {
@@ -520,10 +551,11 @@ def _native(
     context: CallContext,
     *,
     screen: bool = False,
+    dialog: bool = False,
 ) -> RoleResponse:
     root = artifacts.root
     if recipe.kind in {"codex", "claude"}:
-        schema = decision_schema(screen=screen)
+        schema = decision_schema(screen=screen, dialog=dialog)
         atomic_write(
             root / "schema.json",
             canonical_json(schema),
@@ -542,12 +574,13 @@ def _native(
     if result.returncode or result.outcome != "exited":
         raise InputError("Role command did not complete successfully.")
     if recipe.kind == "claude":
-        response = native_decision(claude_payload(result.stdout))
+        response = native_decision(claude_payload(result.stdout), dialog=dialog)
         observation = claude_observation(result.stdout)
         return RoleResponse(decision=response, **observation.model_dump())
     if recipe.kind == "codex":
         response = native_decision(
-            read_bytes(root / "response.json", limit=recipe.budget.max_output_bytes)
+            read_bytes(root / "response.json", limit=recipe.budget.max_output_bytes),
+            dialog=dialog,
         )
         return RoleResponse(
             decision=response,

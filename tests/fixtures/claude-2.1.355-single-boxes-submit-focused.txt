@@ -1,0 +1,14 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Packing list
+
+  Which items belong in the packing list in README.md? (Select all that apply.)
+    1. [ ] Rope
+           Add Rope to the packing list
+    2. [✔] Lamp
+           Add Lamp to the packing list
+    3. [ ] Map
+           Add Map to the packing list
+    4. [ ] Type something else
+  ❯    Submit
+
+  ↑/↓ to navigate · enter to confirm · esc to cancel
