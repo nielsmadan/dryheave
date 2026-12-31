@@ -229,6 +229,15 @@ single-select question whose options carry previews renders side by side: a
 an unnumbered `Chat about this` row and `n to add notes` in the footer. Options
 are read from the left column only, wrapped labels are joined, and the preview
 pane is ignored. Anything that does not fit stays unrecognized. The
+2.1.355 question menu, recorded live, is matched separately and exactly: a rule at
+the left edge, `Ask · <header>`, a blank line, `│` question lines, numbered options
+with indented descriptions, a last row `Type something else` that shows typed text in
+its place, a blank line and one of two footers as the last line: `… enter to select …`
+while an option is focused, `… enter to submit …` while the text row is, with or
+without a `ctrl+g to edit in <editor>` hint. Focus and footer must agree. Text wrapped
+below the text row is joined; that form has not been seen live. A header that looks like
+several questions, checkboxes, scroll arrows or permission wording outside the typed
+text make it unparsed. The
 final "Review your answers" screen parses as a `review` dialog with
 `Submit answers`/`Cancel` rows.
 
@@ -238,8 +247,8 @@ on the question it was given:
 
 - Single select: Up/Down until the screen shows the highlight on the chosen
   row, then Enter.
-- Free text: move to the `Type something` row, type the single line and wait
-  for the row to show it, then Enter.
+- Free text: move to the `Type something` (or `Type something else`) row, type the
+  single line and wait for the row to show it, then Enter.
 - Multi-select: Space on each row whose checkbox differs from the choices,
   waiting for each toggle, then move to the `Submit`/`Next` row and press Enter.
 
@@ -249,7 +258,8 @@ does not show it, nothing more is sent and the call returns `unsupported`
 the question to change. A following question returns `structured_input`, so
 several questions are answered one at a time. A review screen is submitted only
 when it reports every question answered. Closure must be seen on two
-consecutive screens. The turn is then observed as usual through
+consecutive screens, and a 2.1.355 menu that still asks the same question counts as
+open even when it no longer parses. The turn is then observed as usual through
 `reconcile(wait=True)`. `session.answered` counts verified answers. Keys go
 through `Terminal.press`, which accepts only `Up`, `Down`, `Space`, `Enter` and
 the digits `1`-`9`, and sends them as tui-test key presses (verified against
@@ -300,13 +310,11 @@ complete list of permission wording. Anchored approval, trust, startup, auth and
 disabled-input screens never qualify. The live Claude 2.1.296 question in
 `tests/fixtures/claude-2.1.296-fix-scope.txt` qualifies: its `☐` tab line sits
 one column right of the question body, which `question_dialog` rejects, and it
-shows the "Type something." and "Chat about this" rows. The 2.1.355 question menu
-(`claude-2.1.355-question.txt`) also qualifies: its footer and missing "Chat about
-this" row do not fit `question_dialog`. Typed text replaces its "Type something else"
-row, so an `Ask · …` title directly under the last rule, a `│` question line and a
-footer reading "enter to … esc to cancel" count as chrome too. No typed text has been
-seen live in this menu. Its "Do you want to proceed?"
-prompt, with the footer `tab to amend · esc to cancel`, is `approval`.
+shows the "Type something." and "Chat about this" rows. A 2.1.355 question menu
+that `question_dialog` does not parse also qualifies. Typed text replaces its
+"Type something else" row, so an `Ask · …` title directly under the last rule, a `│` question line and a
+footer reading "enter to … esc to cancel" count as chrome too. The same version's
+"Do you want to proceed?" prompt, with the footer `tab to amend · esc to cancel`, is `approval`.
 
 `DriverSession.screen()` returns the current screen when it qualifies, else `None`.
 A screen that `composer_ready()` classifies as the composer (a Claude `❯` row

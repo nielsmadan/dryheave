@@ -19,6 +19,7 @@ from dryheave.drivers.dialogs import (
     dialog,
     escalation,
     footer,
+    menu_asks,
     permission_like,
     question_dialog,
     screen_lines,
@@ -643,8 +644,10 @@ class DriverSession:
         deadline = min(self.deadline, time.monotonic() + self.limits.command_seconds)
         while not self.cancelled.is_set() and self.polls < self.limits.max_polls:
             self.polls += 1
-            found = question_dialog(self.terminal.state())
-            closed = closed + 1 if found is None else 0
+            screen = self.terminal.state()
+            found = question_dialog(screen)
+            still_open = found is not None or menu_asks(screen, asked.question)
+            closed = 0 if still_open else closed + 1
             if found is not None and not same_question(found, asked):
                 return True, found
             if closed >= CLOSED_POLLS:

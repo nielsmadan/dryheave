@@ -1328,6 +1328,14 @@ class ClaudeQuestionUI:
 
 FIX_SCOPE = Path(__file__).parent.joinpath("fixtures/claude-2.1.296-fix-scope.txt").read_text()
 QUESTION_MENU = Path(__file__).parent.joinpath("fixtures/claude-2.1.355-question.txt").read_text()
+NAME_MENU = (
+    Path(__file__).parent.joinpath("fixtures/claude-2.1.355-question-text-row.txt").read_text()
+)
+SELECT_FOOTER = "enter to select \u00b7 esc"
+SUBMIT_FOOTER = "enter to submit \u00b7 ctrl+g to edit in Vim \u00b7 esc"
+UNPARSED_MENU = QUESTION_MENU.replace(
+    "Ask \u00b7 Punctuation", "Ask \u00b7 Punctuation \u00b7 Tone"
+)
 CHANNEL = (
     " Which release channel?\n\n"
     "\u276f 1. Stable\n  2. Beta\n  3. Nightly\n  4. Type something.\n\n  5. Chat about this\n\n"
@@ -1395,6 +1403,17 @@ class ScreenUI:
 
     def screen(self) -> Screen:
         return Screen(text=self.render(), exited=None, cursor={"x": 0, "y": 0})
+
+
+class MenuUI(ScreenUI):
+    def __init__(self, template: str, submit_footer: str = SUBMIT_FOOTER) -> None:
+        super().__init__(template)
+        self.submit_footer = submit_footer
+
+    def render(self) -> str:
+        text = super().render()
+        typing = self.labels[self.focus] in TEXT_ROWS
+        return text.replace(SELECT_FOOTER, self.submit_footer) if typing else text
 
 
 @dataclass(frozen=True)
