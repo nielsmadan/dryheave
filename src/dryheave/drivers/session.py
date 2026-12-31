@@ -20,6 +20,7 @@ from dryheave.drivers.dialogs import (
     escalation,
     footer,
     menu_asks,
+    menu_unparsed,
     permission_like,
     question_dialog,
     screen_lines,
@@ -557,13 +558,15 @@ class DriverSession:
             return None
         target = " ".join(text.split())
 
-        def settled(found: QuestionDialog) -> bool:
+        def shown(found: QuestionDialog) -> bool:
             return (
                 same_question(found, asked)
                 and found.focused == index
                 and " ".join(found.rows[index].label.split()) == target
-                and found.rows[index].checked in {None, True}
             )
+
+        def settled(found: QuestionDialog) -> bool:
+            return shown(found) and found.rows[index].checked in {None, True}
 
         for attempt in range(2):
             if attempt:
@@ -573,6 +576,9 @@ class DriverSession:
             found = self._await(settled)
             if found is not None:
                 return found
+            unticked = question_dialog(self.terminal.state())
+            if unticked is not None and shown(unticked) and not settled(unticked):
+                return self._key("Enter", settled)
         return None
 
     def _focus(
@@ -629,6 +635,8 @@ class DriverSession:
             advanced = advanced and outcome is None
         if not advanced:
             return self._dialog_stop("The question dialog did not advance after its answer.")
+        if outcome is None and asked.tabbed and menu_unparsed(self.terminal.state()):
+            return self.reconcile(wait=True)
         self.answered += 1
         self.artifacts.record("dialog-answered", {"question": asked.question})
         if outcome is not None:
@@ -652,9 +660,10 @@ class DriverSession:
                 return True, found
             if closed >= CLOSED_POLLS:
                 return True, None
-            if time.monotonic() >= deadline:
+            until = self.deadline if closed else deadline
+            if time.monotonic() >= until:
                 break
-            self.cancelled.wait(min(self.limits.poll_seconds, max(0, deadline - time.monotonic())))
+            self.cancelled.wait(min(self.limits.poll_seconds, max(0, until - time.monotonic())))
         return False, None
 
     def reconcile(self, *, wait: bool = False) -> Observation:

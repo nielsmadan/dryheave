@@ -11,10 +11,13 @@ from conftest import (
     FIX_SCOPE,
     NAME_MENU,
     UNPARSED_MENU,
+    UNSEEN_REVIEW,
     AskedQuestion,
     ClaudeQuestionUI,
+    MenuQuestion,
     MenuUI,
     ScreenUI,
+    TabbedMenuUI,
 )
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.base import DeliveryUncertain
@@ -1242,6 +1245,109 @@ def test_an_unparsed_question_following_the_menu_is_left_to_the_screen_answers(
         result = session.answer(session.question(), DialogSelection(choices=("Alice",)))
         assert (result.state, result.reason, session.answered) == ("unsupported", UNRECOGNIZED, 1)
         assert (session.question(), session.screen().text) == (None, following.rstrip("\n"))
+
+
+COLOUR = MenuQuestion("Colour", "Which colour?", ("Red", "Green", "Blue"))
+DAYS = MenuQuestion("Days", "Which days?", ("Monday", "Tuesday", "Wednesday"), multi=True)
+
+
+def test_a_one_row_question_in_the_menu_is_answered_with_an_option(tmp_path, driver_plan):
+    template = (Path(__file__).parent / "fixtures/claude-2.1.355-one-row-question.txt").read_text()
+    ui = MenuUI(template)
+    session, terminal = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        result = session.answer(session.question(), DialogSelection(choices=("Blue",)))
+        assert (result.state, session.answered) == ("completed", 1)
+        assert (terminal.keys, ui.answer) == (["Down", "Down", "Enter"], "Blue")
+
+
+@pytest.mark.parametrize(
+    ("ticks", "extra"), [(True, []), (False, ["Enter"])], ids=["typing-ticks", "enter-ticks"]
+)
+def test_tabbed_questions_are_answered_up_to_the_unseen_last_screen(
+    tmp_path, driver_plan, ticks, extra
+):
+    ui = TabbedMenuUI((COLOUR, DAYS), last=UNSEEN_REVIEW, ticks=ticks)
+    session, terminal = asking_session(tmp_path, driver_plan, ui, terminal=ScreenTerminal(ui))
+    with session:
+        first = session.answer(session.question(), DialogSelection(choices=("Green",)))
+        assert (first.state, session.answered) == ("structured_input", 1)
+        second = session.answer(
+            session.question(), DialogSelection(choices=("Tuesday",), text="Sunday")
+        )
+        assert ui.answers == ["Green", "Tuesday, Sunday"]
+        assert terminal.keys == [
+            *("Down", "Enter"),
+            *("Down", "Space", "Down", "Down", *extra, "Down", "Enter"),
+        ]
+        assert (second.state, second.reason, session.answered) == ("unsupported", UNRECOGNIZED, 1)
+        assert session.screen().text == ui.render()
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Ask  Colour \u2714   Submit",
+        "Ask  Colour \u2714   Submit \u2714",
+        "Ask  Colour   Submit",
+        "Ask  Colour \u2714   Review",
+        "Ask \u00b7 Review",
+    ],
+)
+def test_an_answer_is_not_counted_while_an_unseen_last_screen_is_open(tmp_path, driver_plan, title):
+    ui = TabbedMenuUI((COLOUR,), last=UNSEEN_REVIEW)
+    session, _ = asking_session(tmp_path, driver_plan, ui, terminal=ScreenTerminal(ui))
+    with session:
+        asked = session.question()
+        ui.title = lambda: f"  {title}" if ui.answers else "  Ask  Colour   Submit"
+        result = session.answer(asked, DialogSelection(choices=("Red",)))
+        assert (result.reason, ui.answers, session.answered) == (UNRECOGNIZED, ["Red"], 0)
+
+
+def test_an_unseen_last_screen_without_known_keys_stops_with_a_reason(tmp_path, driver_plan):
+    ui = TabbedMenuUI((COLOUR,), last="  Everything answered\n\n  y to send")
+    session, _ = asking_session(tmp_path, driver_plan, ui, terminal=ScreenTerminal(ui))
+    with session:
+        result = session.answer(session.question(), DialogSelection(choices=("Red",)))
+        assert (result.state, result.reason, session.answered) == ("unsupported", UNRECOGNIZED, 0)
+        assert (session.question(), session.screen()) == (None, None)
+
+
+class SlowCloseTerminal(QuestionTerminal):
+    def __init__(self, ui, following):
+        super().__init__(ui)
+        self.following = list(following)
+
+    def state(self):
+        if not self.ui.open and self.following:
+            time.sleep(0.4)
+            return self.following.pop(0)
+        return super().state()
+
+
+CLOSED = Screen(text="Answered.\n\n\u276f", exited=None)
+
+
+def test_an_answer_first_seen_closed_after_the_wait_is_confirmed_once_more(tmp_path, driver_plan):
+    ui = MenuUI(NAME_MENU)
+    terminal = SlowCloseTerminal(ui, [CLOSED])
+    session, _ = asking_session(tmp_path, driver_plan, ui, terminal=terminal)
+    with session:
+        result = session.answer(session.question(), DialogSelection(choices=("Ada",)))
+        assert (result.state, session.answered) == ("completed", 1)
+
+
+def test_one_closed_screen_after_the_wait_is_no_proof_of_an_answer(tmp_path, driver_plan):
+    ui = MenuUI(NAME_MENU)
+    still_open = Screen(text=NAME_MENU, exited=None)
+    terminal = SlowCloseTerminal(ui, [CLOSED, still_open])
+    session, _ = asking_session(tmp_path, driver_plan, ui, terminal=terminal)
+    with session:
+        result = session.answer(session.question(), DialogSelection(choices=("Ada",)))
+        assert (result.reason, session.answered) == (
+            "The question dialog did not advance after its answer.",
+            0,
+        )
 
 
 def test_free_text_wrapped_across_rows_is_still_confirmed(tmp_path, driver_plan):

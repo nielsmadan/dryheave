@@ -12,8 +12,10 @@ from conftest import (
     UNPARSED_MENU,
     AskedQuestion,
     ClaudeQuestionUI,
+    MenuQuestion,
     MenuUI,
     ScreenUI,
+    TabbedMenuUI,
 )
 from conftest import FIX_SCOPE as FIX_SCOPE_SCREEN
 from dryheave.drivers.dialogs import (
@@ -34,7 +36,7 @@ from dryheave.drivers.dialogs import (
     screen_identity,
     submittable,
 )
-from dryheave.drivers.models import DialogRow, Screen
+from dryheave.drivers.models import DialogRow, QuestionDialog, Screen
 from dryheave.drivers.session import same_question
 from dryheave.models import AgentKind
 
@@ -805,6 +807,135 @@ COMMAND_PERMISSION = (
 )
 def test_screens_that_do_not_fit_the_question_menu_are_not_parsed(text):
     assert parse(text) is None
+
+
+COLOURS = ("Red", "Green", "Blue")
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday")
+DAYS_QUESTION = "Which days belong in README.md? Tick all that apply."
+
+
+@pytest.mark.parametrize(
+    ("name", "question", "options"),
+    [
+        (
+            "one-row-question",
+            "Which colour word should be added as the last line of README.md?",
+            (*COLOURS, "Yellow"),
+        ),
+        ("tabs-first-question", "Which colour word belongs in README.md?", COLOURS),
+    ],
+)
+def test_a_recorded_menu_with_a_one_row_question_is_parsed(name, question, options):
+    found = parse(claude_fixture(f"2.1.355-{name}").text)
+    assert (found.question, found.options, found.focused, found.multi_select) == (
+        question,
+        options,
+        0,
+        False,
+    )
+    assert found.rows[-1] == DialogRow(kind="text", label="Type something else")
+
+
+@pytest.mark.parametrize(
+    ("focus", "ticked", "focused"),
+    [("option", (), 0), ("text", ("Tuesday", "Thursday"), 4), ("next", ("Tuesday", "Thursday"), 5)],
+)
+def test_a_recorded_checkbox_menu_is_parsed_with_its_ticks_and_focus(focus, ticked, focused):
+    found = parse(claude_fixture(f"2.1.355-checkboxes-{focus}-focused").text)
+    assert found == QuestionDialog(
+        kind="question",
+        question=DAYS_QUESTION,
+        rows=(
+            *(DialogRow(kind="option", label=day, checked=day in ticked) for day in DAYS),
+            DialogRow(kind="text", label="Type something else", checked=False),
+            DialogRow(kind="submit", label="Next"),
+        ),
+        focused=focused,
+        multi_select=True,
+        tabbed=True,
+    )
+
+
+def test_a_checkbox_menu_is_the_same_question_and_screen_in_every_state():
+    screens = [
+        claude_fixture(f"2.1.355-checkboxes-{focus}-focused").text
+        for focus in ("option", "text", "next")
+    ]
+    asked = parse(screens[0])
+    assert all(same_question(parse(text), asked) for text in screens)
+    assert len({screen_identity(text) for text in screens}) == 1
+
+
+BOXES = claude_fixture("2.1.355-checkboxes-option-focused").text
+BOXES_NEXT = claude_fixture("2.1.355-checkboxes-next-focused").text
+TABS = claude_fixture("2.1.355-tabs-first-question").text
+
+
+def test_a_tick_on_a_chosen_option_does_not_change_the_question():
+    assert same_question(parse(TABS.replace("1. Red", "1. Red \u2714")), parse(TABS))
+
+
+def test_ticked_text_with_permission_wording_is_still_the_answer():
+    found = parse(BOXES_NEXT.replace("[ ] Type something else", "[\u2714] don't ask again"))
+    assert found.rows[4] == DialogRow(kind="text", label="don't ask again", checked=True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        BOXES.replace("2. [ ] Tuesday", "2. Tuesday"),
+        BOXES.replace("2. [ ] Tuesday", "2. [?] Tuesday"),
+        BOXES.replace("       Next\n", ""),
+        BOXES.replace("space to toggle", "enter to select"),
+        BOXES_NEXT.replace("  \u276f    Next", "       Next"),
+        BOXES_NEXT.replace("    1. [ ]", "  \u276f 1. [ ]"),
+        BOXES.replace("2. [ ] Tuesday", "2. [ ] Yes, and don't ask again"),
+        TABS.replace("   Submit", ""),
+        TABS.replace("Colour   Days", "\u2190 Colour   Days"),
+        TABS.replace("\u2190/\u2192 to switch \u00b7 ", ""),
+        TABS.replace("Which colour word belongs in README.md?", "Do you want to proceed?"),
+        TABS.replace("README.md?", "README.md\n  or elsewhere?"),
+    ],
+    ids=[
+        "one-row-without-box",
+        "unknown-mark",
+        "no-next-row",
+        "footer-of-single-choice",
+        "no-focus",
+        "two-focused-rows",
+        "permission-option",
+        "no-submit-tab",
+        "scrolled-tabs",
+        "footer-without-switch",
+        "permission-question",
+        "second-row-without-gutter",
+    ],
+)
+def test_screens_that_do_not_fit_the_tabbed_menu_are_not_parsed(text):
+    assert text not in {BOXES, BOXES_NEXT, TABS}
+    assert parse(text) is None
+
+
+@pytest.mark.parametrize("row", range(6))
+def test_an_unparsed_open_menu_is_offered_to_the_fallback_whatever_row_is_focused(row):
+    ui = TabbedMenuUI((MenuQuestion("Days", DAYS_QUESTION, DAYS, multi=True),))
+    for _ in range(4):
+        ui.press("Down")
+    ui.type("Sunday")
+    ui.focus = row
+    screen = Screen(
+        text=ui.render().replace("Ask  Days", "Ask  \u2190 Days"), exited=None, cursor={}
+    )
+    assert parse(screen.text) is None
+    assert dialog(AgentKind.CLAUDE, screen).reason == UNRECOGNIZED
+    assert answerable_screen(AgentKind.CLAUDE, screen)
+
+
+def test_an_open_menu_with_an_unknown_footer_stops_without_an_answer():
+    text = "\u2500" * 40 + "\n  Ask  Days \u2714   Submit\n\n  All set?\n\n  y to send"
+    screen = Screen(text=text, exited=None, cursor={})
+    assert dialog(AgentKind.CLAUDE, screen).reason == UNRECOGNIZED
+    assert not answerable_screen(AgentKind.CLAUDE, screen)
 
 
 def test_an_unparsed_question_menu_is_answerable():

@@ -14,9 +14,12 @@ from conftest import (
     FIXED_GREETING,
     HOST,
     UNPARSED_MENU,
+    UNSEEN_REVIEW,
     AskedQuestion,
     ClaudeQuestionUI,
+    MenuQuestion,
     ScreenUI,
+    TabbedMenuUI,
     broken_then_fixed,
     done_check_benchmark,
     live_codex_home,
@@ -2908,3 +2911,45 @@ def test_grader_only_text_reaches_every_judge_and_never_the_simulated_user(
     assert all(context in text for text in graded)
     assert sum(pass_if in text for text in graded) == 1
     assert sum(rubric in text for text in graded) == 1
+
+
+COLOUR = MenuQuestion("Colour", "Which colour?", ("Red", "Green"))
+
+
+@pytest.mark.integration
+def test_moving_through_an_unnumbered_last_screen_is_one_answer(store, benchmark, monkeypatch):
+    from dryheave.role_models import ScriptStep
+
+    keys = ["Down", "Up", "Enter"]
+    draft = claude_draft(
+        store,
+        benchmark,
+        ScriptStep(assistant=COLOUR.question, decision=dialog_reply("Red")),
+        *(screen_step(screen_reply(key=key, target="Send"), "Everything answered") for key in keys),
+        *benchmark.simulated_user.script,
+    )
+    ui = TabbedMenuUI((COLOUR,), last=UNSEEN_REVIEW)
+    capture, terminal, _ = run_screen(store, draft, monkeypatch, ui)
+    assert (capture.stop_reason, ui.answer) == ("simulated_user_stop", "submitted")
+    assert terminal.keys == ["Enter", *keys]
+    assert screen_events(capture) == [("dialog", "answered", len(keys))]
+
+
+class ScrolledTabsUI(TabbedMenuUI):
+    def title(self):
+        return super().title().replace("Ask  ", "Ask  \u2190 ")
+
+
+@pytest.mark.integration
+def test_a_screen_answer_is_not_recorded_while_the_menu_is_still_unsent(
+    store, benchmark, monkeypatch
+):
+    draft = claude_draft(
+        store,
+        benchmark,
+        screen_step(screen_reply(key="Enter", target="Red"), COLOUR.question),
+    )
+    ui = ScrolledTabsUI((COLOUR,), last="  Everything answered\n\n  y to send")
+    capture, _, _ = run_screen(store, draft, monkeypatch, ui)
+    assert (capture.stop_reason, ui.answers, ui.answer) == ("needs_input", ["Red"], None)
+    assert capture.feedback is None
