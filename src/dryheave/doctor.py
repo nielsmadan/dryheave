@@ -11,14 +11,12 @@ from dryheave.constants import CLAUDE_AUTH_VARIABLE, MAX_RUNTIME_PATH_BYTES
 from dryheave.drivers.auth import check_codex_auth
 from dryheave.errors import InputError
 from dryheave.models import AgentKind
-from dryheave.processes import run_command
 from dryheave.tui_test_release import (
     TUI_TEST_ACTION,
+    TUI_TEST_PACKAGE,
     TUI_TEST_SPECIFIER,
-    TUI_TEST_TESTED_COMMAND,
-    reported_version,
+    packaged_tui_test_version,
     supported_tui_test,
-    version_probe,
 )
 
 
@@ -39,25 +37,14 @@ def _tool(executable: str) -> dict[str, JsonValue]:
     }
 
 
-def _transport(executable: str) -> dict[str, JsonValue]:
-    resolved = shutil.which(executable)
-    if resolved is None:
-        return {"tool": executable, "status": "missing", "action": TUI_TEST_ACTION}
-    path = Path(resolved).absolute()
-    try:
-        result = run_command(version_probe(path), Path.cwd())
-    except OSError as error:
-        return {"tool": executable, "path": str(path), "status": "error", "action": str(error)}
-    version = reported_version(result)
+def _transport() -> dict[str, JsonValue]:
+    version = packaged_tui_test_version()
     matched = version is not None and supported_tui_test(version)
     return {
-        "tool": executable,
-        "path": str(path),
-        "status": "matched" if matched else "mismatch",
+        "tool": TUI_TEST_PACKAGE,
+        "status": "missing" if version is None else "matched" if matched else "mismatch",
         "supported_versions": TUI_TEST_SPECIFIER,
-        "observed_version": result.stdout.decode(errors="replace").strip(),
-        "outcome": result.outcome,
-        "exit_code": result.returncode,
+        "observed_version": version,
         "action": "No action needed." if matched else TUI_TEST_ACTION,
     }
 
@@ -100,7 +87,6 @@ def agent_status(agent: AgentKind, environment: Mapping[str, str]) -> dict[str, 
 
 
 def runtime_doctor(
-    tui_test: str,
     *,
     environment: Mapping[str, str],
     agent: str | None = None,
@@ -120,7 +106,7 @@ def runtime_doctor(
             "system": system,
         },
         _tool("git"),
-        _transport(tui_test),
+        _transport(),
     ]
     if agent is not None:
         checks.append(_tool(agent))
@@ -141,9 +127,8 @@ def runtime_doctor(
         "ready": all(check["status"] in {"available", "matched"} for check in checks),
         "checks": list(checks),
         "agents": [agent_status(kind, environment) for kind in CHECKED_AGENTS],
-        "tui_test_install_command": TUI_TEST_TESTED_COMMAND,
         "limitations": [
-            "Only tui-test --version is executed; agents and Git are located without launching them.",
+            "No tool is executed: the tui-test package version is read from its metadata; agents and Git are located without launching them.",
             "No downloads, configuration discovery or model calls are performed.",
             (
                 f"Credentials are checked for presence only: {CLAUDE_AUTH_VARIABLE} is set, or "

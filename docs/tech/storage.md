@@ -179,8 +179,8 @@ other as unavailable (`recovery_log_root_outside_store`).
 
 `run_bench`, `grade` and regrade append a `run-location` event (`RunLocation`: the
 current `store_root`, the absolute `cases/NAME` folders of the bench's cases, and a
-runtime root and `tui-test` when a resume supplies different ones or the old ones were
-chosen under another store) whenever any of these changes; a bench run records its
+runtime root when a resume supplies a different one or the old one was chosen under
+another store) whenever any of these changes; a bench run records its
 case folders when it starts. An event's host paths override
 `RunOptions.runtime_root`/`transport` in memory; the frozen `run-options` event is
 never rewritten, and resume compares options without those two host paths. A native
@@ -274,7 +274,7 @@ Process ownership is journaled as `owned-processes` attempt events whose data is
 has not recorded before, so the event count grows with publications rather than
 with observed processes. `ProcessOwner.publish` hands every unpublished identity
 to its callback as one batch. A forced publication, used when a command's direct
-child is claimed, when the terminal reports its launch, before every simulated user
+child is claimed, when the terminal process starts and when it reports its launch, before every simulated user
 call, and before and after cleanup, is written before the caller continues.
 Polling publications are throttled to one
 batch per second, so an attempt's ownership events stay bounded by its duration

@@ -233,20 +233,17 @@ def test_grading_a_captured_run_hashes_its_repository_once_before_grading(
     assert probed.count(repository) == 1
 
 
-def test_transport_resolution_precedence_is_explicit_then_config_then_path(tmp_path, monkeypatch):
+def test_transport_resolution_prefers_the_config_over_the_path(tmp_path, monkeypatch):
     workspace = Workspace(tmp_path, WorkspaceConfig(tui_test="tools/tui-test"))
     monkeypatch.setattr("dryheave.workspaces.shutil.which", lambda _name: "/installed/tui-test")
-    assert resolve_transport(Path("/explicit/tui-test"), workspace) == Path("/explicit/tui-test")
-    assert resolve_transport(None, workspace) == tmp_path / "tools/tui-test"
-    assert resolve_transport(None, Workspace(tmp_path, WorkspaceConfig())) == Path(
-        "/installed/tui-test"
-    )
+    assert resolve_transport(workspace) == tmp_path / "tools/tui-test"
+    assert resolve_transport(Workspace(tmp_path, WorkspaceConfig())) == Path("/installed/tui-test")
     monkeypatch.setattr("dryheave.workspaces.shutil.which", lambda _name: None)
-    assert resolve_transport(None, None) is None
+    assert resolve_transport(None) is None
 
 
 @pytest.mark.integration
-def test_new_cli_run_freezes_transport_and_resume_does_not_resolve_defaults(
+def test_new_cli_run_ignores_a_set_tui_test_and_resume_keeps_the_frozen_options(
     store, benchmark, tmp_path, monkeypatch, capsys
 ):
     identifier = create_bench(store, benchmark)
@@ -269,16 +266,16 @@ def test_new_cli_run_freezes_transport_and_resume_does_not_resolve_defaults(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("dryheave.runner_cli.run_bench", launch)
     assert main(["advanced", "run", identifier, "--json"]) == 0
-    capsys.readouterr()
-    assert seen[-1].transport == str(tmp_path / "tools/tui-test")
+    assert "tui_test in dryheave.toml is no longer used" in capsys.readouterr().err
+    assert (seen[-1].runtime_root, seen[-1].transport) == (str(runtime), None)
     assert main(["advanced", "run", identifier, "--tui-test", "override", "--json"]) == 0
-    capsys.readouterr()
-    assert seen[-1].transport == str(tmp_path / "override")
-
-    def resolve(*_args):
-        pytest.fail("Resume must not discover or materialize new defaults.")
-
-    monkeypatch.setattr("dryheave.runner_cli.resolve_transport", resolve)
+    assert "--tui-test is no longer used" in capsys.readouterr().err
+    assert seen[-1].transport is None
+    assert main(["advanced", "run", identifier, "--mode", "offline-fixture", "--json"]) == 0
+    assert capsys.readouterr().err == ""
     assert main(["advanced", "run", "--resume", summary.run_id, "--json"]) == 0
-    capsys.readouterr()
+    assert (seen[-1], capsys.readouterr().err) == (None, "")
+    resumed = ["advanced", "run", "--resume", summary.run_id, "--tui-test", "override", "--json"]
+    assert main(resumed) == 0
+    assert "--tui-test is no longer used" in capsys.readouterr().err
     assert seen[-1] is None

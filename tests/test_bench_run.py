@@ -527,7 +527,7 @@ def test_summary_includes_cost_tokens_metrics_and_the_baseline_row():
 
 
 class _ProbeTerminal:
-    def __init__(self, transport, runtime, *, limits, fail_on):
+    def __init__(self, runtime, *, limits, fail_on):
         self.limits = limits
         self.fail_on = fail_on
 
@@ -546,7 +546,7 @@ class _ProbeTerminal:
 
 
 class _MenuTerminal:
-    def __init__(self, transport, runtime, *, limits, commands):
+    def __init__(self, runtime, *, limits, commands):
         self.limits = limits
         self.commands = commands
         self.typed = ""
@@ -665,7 +665,7 @@ def _launch_check(  # noqa: PLR0913
         store,
         "a" * 64,
         tmp_path / "checks",
-        paths=(tmp_path / "rt", tmp_path / "tui-test"),
+        runtime_root=tmp_path / "rt",
         environment=environment or {},
         manifests={AgentKind.CODEX: codex_manifest("code-review")},
         follow_ups=follow_ups,

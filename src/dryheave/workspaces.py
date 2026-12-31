@@ -111,9 +111,7 @@ class Workspace:
         return (self.root / self.config.tui_test).absolute() if self.config.tui_test else None
 
 
-def resolve_transport(explicit: Path | None, workspace: Workspace | None) -> Path | None:
-    if explicit is not None:
-        return explicit.absolute()
+def resolve_transport(workspace: Workspace | None) -> Path | None:
     if workspace is not None and workspace.transport() is not None:
         return workspace.transport()
     installed = shutil.which("tui-test")
@@ -324,8 +322,8 @@ def _planned_config(
     return owned, existing, workspace
 
 
-def check_initialization(path: Path, *, runtime_root: Path | None, tui_test: Path | None) -> None:
-    _planned_config(_safe_directory(path), runtime_root, tui_test, None)
+def check_initialization(path: Path, *, runtime_root: Path | None) -> None:
+    _planned_config(_safe_directory(path), runtime_root, None, None)
 
 
 def _initialize_locked(

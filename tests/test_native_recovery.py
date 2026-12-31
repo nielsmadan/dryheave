@@ -9,27 +9,19 @@ from pathlib import Path
 import psutil
 import pytest
 
-from conftest import HOST, put_changed, with_section
+from conftest import HOST, put_changed, wait_until, with_section
 from dryheave.benches import create_bench, load_bench
 from dryheave.drivers.models import CleanupReport, LaunchObservation, ProcessIdentity
+from dryheave.drivers.terminal_protocol import ENDED_MARKER, LAUNCHING_MARKER
 from dryheave.errors import DryheaveError, InputError, LockBusyError
 from dryheave.grading import grade_run
 from dryheave.integrity import load_grading
 from dryheave.journals import RunStore
 from dryheave.models import CommandSpec, TrialStage
-from dryheave.native_recovery import reconcile_execution
+from dryheave.native_recovery import cleanup_resolved, reconcile_attempt, reconcile_execution
 from dryheave.runner import run_bench, run_status
 from dryheave.runner_models import RunOptions
 from dryheave.runner_state import ExecutionJournal
-
-
-def _wait_until(predicate, seconds=5):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        time.sleep(0.01)
-    pytest.fail("Owned subprocess did not reach the expected state within its bound.")
 
 
 def _alive(identity):
@@ -56,7 +48,7 @@ def _writer(root):
         start_new_session=True,
     )
     try:
-        _wait_until(marker.exists)
+        wait_until(marker.exists)
         native = psutil.Process(process.pid)
         yield (
             process,
@@ -193,6 +185,82 @@ def test_other_run_lock_contention_refuses_launch_without_deadlock(store, benchm
     assert run_status(store, older).attempts[0].stage == TrialStage.PREPARING
 
 
+@pytest.mark.parametrize(
+    ("files", "agent_seen", "errors"),
+    [
+        ({}, False, ()),
+        ({LAUNCHING_MARKER: ""}, False, ("launch_ownership_unobserved", "terminal_process_died")),
+        ({LAUNCHING_MARKER: ""}, True, ("terminal_process_died",)),
+        ({LAUNCHING_MARKER: "", ENDED_MARKER: "closed"}, False, ()),
+        ({LAUNCHING_MARKER: "", ENDED_MARKER: "unfinished"}, True, ("terminal_close_unfinished",)),
+    ],
+    ids=["never-launched", "agent-unknown", "agent-recorded", "closed", "unfinished"],
+)
+def test_a_dead_terminal_process_counts_only_when_its_agent_is_accounted_for(
+    store, benchmark, tmp_path, files, agent_seen, errors
+):
+    run_id, attempt_id = _reserve(store, create_bench(store, benchmark), mode="native")
+    for name, content in files.items():
+        (tmp_path / name).write_text(content)
+    terminal = ProcessIdentity(pid=9999998, created=1.0)
+    agent = ProcessIdentity(pid=9999999, created=2.0, parent_pid=terminal.pid)
+    with RunStore(store.root).open(run_id) as journal:
+        execution = ExecutionJournal(journal)
+        _record_agent(execution, attempt_id, terminal)
+        state = execution.attempts[attempt_id]
+        launch = state.launch.model_copy(update={"runtime": str(tmp_path)})
+        state = state.model_copy(update={"launch": launch})
+        if agent_seen:
+            execution.save(state)
+            state = execution.own(state, (agent,))
+        execution.save(state)
+        report = reconcile_attempt(execution, execution.attempts[attempt_id])
+        again = reconcile_attempt(execution, execution.attempts[attempt_id], force=True)
+        previous = report.model_copy(update={"terminal_closed": False})
+        execution.cleanup_reports[attempt_id] = previous
+        later = reconcile_attempt(execution, execution.attempts[attempt_id], force=True)
+    assert (report.errors, again.errors, later.errors) == (errors, errors, errors)
+    assert cleanup_resolved(report) is ("launch_ownership_unobserved" not in errors)
+
+
+@pytest.mark.parametrize(
+    ("errors", "resolved"),
+    [
+        ((), True),
+        (("terminal_close_unfinished", "terminal_process_died"), True),
+        (("terminal_process_died", "process_signal_denied"), False),
+    ],
+    ids=["clean", "lost-evidence", "process-error"],
+)
+def test_lost_terminal_evidence_does_not_make_the_cleanup_unresolved(errors, resolved):
+    report = CleanupReport(terminal_closed=True, known_writers_stopped=True, errors=errors)
+    assert cleanup_resolved(report) is resolved
+
+
+@pytest.mark.integration
+def test_an_agent_found_during_the_recovery_is_accounted_for(store, benchmark, tmp_path):
+    run_id, attempt_id = _reserve(store, create_bench(store, benchmark), mode="native")
+    (tmp_path / LAUNCHING_MARKER).touch()
+    script = "import subprocess, sys; subprocess.Popen(['/bin/sleep', '60']); print(1, flush=True); sys.stdin.read()"
+    with subprocess.Popen(
+        [sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as process:
+        process.stdout.readline()
+        native = psutil.Process(process.pid)
+        (agent,) = native.children()
+        with RunStore(store.root).open(run_id) as journal:
+            execution = ExecutionJournal(journal)
+            terminal = ProcessIdentity(pid=process.pid, created=native.create_time())
+            _record_agent(execution, attempt_id, terminal)
+            state = execution.attempts[attempt_id]
+            launch = state.launch.model_copy(update={"runtime": str(tmp_path)})
+            state = state.model_copy(update={"launch": launch})
+            execution.save(state)
+            report = reconcile_attempt(execution, state)
+    assert not agent.is_running()
+    assert report.errors == ("terminal_process_died",)
+
+
 def test_other_unknown_native_launch_remains_a_blocker(store, benchmark, monkeypatch):
     bench_id = create_bench(store, benchmark)
     older, attempt_id = _reserve(store, bench_id, mode="native")
@@ -297,9 +365,9 @@ def test_setup_descendant_is_durable_before_cleanup_and_survives_parent_exit(
     )
     identities = ()
     try:
-        _wait_until((root / "child-pid").exists)
+        wait_until((root / "child-pid").exists)
         child_pid = int((root / "child-pid").read_text())
-        _wait_until(
+        wait_until(
             lambda: (
                 child_pid
                 in {
@@ -314,8 +382,8 @@ def test_setup_descendant_is_durable_before_cleanup_and_survives_parent_exit(
         assert state.stage == TrialStage.PREPARING
         assert _alive(child_identity)
         (root / "release").touch()
-        _wait_until((root / "second-command").exists)
-        _wait_until(lambda: not _alive(parent))
+        wait_until((root / "second-command").exists)
+        wait_until(lambda: not _alive(parent))
         assert _alive(child_identity)
         identities = run_status(store, run_id).attempts[0].owned
         process.send_signal(signal.SIGKILL)

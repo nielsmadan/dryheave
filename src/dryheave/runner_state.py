@@ -187,13 +187,11 @@ class ExecutionJournal:
         *,
         case_folders: tuple[str, ...] | None = None,
         runtime_root: str | None = None,
-        transport: str | None = None,
     ) -> None:
         current = self.location
         recorded = self.options or RunOptions()
         hosted = runtime_root is not None and (
-            (runtime_root, transport) != (recorded.runtime_root, recorded.transport)
-            or self.host_paths_moved()
+            runtime_root != recorded.runtime_root or self.host_paths_moved()
         )
         folders = current.case_folders if case_folders is None else case_folders
         if (
@@ -206,7 +204,7 @@ class ExecutionJournal:
             store_root=str(self.store_root),
             case_folders=folders,
             runtime_root=runtime_root if hosted else None,
-            transport=transport if hosted else None,
+            transport=recorded.transport if hosted else None,
         )
         self.journal.append(LOCATION_EVENT, location.model_dump(mode="json"))
         self._located(self.journal.sequence, location)

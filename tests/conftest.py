@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 import textwrap
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -1563,9 +1564,7 @@ def launched(store, monkeypatch):
         raise Executed
 
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "reference-only")
-    monkeypatch.setattr(
-        bench_cli, "_native_paths", lambda args: (store.root / "rt", store.root / "tui-test")
-    )
+    monkeypatch.setattr(bench_cli, "_native_runtime", lambda _settings: store.root / "rt")
     monkeypatch.setattr(
         bench_cli, "_launch_checks", lambda *args, **kwargs: calls["launch_checks"].append(args)
     )
@@ -1739,3 +1738,18 @@ def set_context(store, tmp_path):
         dirty_state_rationale="Not established from the log.",
     )
     return root, log_set, session, voice, suggestion
+
+
+def wait_until(condition, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.02)
+    pytest.fail(f"The expected state did not appear within {seconds} seconds.")
+
+
+def newest_wheel():
+    wheels = sorted((Path(__file__).resolve().parents[1] / "dist").glob("*.whl"))
+    assert wheels, "run just build before the packaging tests"
+    return max(wheels, key=lambda path: path.stat().st_mtime)

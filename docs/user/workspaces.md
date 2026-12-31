@@ -40,7 +40,9 @@ folders other agents can load the skills from. `--json` returns the paths,
 `skill_installs` (one entry per skill folder: its `target`, the skills it wrote in
 `changed`, the old skills it removed in `removed`, the skills it left alone in
 `conflicts` with a `reason`, and an `error`
-when the whole folder failed), `git` (repository state, `gitignore`,
+when the whole folder failed), `packaged_tui_test` (the version of the terminal driver that
+came with dryheave, or `null` when it is missing; only then can `tui_test` and
+`installed_tui_test` name a separate program), `git` (repository state, `gitignore`,
 `gitignore_added`, `gitattributes`, `gitattributes_added`, `git_commit`), the checkpoint fields `commit_paths`,
 `git_commit`, `message` and `commit` at the top level, and the same steps as
 `next`.
@@ -150,8 +152,7 @@ before anything is written); once answered it collapses to one line such as
 `✔ git commits: ask`. When stderr is not a terminal or `TERM=dumb`, it
 falls back to a numbered prompt where end of input cancels; the same summary line
 follows the answer. Re-running `init` on an existing workspace adds the repository,
-`.gitignore`, the chosen mode and a new tui-test path (from `--tui-test` or an
-install) without touching the store; a workspace with the old v1 config is not migrated.
+`.gitignore` and the chosen mode without touching the store; a workspace with the old v1 config is not migrated.
 A missing `git` executable is an error unless the mode is `off`.
 
 Relative paths resolve from the config's directory, so moving a workspace moves
@@ -182,15 +183,9 @@ The command reports the actual byte count and override instructions on failure;
 it never relocates files automatically. UTF-8 path bytes count toward the limit.
 
 New native runs use the workspace running folder unless `--runtime-root` is explicit.
-When no supported tui-test is found, `init` on a terminal offers to install it or
-stops ([native setup](native-setup.md#install-the-terminal-driver)). Otherwise set
-`init ./bench --tui-test /path/to/tui-test` once, or set
-`tui_test = "tools/tui-test"` in the workspace config. Relative transport paths
-resolve from the config directory. New runs prefer explicit `advanced run --tui-test`,
-then workspace `tui_test`, then an installed `tui-test` on PATH. Without
-`--tui-test`, `init` runs the found transport's `--version` to check it is
-supported; an explicit `--tui-test` is recorded unchecked, and
-`doctor --tui-test PATH` checks its version.
+The terminal driver comes with dryheave. A `tui_test` key in the workspace config is
+still accepted and [no longer used](native-setup.md#the-terminal-driver); delete it to
+stop the reminder.
 Offline fixture runs have no native runtime.
 Omitted resume/status options keep the run's frozen settings even after config
 changes; moving a workspace does not rewrite historical native runtime paths.

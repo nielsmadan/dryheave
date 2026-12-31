@@ -159,15 +159,15 @@ default. The profile disables Dryheave's operator skills for agents by default.
 ```sh
 dryheave --store bench-store advanced profile capture base --spec capture.json --json
 dryheave --store bench-store advanced profile inspect base --json
-dryheave doctor --agent codex --tui-test /absolute/path/to/tui-test --runtime-root rt --json
+dryheave doctor --agent codex --runtime-root rt --json
 mkdir preview-workspace
 dryheave --store bench-store advanced profile preflight base --destination preview-profile \
   --workspace preview-workspace --probe-version --json
 ```
 
-Doctor invokes only the supplied tui-test executable's bounded `--version` and
+Doctor reads the version of the tui-test package that comes with dryheave and
 locates other binaries. Explicit profile version probing invokes the selected
-agent's `--version`, never a model session. Use tui-test 0.1.x (0.1.0 or later). Use a short
+agent's `--version`, never a model session. Use a short
 runtime root: the absolute root plus `/` and each 10-character attempt child must
 fit 70 bytes. Preflight reports exact argv, chosen native roots and fidelity issues.
 
@@ -278,7 +278,7 @@ price_version).
 dryheave --store bench-store advanced bench-spec validate bench-spec.json --json
 dryheave --store bench-store advanced bench-spec create bench-spec.json --name comparison --json
 dryheave --store bench-store advanced run comparison --mode native \
-  --tui-test /absolute/path/to/tui-test --runtime-root rt --json
+  --runtime-root rt --json
 dryheave --store bench-store advanced run --status RUN_ID --json
 dryheave --store bench-store grade RUN_ID --json
 dryheave --store bench-store report RUN_ID --json

@@ -1,5 +1,3 @@
-import json
-import math
 import os
 import re
 import threading
@@ -24,51 +22,62 @@ from dryheave.drivers.models import (
     ProcessIdentity,
     Screen,
 )
+from dryheave.drivers.terminal_link import TerminalLink, child_command
+from dryheave.drivers.terminal_protocol import (
+    STDERR_LOG,
+    UNFINISHED_EXIT,
+    Close,
+    Prepare,
+    Press,
+    Request,
+    Run,
+    State,
+    Type,
+    agent_unaccounted,
+)
 from dryheave.errors import InputError, LimitError
-from dryheave.filesystem import atomic_write
 from dryheave.logs.base import mapping, string
-from dryheave.models import AgentKind, CommandSpec
+from dryheave.models import AgentKind
 from dryheave.process_ownership import ProcessOwner
-from dryheave.processes import run_command
 from dryheave.profile_models import LaunchPlan
-from dryheave.serialization import parse_json
 from dryheave.tui_test_release import (
+    TUI_TEST_ACTION,
     TUI_TEST_SUPPORTED,
-    reported_version,
+    packaged_tui_test_version,
     supported_tui_test,
-    version_probe,
 )
 
-DAEMON_ABSENT_EXIT = 3
+COLUMNS = 120
+ROWS = 40
+START_ALLOWANCE_SECONDS = 15
+EXIT_ALLOWANCE_SECONDS = 1
 DIALOG_KEYS = frozenset({"Up", "Down", "Space", "Enter", *"123456789"})
-CLOSE_ATTEMPTS = 2
 TYPING_SECONDS_PER_CHARACTER = 0.05
 
-type CloseOutcome = Literal["closed", "unconfirmed", "foreign"]
+type CloseFailure = Literal[
+    "terminal_close_failed", "terminal_close_unfinished", "terminal_process_died"
+]
 
 
 class TuiTestTerminal:
-    def __init__(
-        self, executable: Path, runtime: Path, *, limits: DriverLimits | None = None
-    ) -> None:
-        self.executable = executable.absolute()
+    def __init__(self, runtime: Path, *, limits: DriverLimits | None = None) -> None:
         self.runtime = runtime.absolute()
         if len(os.fsencode(self.runtime)) > MAX_RUNTIME_PATH_BYTES:
             raise InputError("TUI_TEST_HOME must be at most 70 bytes for portable Unix sockets.")
         self.limits = limits or DriverLimits()
         self.session = "s" + uuid.uuid4().hex[:8]
         self.artifacts = ArtifactWriter(self.runtime, self.limits.max_artifact_bytes)
-        self.environment: dict[str, str] = {}
         self.owner = ProcessOwner(
             max_processes=self.limits.max_processes, max_observations=self.limits.max_events
         )
         self.calls = 0
         self.owner_pid = os.getpid()
-        self.created = time.time()
         self.deadline = time.monotonic() + self.limits.duration_seconds
-        self.started = False
+        self.shared: set[ProcessIdentity] = set()
+        self.hung = False
         self.agent: AgentKind | None = None
-        self.daemon_identity: ProcessIdentity | None = None
+        self.link: TerminalLink | None = None
+        self.terminal: ProcessIdentity | None = None
         self.closed: CleanupReport | None = None
         self.watchdog_stop = threading.Event()
         self.watchdog_error: str | None = None
@@ -86,10 +95,6 @@ class TuiTestTerminal:
     ) -> None:
         self.close()
 
-    def _claim(self, pid: int) -> None:
-        with suppress(psutil.NoSuchProcess):
-            self.owner.add(psutil.Process(pid))
-
     def _check(self) -> None:
         if os.getpid() != self.owner_pid:
             raise TransportError("Terminal operations require their original persistent owner.")
@@ -100,64 +105,30 @@ class TuiTestTerminal:
         if time.monotonic() >= self.deadline:
             raise LimitError("Terminal lifetime exceeded.")
 
-    def _call(
-        self, *arguments: str, cleanup: bool = False, allowance: float = 0
-    ) -> dict[str, JsonValue]:
-        if not cleanup:
-            self._check()
-            self.calls += 1
-            if self.calls > self.limits.max_polls:
-                raise LimitError("Terminal command count exceeded its polling limit.")
-        remaining = (
-            self.limits.command_seconds
-            if cleanup
-            else min(self.limits.command_seconds + allowance, self.deadline - time.monotonic())
+    def _call(self, request: Request, *, allowance: float = 0) -> dict[str, JsonValue]:
+        if self.link is None:
+            raise TransportError("Terminal is not started.")
+        self._check()
+        self.calls += 1
+        if self.calls > self.limits.max_polls:
+            raise LimitError("Terminal command count exceeded its polling limit.")
+        seconds = min(self.limits.command_seconds + allowance, self.deadline - time.monotonic())
+        reply = self.link.request(request, seconds=seconds)
+        self.artifacts.record(
+            "command",
+            {"operation": request.operation, "outcome": reply.outcome, "response": reply.data},
         )
-        result = run_command(
-            CommandSpec(
-                argv=(str(self.executable), "--json", "--session", self.session, *arguments),
-                timeout_seconds=max(1, math.ceil(remaining)),
-                max_output_bytes=self.limits.max_command_bytes,
-            ),
-            self.runtime,
-            environment=self.environment,
-            on_start=self._claim,
-        )
-        if not cleanup:
-            self.artifacts.record(
-                "command",
-                {
-                    "operation": arguments[0],
-                    "outcome": result.outcome,
-                    "exit_code": result.returncode,
-                    "stdout": result.stdout.decode(errors="replace"),
-                    "stderr": result.stderr.decode(errors="replace"),
-                },
-            )
-        if result.outcome != "exited":
-            raise DeliveryUncertain("Terminal command ended without a delivery acknowledgement.")
-        try:
-            response = parse_json(result.stdout)
-        except InputError as error:
-            raise TransportError(
-                f"Terminal {arguments[0]} returned exit {result.returncode} without a valid JSON acknowledgement; see retained command stdout/stderr evidence."
-            ) from error
-        if arguments == ("daemon", "status"):
-            if result.returncode == DAEMON_ABSENT_EXIT and response.get("running") is False:
-                return response
-            data = mapping(response.get("data"))
-            if (
-                result.returncode == 0
-                and response.get("ok") is True
-                and type(data.get("pid")) is int
-            ):
-                return data | {"running": True}
-            raise TransportError("Invalid daemon status response.")
-        if result.returncode != 0 or response.get("ok") is not True:
+        if reply.outcome == "answered":
+            return reply.data
+        if reply.outcome == "refused":
             raise TransportError(
                 "Terminal rejected the requested operation; see retained command evidence."
             )
-        return mapping(response.get("data"))
+        if reply.outcome == "unsent":
+            raise TransportError("The terminal process can no longer be reached.")
+        raise DeliveryUncertain(
+            f"Terminal command ended without a delivery acknowledgement ({reply.outcome})."
+        )
 
     def start(self, plan: LaunchPlan, environment: Mapping[str, str]) -> LaunchObservation:
         try:
@@ -168,85 +139,78 @@ class TuiTestTerminal:
 
     def _start(self, plan: LaunchPlan, environment: Mapping[str, str]) -> LaunchObservation:
         self._check()
-        if self.started or not plan.launchable:
+        if self.link is not None or not plan.launchable:
             raise InputError("Terminal needs one launchable, unused LaunchPlan.")
+        packaged = packaged_tui_test_version()
+        if packaged is None:
+            raise TransportError(f"The tui-test package is missing. {TUI_TEST_ACTION}")
         self.agent = plan.agent
-        self.environment = dict(environment)
-        self.environment["TUI_TEST_HOME"] = str(self.runtime)
-        reported = reported_version(
-            run_command(
-                version_probe(self.executable),
-                self.runtime,
-                environment=self.environment,
-                on_start=self._claim,
-            )
+        self.link = TerminalLink(
+            child_command(self.session, self.runtime, self.limits.cleanup_seconds),
+            self.runtime,
+            max_reply_bytes=self.limits.max_command_bytes,
         )
-        if reported is None or not supported_tui_test(reported):
-            raise TransportError(
-                f"Driver executable is not a supported tui-test ({TUI_TEST_SUPPORTED})."
-            )
-        config = self.runtime / "transport.toml"
-        atomic_write(
-            config,
-            (
-                "[recording]\ndirectory = "
-                + json.dumps(str(self.runtime / "recordings"))
-                + '\n\n[trace]\nmode = "on"\ndirectory = '
-                + json.dumps(str(self.runtime / "traces"))
-                + "\n"
-            ).encode(),
-            replace=False,
-        )
-        observed = LaunchObservation(
+        try:
+            self.terminal = self.owner.add(psutil.Process(self.link.pid))
+        except psutil.NoSuchProcess as error:
+            raise self._not_started(error) from error
+        intended = LaunchObservation(
             transport="tui-test",
-            transport_version=reported,
+            transport_version=packaged,
             session=self.session,
             runtime=str(self.runtime),
             requested_profile_id=plan.profile_id,
             requested_argv=plan.argv,
             requested_cwd=plan.cwd,
+            daemon=self.terminal,
         )
-        self.artifacts.record("launch-intent", observed)
-        self.started = True
+        self.artifacts.record("launch-intent", intended)
+        observed = intended.model_copy(update={"transport_version": self._prepare()})
+        self._call(
+            Run(
+                argv=plan.argv,
+                cwd=plan.cwd,
+                cols=COLUMNS,
+                rows=ROWS,
+                environment={**environment, "TUI_TEST_HOME": str(self.runtime)},
+            ),
+        )
+        self.owner.scan()
+        self.artifacts.record("launch-observed", observed)
+        return observed
+
+    def _prepare(self) -> str:
         try:
-            self._call(
-                "run",
-                "--cwd",
-                plan.cwd,
-                "--cols",
-                "120",
-                "--rows",
-                "40",
-                "--config",
-                str(config),
-                "--no-wait-ready",
-                "--",
-                *plan.argv,
+            data = self._call(Prepare(), allowance=START_ALLOWANCE_SECONDS)
+        except TransportError as error:
+            raise self._not_started(error) from error
+        version = string(data.get("version"))
+        if version is None or not supported_tui_test(version):
+            raise TransportError(
+                f"The installed tui-test package is not supported ({TUI_TEST_SUPPORTED})."
+                f" {TUI_TEST_ACTION}"
             )
-            status = self._call("daemon", "status")
-            pid = status.get("pid")
-            if type(pid) is not int or not status.get("running"):
-                raise TransportError("Launched terminal has no observed daemon identity.")
-            daemon = psutil.Process(pid)
-            if (
-                daemon.create_time() < self.created - 1
-                or Path(daemon.exe()).resolve() != self.executable.resolve()
-            ):
-                raise TransportError("Daemon identity does not match this owned launch.")
-            self.daemon_identity = self.owner.add(daemon)
-            observed = observed.model_copy(update={"daemon": self.daemon_identity})
-            self.owner.scan()
-            self.artifacts.record("launch-observed", observed)
-            return observed
-        except BaseException:
-            self.close()
-            raise
+        return version
+
+    def _not_started(self, reason: Exception) -> TransportError:
+        return TransportError(
+            f"The terminal process did not start: {reason} See {self.runtime / STDERR_LOG}."
+        )
+
+    def _unshared(self) -> tuple[ProcessIdentity, ...]:
+        return tuple(item for item in self.owner.snapshot() if item not in self.shared)
+
+    def _read_state(self) -> dict[str, JsonValue]:
+        processes = self._unshared()
+        data = self._call(State(owned=processes))
+        self.shared.update(processes)
+        return data
 
     def state(self) -> Screen:
         try:
-            data = self._call("state")
+            data = self._read_state()
         except DeliveryUncertain:
-            data = self._call("state")
+            data = self._read_state()
         if (
             not isinstance(data.get("text"), str)
             or (data.get("exited") is not None and type(data.get("exited")) is not int)
@@ -257,8 +221,8 @@ class TuiTestTerminal:
             {
                 "text": data["text"],
                 "exited": data["exited"],
-                "cols": data.get("cols", 120),
-                "rows": data.get("rows", 40),
+                "cols": data.get("cols", COLUMNS),
+                "rows": data.get("rows", ROWS),
                 "ready": data.get("ready") is True,
                 "cwd": string(data.get("cwd")),
                 "cursor": mapping(data.get("cursor")),
@@ -279,16 +243,16 @@ class TuiTestTerminal:
         # Claude wraps bracketed pastes in pasted_content tags, so type it as a user would.
         for index, line in enumerate(text.split("\n")):
             if index:
-                self._call("key", "press", "Shift+Enter")
+                self._call(Press(key="Shift+Enter"))
             if line:
                 self._type(line)
 
     def _type(self, text: str) -> None:
-        self._call("type", "--", text, allowance=len(text) * TYPING_SECONDS_PER_CHARACTER)
+        self._call(Type(text=text), allowance=len(text) * TYPING_SECONDS_PER_CHARACTER)
 
     def clear_line(self) -> None:
         try:
-            self._call("key", "press", "Ctrl+U")
+            self._call(Press(key="Ctrl+U"))
         except (TransportError, InputError, OSError) as error:
             raise DeliveryUncertain(
                 "Clear-line delivery needs native-log reconciliation."
@@ -296,7 +260,7 @@ class TuiTestTerminal:
 
     def enter(self) -> None:
         try:
-            self._call("key", "press", "Enter")
+            self._call(Press(key="Enter"))
         except (TransportError, InputError, OSError) as error:
             raise DeliveryUncertain("Enter delivery needs native-log reconciliation.") from error
 
@@ -304,7 +268,7 @@ class TuiTestTerminal:
         if key not in DIALOG_KEYS:
             raise InputError("Terminal key is not an allowed dialog key.")
         try:
-            self._call("key", "press", key)
+            self._call(Press(key=key))
         except (TransportError, InputError, OSError) as error:
             raise DeliveryUncertain(
                 "Dialog key delivery needs native-log reconciliation."
@@ -318,8 +282,18 @@ class TuiTestTerminal:
                 exceeded = True
             if exceeded or time.monotonic() >= self.deadline or self.owner.errors:
                 self.watchdog_error = "Terminal artifact or lifetime limit exceeded."
+                if self.link is not None:
+                    self.link.terminate()
+                    self.hung = self.link.wait_exit(within=self.exit_seconds) is None
                 self.owner.stop(timeout=self.limits.cleanup_seconds, terminal_closed=False)
                 return
+            if self.link is not None and self.link.wait_exit(within=0) is not None:
+                self.owner.stop(timeout=self.limits.cleanup_seconds, terminal_closed=True)
+                return
+
+    @property
+    def exit_seconds(self) -> float:
+        return self.limits.cleanup_seconds + EXIT_ALLOWANCE_SECONDS
 
     def _artifact_size(self) -> int:
         total = count = 0
@@ -336,71 +310,41 @@ class TuiTestTerminal:
         if self.closed is not None:
             return self.closed
         self.watchdog_stop.set()
-        self.watchdog.join(timeout=self.limits.cleanup_seconds)
-        terminal_closed = not self.started
-        errors: list[str] = []
+        self.watchdog.join(timeout=self.exit_seconds + 2 * self.limits.cleanup_seconds)
         with suppress(LimitError):
             self.owner.scan()
-        if self.started:
-            terminal_closed = self._close_terminal()
-            if not terminal_closed:
-                errors.append("terminal_close_failed")
+        failure = None if self.link is None else self._close_terminal(self.link)
         report = self.owner.stop(
-            timeout=self.limits.cleanup_seconds, terminal_closed=terminal_closed
+            timeout=self.limits.cleanup_seconds,
+            terminal_closed=failure != "terminal_close_failed",
         )
-        report = report.model_copy(update={"errors": report.errors + tuple(errors)})
+        if self.link is not None:
+            self.link.release(within=self.limits.poll_seconds)
+        if failure is not None:
+            report = report.model_copy(update={"errors": (*report.errors, failure)})
+        if self.terminal is not None and agent_unaccounted(
+            self.runtime, self.terminal, report.owned
+        ):
+            report = report.model_copy(
+                update={
+                    "terminal_closed": False,
+                    "known_writers_stopped": False,
+                    "errors": (*report.errors, "launch_ownership_unobserved"),
+                }
+            )
         self.closed = report
         with suppress(LimitError, OSError):
             self.artifacts.record("cleanup", report)
         return report
 
-    def _close_terminal(self) -> bool:
-        for _attempt in range(CLOSE_ATTEMPTS):
-            outcome = self._close_daemon()
-            if outcome != "unconfirmed":
-                return outcome == "closed"
-        return self._await_daemon_exit()
-
-    def _close_daemon(self) -> CloseOutcome:
-        try:
-            status = self._call("daemon", "status", cleanup=True)
-            if status.get("running"):
-                if not self._owns_daemon(status):
-                    return "foreign"
-                self._call("close", cleanup=True)
-            closed = self._call("daemon", "status", cleanup=True).get("running") is False
-        except (TransportError, InputError, OSError, psutil.Error):
-            return "unconfirmed"
-        return "closed" if closed else "unconfirmed"
-
-    def _owns_daemon(self, status: dict[str, JsonValue]) -> bool:
-        identity = self.daemon_identity
-        pid = status.get("pid")
-        if type(pid) is not int or identity is None or pid != identity.pid:
-            return False
-        return psutil.Process(pid).create_time() == identity.created
-
-    def _await_daemon_exit(self) -> bool:
-        if self.daemon_identity is None:
-            return False
-        deadline = time.monotonic() + self.limits.cleanup_seconds
-        while not self._daemon_gone():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
-            time.sleep(min(self.limits.poll_seconds, remaining))
-        return True
-
-    def _daemon_gone(self) -> bool:
-        if self.daemon_identity is None:
-            return False
-        try:
-            process = psutil.Process(self.daemon_identity.pid)
-            return (
-                process.create_time() != self.daemon_identity.created
-                or process.status() == psutil.STATUS_ZOMBIE
-            )
-        except psutil.NoSuchProcess:
-            return True
-        except psutil.Error:
-            return False
+    def _close_terminal(self, link: TerminalLink) -> CloseFailure | None:
+        if self.hung:
+            return "terminal_close_failed"
+        link.request(Close(), seconds=self.limits.command_seconds)
+        link.hang_up()
+        code = link.wait_exit(within=self.exit_seconds)
+        if code is None:
+            return "terminal_close_failed"
+        if code == UNFINISHED_EXIT:
+            return "terminal_close_unfinished"
+        return "terminal_process_died" if code else None

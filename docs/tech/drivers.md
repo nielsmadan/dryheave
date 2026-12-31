@@ -8,7 +8,7 @@ lock and persist attempt/launch identity before constructing a native session.
 
 ## Public seams
 
-- `drivers.tui_test.TuiTestTerminal(executable, runtime, limits=...)` implements
+- `drivers.tui_test.TuiTestTerminal(runtime, limits=...)` implements
   `drivers.base.Terminal`: `start(plan, environment)`, `state()`, `paste(text)`,
   `enter()` and `close()`. Always use it in one Python process and a `with`
   context for its entire lifetime. A forked process cannot send further input.
@@ -43,7 +43,8 @@ lock and persist attempt/launch identity before constructing a native session.
   Fake launch observations identify `transport="fake"`; they are offline evidence.
 
 The source, terminal and driver should share the same `DriverLimits`. Defaults are
-180 seconds total, five seconds per transport command, 4000 polling operations,
+180 seconds total, five seconds per transport command (15 more for starting the terminal
+process), 4000 polling operations,
 16 MiB native logs, 20,000 events/observed process identities, 256 simultaneously
 owned processes, 256 scanned log entries, depth 12, 32,000 input bytes, 1 MiB per
 command response and 64 MiB per artifact writer/transport directory. The transport
@@ -68,7 +69,7 @@ submission policy allows selected curator commands but grants no simulated user
 authority; it must be recorded by the runner. The simulated user still needs its own
 bounded reply/criterion validation in the later role service.
 
-The transport sends bracketed paste via `type -- TEXT`, then the driver polls
+The transport sends bracketed paste as one `type` request, then the driver polls
 the composer before pressing Enter. Short multiline content must match the
 visible composer projection, preserving paragraph breaks and accounting for
 word/hard wrapping at the configured terminal width; large Codex pastes use the
@@ -248,8 +249,8 @@ when it reports every question answered. Closure must be seen on two
 consecutive screens. The turn is then observed as usual through
 `reconcile(wait=True)`. `session.answered` counts verified answers. Keys go
 through `Terminal.press`, which accepts only `Up`, `Down`, `Space`, `Enter` and
-the digits `1`-`9`, and sends them with tui-test `key press` (verified against
-0.1.0-beta.3, 0.1.0 and 0.1.1: a digit name sends that one byte); Escape is never sent.
+the digits `1`-`9`, and sends them as tui-test key presses (verified against
+0.1.2: a digit name sends that one byte); Escape is never sent.
 
 Usage keeps response/session/thread/root-turn identity, raw categories and source
 provenance. Responses deduplicate by identity; cumulative records are marked
@@ -340,40 +341,81 @@ screen state unknown. `exit_observation(screen)` gives the completed turn or an
 
 ## Transport protocol and cleanup
 
-The configurable executable must report a 0.1.x release from 0.1.0
-(`tui_test_release.supported_tui_test`); the version it reports is recorded as
-`transport_version`. `tui_test_release` also holds the release selection, the
-`--version` probe, the install command and the install-script checksums that
-`init`, `doctor` and the driver share; the driver keeps only the launch check.
-0.1.x is the range because the driver's config needs 0.1.0-beta.5 or later (it
-replaced `[recording] mode` with `[trace] mode`), and a minor release before 1.0 may
-break the CLI. 0.1.0 and 0.1.1 sent byte-identical input to a raw receiver for
-every key and both paste styles, matching 0.1.0-beta.3. The checkout's verified
-binary is `.tools/tui-test/tui-test`. `runtime` must be a new owned directory with
-an absolute path of at most 70 bytes for portable Unix sockets. A unique short
-session name and a `transport.toml` with `[recording] directory` plus
-`[trace] mode = "on"` are generated there, so every session keeps its asciicast
-recording (and a trace bundle under `traces/`).
-Use a different runtime for every attempt and profile.
+The terminal is held by the pinned `tui-test` Python package, inside a child process
+that `TuiTestTerminal` starts for each terminal
+([decision 0007](../decisions/0007-tui-test-package.md)):
 
-Ordinary replies use `{ok,data?,message?,kind?}`. Running `daemon status`, as
-measured on 0.1.0-beta.3, returns `{ok:true,data:{pid,shell_pid,version,...}}` with
-exit 0; absent status returns bare `{pid:null,running:false,session}` with exit 3.
-The adapter normalizes these internally and preserves raw responses. Screens
-contain nullable integer `exited`; `null` is running. The raw status fixtures and
-their provenance in `tests/fixtures/driver-provenance.json` come from that
-0.1.0-beta.3 capture; the status replies of 0.1.0 and 0.1.1 have not been
-recaptured as fixtures.
+- `drivers.terminal_child` is that process. It imports `tui_test`, runs the agent and
+  answers requests. It starts with a default `PATH` and dryheave's own import path
+  (`PYTHONPATH`, with `python -P` so the runtime folder is never searched), loads the
+  native library, then replaces its environment with the plan's (plus `TUI_TEST_HOME`)
+  before launching the agent, because the library passes its own environment on.
+- `drivers.terminal_protocol` has one model per request, which names its operation and
+  arguments; both ends use it. The child refuses a request that does not fit.
+- `drivers.terminal_link.TerminalLink` is dryheave's end. It writes one JSON line per
+  request (`{id,operation,arguments}`) and reads one per reply (`{id,ok,data}` or
+  `{id,ok:false,error:{kind,message}}`). Operations are `prepare`, `run`, `state`, `type`,
+  `press` and `close`. A request has a time limit for writing and reading; a reply that
+  comes too late is dropped by its `id`. A request ends as `answered`, `refused` (the
+  terminal reported an error), `timeout`, `ended` (the child is gone), `output_limit` (a
+  reply over `max_command_bytes`), `malformed` or `unsent` (it could not be written, so the
+  agent got nothing). After any of the last four the link is unusable and later requests are
+  `unsent` with the first reason. Typed text and screen reads then fail as a plain
+  `TransportError`; Enter, dialog keys and Ctrl+U always count as uncertain delivery.
+
+`TuiTestTerminal` records `launch-intent` with the child's identity before it asks for
+anything, and `launch-observed` once the agent runs. The attempt's `launch` is the intent
+until then, so a stored `launch` alone does not prove that an agent ran. `prepare` loads the library and must report a 0.1.x release from 0.1.0 (`tui_test_release.supported_tui_test`),
+which is recorded as `transport_version`; a minor release before 1.0 may change the API.
+`runtime` must be a new owned directory with an absolute path of at most 70 bytes, which
+keeps room for Unix sockets of a tui-test that an agent starts itself. Every session keeps
+its asciicast under `recordings/` and a trace bundle under `traces/`, and the child's
+stderr goes to `terminal-stderr.log`. Each request except cleanup is kept as a `command`
+artifact with its operation, outcome and reply; the arguments of `run` hold the agent's
+environment and are never recorded. Screens contain nullable integer `exited`; `null` is
+running. Use a different runtime for every attempt and profile.
+
+The child ends the agent's process tree by itself when its request pipe closes, which
+happens however dryheave ends, SIGKILL included, and on SIGTERM. It closes the terminal,
+which finishes the recording and trace, then terminates and kills what is left, within
+`cleanup_seconds`. It rescans the tree once a second and learns the
+processes dryheave has seen with each `state` request. A process that detached from the tree
+before either scan saw it is not covered. It leaves two files in the runtime for a
+later recovery: `terminal-launching` just before it starts the agent, and `terminal-ended`
+(`closed` or `unfinished`) once the whole tree is gone.
+
+`close()` asks the child to close the terminal, closes the pipe, waits for the child to end
+the tree and exit, and then stops whatever is left. The report's errors say how the child
+ended:
+
+- none: it closed the terminal and stopped the tree.
+- `terminal_close_unfinished`: the recording or trace may be incomplete, or a process
+  survived the child; `terminal-stderr.log` has the reason for a failed close.
+- `terminal_process_died`: it crashed or was killed. The watchdog notices this without a
+  request and ends the agent's tree.
+- `terminal_close_failed`: it did not exit and was killed with the tree; `terminal_closed` is
+  false.
+
+The second and third leave nothing running, so the run continues and is graded; the attempt
+itself is not counted, because its capture is incomplete. Recovery after a crash of dryheave
+reports them from the two files. If the child died before dryheave saw the agent it was
+starting, `launch_ownership_unobserved` is added, `terminal_closed` is false and cleanup
+stays unresolved, because that agent may still run.
+
+At a lifetime or artifact limit, or when process tracking fails, dryheave asks the child to
+end with SIGTERM, so the recording and trace are still finished, and then stops whatever is
+left.
+The child's identity is `LaunchObservation.daemon`, the field that held the tui-test
+daemon in earlier runs.
 
 `process_ownership.ProcessOwner` uses pinned **psutil 7.2.2** for portable process
-identity and descendant tracking. This is the additional runtime dependency;
+identity and descendant tracking. It is a runtime dependency because
 standard-library subprocess groups alone cannot retain detached children after
 reparenting. The [versioned psutil documentation](https://psutil.io/7.2/) documents
 PID-plus-creation-time identity, safe `is_running`/signal checks, and the way
 `children()` loses descendants after intermediate parents disappear. Observed
 children are retained independently before this happens. Only owned identities
-are signaled; terminal close verifies the recorded daemon creation time before
-addressing its session. Reused/reaped PIDs are never signaled as old processes.
+are signaled. Reused/reaped PIDs are never signaled as old processes.
 
 The owning process closes its owned terminal, then terminates/escalates retained
 writers and checks survivors. The bounded command helper owns and reaps its
@@ -388,8 +430,9 @@ drain, survivors and errors from turn completion. Any cleanup failure must make
 comparison/grading not counted. Native coverage is always `partial-native`:
 descendants that detach between scans can remain unobserved. SIGINT/exception
 unwinding and cancellation must exit the session context; the runner owns SIGTERM
-handling and recovery journals. An uncatchable owner crash cannot promise
-cleanup and must be reconciled as interrupted by the runner.
+handling and recovery journals. After an uncatchable crash of dryheave the terminal
+process cleans up on its own, as described above, without a `CleanupReport`; the runner
+still reconciles the recorded identities as interrupted on the next run.
 
 ## Opaque runtime auth binding
 
@@ -433,14 +476,12 @@ UV_CACHE_DIR=.cache/uv TMPDIR=.cache/tmp uv run python - <<'PY'
 from pathlib import Path
 from dryheave.drivers.smoke import smoke_transport
 
-result = smoke_transport(Path('.tools/tui-test/tui-test'), Path('.cache/transport-smoke'))
+result = smoke_transport(Path('.cache/transport-smoke'))
 print(result.model_dump_json(indent=2))
 PY
 ```
 
 The implementation is `src/dryheave/drivers/smoke.py`; its receiver script and
 recordings stay under the supplied runtime. `logs_drained` is false in this
-transport-only smoke because no native agent-log adapter ran. On 2026-09-09 the
-implementation smoke at `.cache/ts2` observed exact bytes, exit 0, terminal close,
-and every known writer stopped. Codex live composer/model validation and all
-Claude live validation remain unexecuted in Task 4.
+transport-only smoke because no native agent-log adapter ran. The integration suite
+runs the same smoke without a tui-test on PATH.

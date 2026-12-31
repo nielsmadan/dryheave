@@ -45,7 +45,7 @@ def choose_install(
 ) -> InstallChoice:
     choice = choose(install_question(target), stdin=stdin, output=output, environment=environment)
     if choice is None:
-        raise cancelled("--install-tui-test or --tui-test PATH")
+        raise cancelled("--install-tui-test")
     return choice
 
 

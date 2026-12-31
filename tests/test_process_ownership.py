@@ -197,3 +197,19 @@ def test_failed_flush_is_reported_and_still_lets_stop_signal_the_process(monkeyp
     batches = []
     owner.publish(batches.append, force=True)
     assert [[item.pid for item in batch] for batch in batches] == [[42]]
+
+
+def test_stopping_waits_in_short_steps_whatever_the_scan_interval(monkeypatch):
+    process = FakeProcess()
+    process.terminate = lambda: None
+    owner = ProcessOwner(interval=3600)
+    owner.add(process)
+    steps = []
+
+    def ends_during(seconds):
+        steps.append(seconds)
+        process.running = False
+
+    monkeypatch.setattr("dryheave.process_ownership.time.sleep", ends_during)
+    assert owner.stop(timeout=60, terminal_closed=True).known_writers_stopped
+    assert max(steps) <= 0.1

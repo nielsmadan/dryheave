@@ -47,8 +47,7 @@ def _checked_model(text: str, agent: AgentKind) -> str:
 def _baseline(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonValue]:
     if args.benchmark_workspace is None:
         raise InputError(
-            "Run baseline inside a dryheave init workspace; it uses the workspace's runtime "
-            "folder and tui-test."
+            "Run baseline inside a dryheave init workspace; it uses the workspace's runtime folder."
         )
     table = tier_table()
     agent = AgentKind(args.agent)

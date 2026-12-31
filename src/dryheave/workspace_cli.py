@@ -22,6 +22,11 @@ from dryheave.transport_setup import (
     path_to_record,
     usable_transport,
 )
+from dryheave.tui_test_release import (
+    TUI_TEST_UNUSED_HELP,
+    packaged_tui_test_version,
+    unused_tui_test_notice,
+)
 from dryheave.workspace_git import (
     GITATTRIBUTES,
     GITIGNORE,
@@ -53,7 +58,7 @@ from dryheave.workspaces import (
 
 NO_WORKSPACE = "No dryheave.toml here or in a parent directory; run dryheave init first."
 
-type TransportAction = Literal["explicit", "keep", "install", "ask", "skip"]
+type TransportAction = Literal["keep", "install", "ask", "skip"]
 
 
 def _existing(path: Path) -> Workspace | None:
@@ -93,11 +98,7 @@ def _confirm_folder(path: Path, *, stdin: TextIO, output: TextIO) -> bool:
     return stdin.readline().strip().lower() in {"y", "yes"}
 
 
-def transport_action(
-    *, explicit: bool, usable: bool, install: bool, interactive: bool
-) -> TransportAction:
-    if explicit:
-        return "explicit"
+def transport_action(*, usable: bool, install: bool, interactive: bool) -> TransportAction:
     if usable:
         return "keep"
     if install:
@@ -118,7 +119,7 @@ def _install_target(action: TransportAction, *, stdin: TextIO, root: Path) -> In
 
 
 def _initialize(args: argparse.Namespace, _store: ObjectStore) -> dict[str, JsonValue]:
-    check_initialization(args.path, runtime_root=args.runtime_root, tui_test=args.tui_test)
+    check_initialization(args.path, runtime_root=args.runtime_root)
     existing = _existing(args.path)
     stdin: TextIO = io.StringIO() if args.json else sys.stdin
     interactive = stdin.isatty() and sys.stdout.isatty()
@@ -132,10 +133,16 @@ def _initialize(args: argparse.Namespace, _store: ObjectStore) -> dict[str, Json
     if not confirmed:
         raise CancelledError(f"Not initializing {args.path.absolute()}.")
     cwd = Path.cwd()
-    resolved = resolve_transport(None, existing)
+    packaged = packaged_tui_test_version()
+    notice = unused_tui_test_notice(
+        flag=args.tui_test is not None,
+        configured=existing is not None and existing.config.tui_test is not None,
+    )
+    if notice is not None:
+        print(notice, file=sys.stderr, flush=True)
+    resolved = resolve_transport(existing)
     action = transport_action(
-        explicit=args.tui_test is not None,
-        usable=args.tui_test is None and resolved is not None and usable_transport(resolved, cwd),
+        usable=packaged is not None or (resolved is not None and usable_transport(resolved, cwd)),
         install=args.install_tui_test,
         interactive=interactive,
     )
@@ -156,11 +163,11 @@ def _initialize(args: argparse.Namespace, _store: ObjectStore) -> dict[str, Json
     tui_test = (
         path_to_record(
             installed,
-            resolve_transport(None, None),
+            resolve_transport(None),
             existing.config.tui_test if existing else None,
         )
         if installed
-        else args.tui_test
+        else None
     )
     workspace = initialize_workspace(
         args.path, runtime_root=args.runtime_root, tui_test=tui_test, git_commit=mode
@@ -177,25 +184,24 @@ def _initialize(args: argparse.Namespace, _store: ObjectStore) -> dict[str, Json
         ),
         _skill_paths(workspace.root, skills),
     )
-    transport = resolve_transport(None, workspace)
+    transport = resolve_transport(workspace) if packaged is None else None
     outcome = InitOutcome(
         root=workspace.root,
         repository=repository_state(git["repository"]),
         commit=commit,
         skills=skills,
-        tui_test=transport,
-        installed_version=target.version if installed and target else None,
-        ready=action in {"explicit", "keep"} or installed is not None,
+        packaged_version=packaged,
     )
     if not args.json:
         return {"text": render_init(outcome, cwd)}
-    return _init_json(workspace, git, outcome, installed, target) | commit
+    return _init_json(workspace, git, outcome, transport, installed, target) | commit
 
 
 def _init_json(
     workspace: Workspace,
     git: dict[str, JsonValue],
     outcome: InitOutcome,
+    transport: Path | None,
     installed: Path | None,
     target: InstallTarget | None,
 ) -> dict[str, JsonValue]:
@@ -208,7 +214,8 @@ def _init_json(
         "skills": str(workspace.path("skills")),
         "skill_installs": [item.model_dump(mode="json") for item in outcome.skills],
         "git": git,
-        "tui_test": str(outcome.tui_test) if outcome.tui_test else None,
+        "packaged_tui_test": outcome.packaged_version,
+        "tui_test": str(transport) if transport else None,
         "installed_tui_test": (
             {"path": str(installed), "version": target.version, "lookup": target.lookup}
             if installed and target
@@ -248,13 +255,11 @@ def register_workspace(registry: CommandRegistry) -> None:
     parser.add_argument(
         "--runtime-root", type=Path, help="Short owned runtime directory; relative to PATH."
     )
-    parser.add_argument(
-        "--tui-test", type=Path, help="Native transport executable; relative to PATH."
-    )
+    parser.add_argument("--tui-test", type=Path, help=TUI_TEST_UNUSED_HELP)
     parser.add_argument(
         "--install-tui-test",
         action="store_true",
-        help="Install tui-test without asking when it is not found. Without it, a terminal asks.",
+        help="Install tui-test without asking when dryheave's own package is missing.",
     )
     parser.add_argument(
         "--git-commit",

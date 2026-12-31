@@ -8,8 +8,8 @@ and optional model judgments run after the agent stops; reports keep cheat-check
 counting, quality, missing observations and spending separate.
 
 Python 3.13+, Git, macOS or Linux are required. Native trials additionally require
-a supported agent CLI, explicit authentication and **tui-test 0.1.x** (0.1.0 or
-later; `init` offers to install it).
+a supported agent CLI and explicit authentication. The terminal driver, tui-test,
+is a Python dependency that comes with dryheave.
 The offline example needs no agent installation or model calls. This is an alpha:
 Codex 0.153.4 and Claude 2.1.263 log shapes have fixture coverage; Claude's live
 TUI integration is unverified. Codex 0.154.0 has completed a live clarification
@@ -65,9 +65,8 @@ checkpoint command wrote, `off` never commits. Init's first commit is made in
 `ask` and `auto` alike. Native runtime paths must fit a 70-byte limit;
 `init --runtime-root /short/new-directory` supplies a shorter location when needed.
 See [workspace setup](docs/user/workspaces.md) for config, ownership and resume behavior.
-When no supported tui-test is found, `init` on a terminal offers to install it or stops
-so you can install it yourself ([native setup](docs/user/native-setup.md#install-the-terminal-driver));
-`init --tui-test PATH` records one that is not on PATH.
+The terminal driver comes with dryheave; a `tui_test` setting or `--tui-test` option from
+an earlier version is [no longer used](docs/user/native-setup.md#the-terminal-driver).
 On a terminal, `init` asks before using a folder that already has files and no
 `dryheave.toml`; answering anything but `y` or `yes` exits without writing. Off a terminal
 or with `--json` it does not ask.
@@ -91,7 +90,7 @@ phases. A run measures how much of the problem the agent solves on its own again
 how much the simulated user has to point out. Placeholders in capitals are yours to
 fill in. Steps 1 to 3 make no model calls. Checking judged criteria, the baseline and
 the benchmark call models: they need `CLAUDE_CODE_OAUTH_TOKEN` (the simulated user and
-judge are Claude), tui-test for the native agent, and Codex authentication for
+judge are Claude) and Codex authentication for
 `codex:` variants; `bench run` names what is missing before it spends anything.
 
 1. Create the workspace; it installs the operator skills. `--git-commit` decides
@@ -416,9 +415,9 @@ Codex 0.154.0 roles remain trusted-native, not tool-free. Setup never
 inspects credentials or launches models; native prompts are never auto-approved.
 
 ```sh
-dryheave doctor --agent codex --tui-test /path/to/tui-test --runtime-root rt --json
+dryheave doctor --agent codex --runtime-root rt --json
 dryheave --store bench-store advanced run BENCH_ID --mode native \
-  --tui-test /path/to/tui-test --runtime-root rt --json
+  --runtime-root rt --json
 dryheave --store bench-store grade RUN_ID --json
 dryheave --store bench-store compare RUN_ID RUN_ID \
   --before-variant base --after-variant changed --json
@@ -439,7 +438,7 @@ per case, so an imported portable report with omitted captures stays a valid
 degraded view. Local processes that can
 already read the store are outside this boundary. See [viewer](docs/tech/viewer.md).
 
-`doctor` checks availability and the supported transport range without downloading,
+`doctor` checks availability and the installed tui-test package without downloading,
 launching agents, inspecting config or making model calls. `data.agents` reports
 Claude and Codex: installed (found on `PATH`) and whether a credential is visible
 (`CLAUDE_CODE_OAUTH_TOKEN` is set; Codex's `auth.json` exists), checked for
@@ -544,9 +543,9 @@ A workspace can be moved or copied: run journals record attempt paths relative t
 run, so `bench run`, `grade --regrade` and `clean` work in the new place. They act only
 on paths under the current store; a process recorded under the old location is never
 stopped from the copy but reported as unresolved cleanup. `bench run` resumes a moved
-native run with the runtime folder and `tui-test` of its new workspace. A run started by
+native run with the runtime folder of its new workspace. A run started by
 `bench run` or `baseline` can only be resumed that way; `advanced run --resume` with
-`--runtime-root` and `--tui-test` resumes only runs started by `advanced run`.
+`--runtime-root` resumes only runs started by `advanced run`.
 
 Read the contracts for the [criteria model](docs/tech/criteria.md), [cases](docs/tech/cases.md),
 [profiles](docs/tech/profiles.md), [runner](docs/tech/runner.md),

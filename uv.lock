@@ -197,6 +197,7 @@ source = { editable = "." }
 dependencies = [
     { name = "psutil" },
     { name = "pydantic" },
+    { name = "tui-test" },
 ]
 
 [package.dev-dependencies]
@@ -213,6 +214,7 @@ dev = [
 requires-dist = [
     { name = "psutil", specifier = "==7.2.2" },
     { name = "pydantic", specifier = ">=2.11,<3" },
+    { name = "tui-test", specifier = "==0.1.2" },
 ]
 
 [package.metadata.requires-dev]
@@ -682,6 +684,22 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/94/96/e07752635b98536177fa1f37671c8f3cdde2e724c6bcf6034b2cfb571565/tomlkit-0.15.1.tar.gz", hash = "sha256:e25bbf38843005246210a12982776f27f99cb9be67160e14434d0c0d21ee1e97", size = 180129, upload-time = "2026-07-17T01:48:04.562Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/13/bc/8c13eb66537dce1d2bd3a57132902f38d0e7f5bb46fa9f4daed9fe9d76ee/tomlkit-0.15.1-py3-none-any.whl", hash = "sha256:177a05aece5a8ca5266fd3c448abb47b8d352f09d477d3ca8332db4d89b24304", size = 49449, upload-time = "2026-07-17T01:48:05.728Z" },
+]
+
+[[package]]
+name = "tui-test"
+version = "0.1.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b2/ec/8fb62366eb3348547932d800024f93e941d7d9b8846c9c3601cc297abf2d/tui_test-0.1.2.tar.gz", hash = "sha256:635844c46ee6761d9abe4433bc685e764a826a7b6de39fcfecc25a57ee2f5ee2", size = 6003221, upload-time = "2026-12-14T18:01:50.866Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c8/89/b107cce439343ffb41a263f05293fc40e3e09528c18dcbe3f42f051e681d/tui_test-0.1.2-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:677e6352284a558e1f1527b9cf11fa1907224586b2e766ae9eea148c140430f5", size = 6061762, upload-time = "2026-12-14T18:01:36.862Z" },
+    { url = "https://files.pythonhosted.org/packages/27/3f/3fdb5447dd253b46a5c43d32354fd19e4c5d5d500dc7dc66e46d952d1846/tui_test-0.1.2-py3-none-macosx_11_0_arm64.whl", hash = "sha256:7d90c9d093a47ed3cbd18f6e1f3a6bd36d52c3697daabf1248abfb762c301db3", size = 5700347, upload-time = "2026-12-14T18:01:38.404Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/cc/deceb908d38a94f03f96df8df4e450aab091ee89f3450f521f360027d2aa/tui_test-0.1.2-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:176ac8a8956dc8e3700cf37c67741281ad9186ca6a7d917a12a829617acf9ea1", size = 6024450, upload-time = "2026-12-14T18:01:39.917Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/4d/196ad4dd115b9535f7e9b021c8d6f8c2ea40b377dd9d47498c41bb890782/tui_test-0.1.2-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:29351468a3ff16f94159943d8ab7d765761de280b0e45ef6f91faca9be63ce53", size = 6472400, upload-time = "2026-12-14T18:01:41.693Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/c7/bcba80b9ffe1fb175bbf72cbe941852f90ef4d4c34d88647df51d06c8225/tui_test-0.1.2-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:1f3636223c6c2c68a0d1c368c40d5378ca3fa028e7d1d91081b692b3227a313a", size = 7064758, upload-time = "2026-12-14T18:01:43.135Z" },
+    { url = "https://files.pythonhosted.org/packages/36/66/ee33a3c8e05f3c7a865c542c88ee1cff8a0fa2be29c577c2e0a0b41b4735/tui_test-0.1.2-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:e07249ca08f30f9b6f8312f68a5393f4b67280aaf97a55f56d4a5e50c7d180b2", size = 7521034, upload-time = "2026-12-14T18:01:44.725Z" },
+    { url = "https://files.pythonhosted.org/packages/17/5b/d87034f4eeeaed2a8b126a0b3ac2d3a140a4a1718d14288cbb92f4ad0408/tui_test-0.1.2-py3-none-win_amd64.whl", hash = "sha256:f1c25fbcb6730d9605f846e2c5157f5824f425fbd61846d3c266988e57207db9", size = 7584341, upload-time = "2026-12-14T18:01:46.487Z" },
+    { url = "https://files.pythonhosted.org/packages/98/c0/75bfe18966b136b86d8b7c5ece1378541763524bffeae6499731aff20ba2/tui_test-0.1.2-py3-none-win_arm64.whl", hash = "sha256:192394185f104ece916fd45b4c6d60da058a253de21aec4ef88dd8d285aca044", size = 6531431, upload-time = "2026-12-14T18:01:49.426Z" },
 ]
 
 [[package]]

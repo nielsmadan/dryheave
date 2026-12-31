@@ -2,106 +2,77 @@ from pathlib import Path
 
 import pytest
 
+from dryheave.cli import main
 from dryheave.doctor import agent_status, credential_problem, runtime_doctor
 from dryheave.errors import InputError
 from dryheave.models import AgentKind
-from dryheave.processes import CommandResult
-from dryheave.tui_test_release import TUI_TEST_ACTION, TUI_TEST_TESTED_COMMAND
 
 
-def test_doctor_probes_only_transport_and_reports_missing_agent_and_runtime_root(
+def packaged(monkeypatch, version):
+    monkeypatch.setattr("dryheave.doctor.packaged_tui_test_version", lambda: version)
+
+
+def test_doctor_reports_the_packaged_tui_test_a_missing_agent_and_a_long_runtime_root(
     monkeypatch, tmp_path
 ):
-    calls = []
+    packaged(monkeypatch, "0.1.2")
     monkeypatch.setattr("dryheave.doctor.platform.system", lambda: "Darwin")
     monkeypatch.setattr(
         "dryheave.doctor.shutil.which", lambda name: None if name == "codex" else "/tools/" + name
     )
-
-    def execute(command, root):
-        calls.append((command, root))
-        return CommandResult(command.argv, 0, b"tui-test 0.1.1\n", b"", "exited")
-
-    monkeypatch.setattr("dryheave.doctor.run_command", execute)
-    result = runtime_doctor(
-        "tui-test", environment={}, agent="codex", runtime_root=tmp_path / ("a" * 80)
-    )
+    result = runtime_doctor(environment={}, agent="codex", runtime_root=tmp_path / ("a" * 80))
     assert result["ready"] is False
     checks = {check["tool"]: check for check in result["checks"]}
-    assert checks["tui-test"]["status"] == "matched"
+    assert checks["tui-test"] == {
+        "tool": "tui-test",
+        "status": "matched",
+        "supported_versions": ">=0.1.0,<0.2.0",
+        "observed_version": "0.1.2",
+        "action": "No action needed.",
+    }
     assert checks["codex"]["status"] == "missing"
     assert checks["runtime-root"]["status"] == "too-long"
-    assert len(calls) == 1
-    assert calls[0][0].argv == ("/tools/tui-test", "--version")
-    assert (calls[0][0].timeout_seconds, calls[0][0].max_output_bytes) == (5, 4096)
     assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize(
-    "outcome,exit_code,text",
-    [
-        ("exited", 0, b"tui-test 9"),
-        ("timeout", -9, b""),
-        ("output_limit", -9, b"overflow"),
-        ("exited", 1, b"tui-test 0.1.1"),
-        ("exited", 0, b"tui-test 0.1.0-beta.3"),
-        ("exited", 0, b"tui-test 0.2.0"),
-    ],
+    ("version", "status"),
+    [(None, "missing"), ("0.2.0", "mismatch"), ("0.1.3.dev26", "mismatch")],
 )
-def test_unusable_transport_versions_are_actionable(monkeypatch, outcome, exit_code, text):
-    monkeypatch.setattr("dryheave.doctor.shutil.which", lambda name: "/tools/" + name)
-    monkeypatch.setattr(
-        "dryheave.doctor.run_command",
-        lambda command, _root: CommandResult(command.argv, exit_code, text, b"", outcome),
-    )
-    result = runtime_doctor("tui-test", environment={})
+def test_an_unusable_tui_test_package_is_actionable(monkeypatch, version, status):
+    packaged(monkeypatch, version)
+    result = runtime_doctor(environment={})
     check = result["checks"][-1]
-    assert result["ready"] is False
-    assert check["status"] == "mismatch"
-    assert check["exit_code"] == exit_code
-    assert check["supported_versions"] == ">=0.1.0,<0.2.0"
-    assert check["action"] == TUI_TEST_ACTION
+    assert (result["ready"], check["status"], check["observed_version"]) == (False, status, version)
+    assert check["action"] == "Reinstall dryheave with its tui-test dependency."
 
 
-def test_all_tools_missing_and_unsupported_platform_need_no_probes(monkeypatch):
+def test_doctor_says_that_a_given_tui_test_is_unused(capsys):
+    assert main(["doctor", "--tui-test", "/opt/old"]) == 0
+    assert "--tui-test is no longer used" in capsys.readouterr().err
+
+
+def test_missing_tools_and_an_unsupported_platform_are_reported(monkeypatch):
     monkeypatch.setattr("dryheave.doctor.shutil.which", lambda _name: None)
     monkeypatch.setattr("dryheave.doctor.platform.system", lambda: "Windows")
-    result = runtime_doctor("missing-tui", environment={}, agent="claude")
+    result = runtime_doctor(environment={}, agent="claude")
     assert result["ready"] is False
     assert [check["status"] for check in result["checks"]] == [
         "available",
         "unsupported",
         "missing",
-        "missing",
+        "matched",
         "missing",
     ]
-    assert result["checks"][3]["action"] == TUI_TEST_ACTION
-    assert result["tui_test_install_command"] == TUI_TEST_TESTED_COMMAND
 
 
 def test_available_tools_and_short_runtime_are_reported_without_agent_launch(monkeypatch):
     monkeypatch.setattr("dryheave.doctor.platform.system", lambda: "Linux")
     monkeypatch.setattr("dryheave.doctor.shutil.which", lambda name: "/tools/" + name)
-    monkeypatch.setattr(
-        "dryheave.doctor.run_command",
-        lambda command, _root: CommandResult(command.argv, 0, b"tui-test 0.1.0", b"", "exited"),
-    )
-    result = runtime_doctor("tui-test", environment={}, agent="claude", runtime_root=Path("/rt"))
+    result = runtime_doctor(environment={}, agent="claude", runtime_root=Path("/rt"))
     assert result["ready"] is True
     assert result["checks"][-1]["attempt_path_bytes"] == 14
     assert result["checks"][-2]["version"] is None
-
-
-def test_transport_execution_error_becomes_a_diagnostic(monkeypatch):
-    monkeypatch.setattr("dryheave.doctor.shutil.which", lambda name: "/tools/" + name)
-
-    def fail(_command, _root):
-        raise OSError("Executable disappeared")
-
-    monkeypatch.setattr("dryheave.doctor.run_command", fail)
-    result = runtime_doctor("tui-test", environment={})
-    assert result["checks"][-1]["status"] == "error"
-    assert result["checks"][-1]["action"] == "Executable disappeared"
 
 
 def test_doctor_reports_both_agents_installed_with_visible_credentials(monkeypatch, tmp_path):
@@ -124,11 +95,7 @@ def test_doctor_says_when_an_agent_is_missing_or_its_credential_is_not_visible(
     monkeypatch, tmp_path
 ):
     monkeypatch.setattr("dryheave.doctor.shutil.which", lambda _name: None)
-    monkeypatch.setattr(
-        "dryheave.doctor.run_command",
-        lambda command, _root: CommandResult(command.argv, 0, b"tui-test 0.1.1", b"", "exited"),
-    )
-    agents = runtime_doctor("tui-test", environment={"CODEX_HOME": str(tmp_path)})["agents"]
+    agents = runtime_doctor(environment={"CODEX_HOME": str(tmp_path)})["agents"]
     assert [(item["installed"], item["credential"]) for item in agents] == [
         (False, "not-visible"),
         (False, "not-visible"),

@@ -2,13 +2,12 @@ import json
 import signal
 import subprocess
 import sys
-import time
 from contextlib import suppress
 
 import psutil
 import pytest
 
-from conftest import FIRST_SHOT, HOST, put_changed
+from conftest import FIRST_SHOT, HOST, put_changed, wait_until
 from dryheave.benches import create_bench
 from dryheave.errors import InputError
 from dryheave.grading import grade_run
@@ -17,15 +16,6 @@ from dryheave.journals import RunStore
 from dryheave.models import TrialStage
 from dryheave.runner import run_bench, run_status
 from dryheave.runner_state import ExecutionJournal
-
-
-def _wait_until(predicate, seconds=5):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        time.sleep(0.02)
-    pytest.fail("Synthetic grader did not reach its expected state within the bound.")
 
 
 def _alive(identity):
@@ -91,9 +81,9 @@ def test_grader_persists_descendants_and_recovers_after_parent_disappears(
     owned = ()
     try:
         pid_file = tmp_path / "child-pid"
-        _wait_until(pid_file.exists)
+        wait_until(pid_file.exists)
         child_pid = int(pid_file.read_text())
-        _wait_until(
+        wait_until(
             lambda: (
                 child_pid
                 in {
@@ -113,7 +103,7 @@ def test_grader_persists_descendants_and_recovers_after_parent_disappears(
         )
         if interrupt == signal.SIGKILL:
             (tmp_path / "release").touch()
-            _wait_until(lambda: not _alive(parent))
+            wait_until(lambda: not _alive(parent))
             assert _alive(child)
         else:
             assert json.loads(stderr)["error"]["code"] == "cancelled"

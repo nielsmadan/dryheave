@@ -108,8 +108,7 @@ agent never finding the view. The criterion is right, so offer `--model claude-s
 
 - `Missing credentials; nothing was launched.`: the message lists each one. Ask the user to make
   it visible to this process; never look for it yourself.
-- `baseline` outside a workspace is refused: it needs the workspace's runtime folder and tui-test
-  (`dryheave doctor` reports tui-test).
+- `baseline` outside a workspace is refused: it needs the workspace's runtime folder.
 - A Haiku model before 5.5 with an effort is refused: drop the `@EFFORT`.
 - `baseline` refuses with "cases/NAME changed since it was frozen": check, red/green and freeze
   the case again (the `dryheave-create-case` skill), then run the baseline.

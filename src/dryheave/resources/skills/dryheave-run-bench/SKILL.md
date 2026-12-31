@@ -27,7 +27,7 @@ Work in an initialized workspace. Add `--json` for structured output; progress l
 2. Check it without spending: `dryheave bench run NAME --check-only --json`. It refuses a case
    folder edited since its freeze ("freeze CASE first"), a baseline that did not pass, is for an
    older version of the case or used another simulated user or done-check judge, and a variant
-   whose agent, credential or tui-test is missing. Fix what it names (see Troubleshooting) and
+   whose agent or credential is missing. Fix what it names (see Troubleshooting) and
    check again.
 3. **Wait for the user's go.** Say plainly that the run calls models for every attempt and may take
    a long time. Do not start without an explicit yes.
@@ -74,7 +74,7 @@ viewer.
   done-check judge (the `dryheave-run-baseline` skill), then recreate the bench.
 - `--budget-from-baseline` is refused when no case has a baseline: run a baseline for at least
   one case, or recreate the bench without it.
-- The launch check names a missing credential, agent or tui-test: `dryheave doctor --json` shows
+- The launch check names a missing credential or agent: `dryheave doctor --json` shows
   each; ask the user to fix it. Never read credentials yourself.
 - `grade` refuses while a regrade is unfinished: run the same regrade command again to finish it.
 - An attempt is not counted after a cheat-check finding: it stays as evidence; the
