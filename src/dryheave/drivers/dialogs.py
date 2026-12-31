@@ -43,6 +43,7 @@ CLAUDE_APPROVALS = (
 CLAUDE_STARTUP = (
     "Accessing workspace:",
     "Quick safety check:",
+    "Trust this repository?",
     "Allow external CLAUDE.md file imports?",
 )
 CONFIRM_FOOTER = re.compile(

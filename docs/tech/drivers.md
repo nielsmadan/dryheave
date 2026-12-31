@@ -204,7 +204,10 @@ observations the simulated user never answers.
 Claude 2.1.296 startup prompts ("Accessing workspace:" folder trust and "Allow
 external CLAUDE.md file imports?") render unnumbered `❯` option lists with an
 "Enter to confirm · Esc to cancel" footer. They are `approval` observations, so a
-run stops with `needs_input` before any simulated user call. Any other unnumbered
+run stops with `needs_input` before any simulated user call. So is 2.1.355's
+"Trust this repository?" prompt. That version asks it for the repository around a
+folder that is not one itself, even when the folder is trusted, so the bench launch
+check runs in an empty repository of its own. Any other unnumbered
 Claude list with that footer is `unsupported`, never a composer.
 
 ## Claude question dialogs

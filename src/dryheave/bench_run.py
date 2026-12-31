@@ -55,6 +55,7 @@ from dryheave.profile_models import (
 )
 from dryheave.profiles import capture_profile
 from dryheave.report_models import AttemptReport, GroupMetrics, RunReport
+from dryheave.repositories import create_empty_repository
 from dryheave.result_models import Grading, report_word
 from dryheave.role_choices import VariantChoice, variant_recipe
 from dryheave.role_models import RoleRecipe
@@ -175,7 +176,7 @@ def launch_check(  # noqa: PLR0913
     commands: tuple[str, ...] = (),
 ) -> Observation:
     workspace = root / profile_id[:12] / WORKSPACE
-    workspace.mkdir(parents=True)
+    create_empty_repository(workspace)
     plan = materialize_profile(
         store,
         profile_id,

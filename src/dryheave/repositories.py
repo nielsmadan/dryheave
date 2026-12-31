@@ -191,6 +191,11 @@ def _initialize(git: Git, object_format: str) -> None:
     )
 
 
+def create_empty_repository(root: Path) -> None:
+    ensure_directory(root)
+    _initialize(Git(root, SnapshotLimits()), "sha1")
+
+
 def _safe_tree_path(path: str) -> None:
     validate_relative_path(path)
     if len(path.split("/")) > MAX_TREE_DEPTH or any(
