@@ -147,10 +147,24 @@ fields, malformed JSON, unavailable criterion IDs, control characters and leadin
 native `/`, `!` or `$` commands are rejected. `reply` needs nonempty text; `stop`
 cannot carry agent input. The projection includes only the opening prompt, each
 phase criterion's id, `user_knows` and `user_volunteers`, the `[user] background`,
-reviewed voice strings and current root dialogue. It excludes source
+reviewed voice strings, current root dialogue and the question menus answered so far.
+It excludes source
 paths/evidence, `pass_if`, verifiers, `[graders]`, rubric files, metrics, grader
 files and the solution patch. This structural boundary
 does not establish semantic leak prevention or OS isolation.
+
+`SimulatedUserInput.answered_menus` lists the question menus and screens the simulated
+user already answered in the attempt, oldest first, so it does not claim it was never
+asked. Each `AnsweredMenu` has `after_user_message` (which user message in `dialogue`
+the agent was working on, counted from 1) and either the `question` with its `choices`
+and `text`, or the `screen` text with the `screen_actions` sent and their
+`screen_target`. An answer is listed once the runner records it as answered: when its
+menu closes or moves on to a question the driver can read. While the same menu still
+shows a review or a question the driver cannot read, the answer is held back, and it is
+listed once that menu is sent. The entries are not
+dialogue messages and count as no turn. They take only the room the rest of the request
+leaves within `max_input_bytes`: long texts are shortened, then the oldest entries
+dropped. Without an answered menu, the field and its instruction are absent.
 
 For the verified Codex 0.153.4 exec role, use `kind: "codex"`, an explicit
 `command.argv` launcher prefix such as `["codex"]`, `version: "0.153.4"`, `model`
@@ -453,7 +467,7 @@ when the request exceeds `max_input_bytes` only the bottom lines that fit are
 kept), the voice, the dialogue so far and the same `if_asked` as a selection
 dialog, under `SCREEN_INSTRUCTION`. Only these requests carry the screen fields in
 the Codex/Claude output schema; a selection dialog's schema is narrowed as described
-above, and other requests keep their schema and bytes. The
+above, and other requests keep their schema. The
 decision returns `screen_kind` (`question`, `approval` or `busy`), for a question
 exactly one `screen_action` (`{"key": ...}` or `{"text": ...}`, no control
 characters, no leading `/`, `!` or `$`, at most 2000 characters) and `screen_target`

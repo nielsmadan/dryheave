@@ -196,6 +196,21 @@ class DialogPrompt(StrictModel):
     allows_text: bool = False
 
 
+class AnsweredMenu(StrictModel):
+    after_user_message: int = Field(ge=1)
+    question: str | None = None
+    choices: tuple[str, ...] = ()
+    text: str | None = None
+    screen: str | None = None
+    screen_target: str | None = None
+    screen_actions: tuple[ScreenAction, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        value: dict[str, object] = handler(self)
+        return {name: item for name, item in value.items() if item}
+
+
 class UserCriterion(StrictModel):
     criterion_id: Name
     user_knows: str
@@ -282,6 +297,15 @@ SIMULATED_USER_INSTRUCTION = SIMULATED_USER_PREAMBLE + STOP_WHEN_DONE + SIMULATE
 NUDGE_INSTRUCTION = SIMULATED_USER_PREAMBLE + NUDGE_RULES + SIMULATED_USER_PROTOCOL
 DIALOG_INSTRUCTION = SIMULATED_USER_PREAMBLE + DIALOG + DIALOG_PROTOCOL
 SCREEN_INSTRUCTION = SIMULATED_USER_PREAMBLE + SCREEN + SCREEN_PROTOCOL
+ANSWERED_MENUS = (
+    " You already answered the assistant's question menus in answered_menus, oldest first. "
+    "after_user_message counts the user messages in dialogue from 1 and names the one the "
+    "assistant was working on when it asked. An entry holds the question with the choices and "
+    "text you answered, or the screen you saw with the actions you sent and the screen_target "
+    "you were working toward. They are part of this conversation: never say you were not "
+    "asked, and answer the same question the same way unless if_asked or what happened since "
+    "calls for a different answer."
+)
 SCREEN_FIELDS = ("screen_kind", "screen_action", "screen_target")
 
 
@@ -298,13 +322,15 @@ class SimulatedUserInput(StrictModel):
     if_asked: str | None = None
     screen: str | None = None
     correction: str | None = None
+    answered_menus: tuple[AnsweredMenu, ...] = ()
     instruction: str = SIMULATED_USER_INSTRUCTION
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
-        if not self.nudges:
-            value.pop("nudges", None)
+        for name in ("nudges", "answered_menus"):
+            if not getattr(self, name):
+                value.pop(name, None)
         for name in ("dialog", "if_asked", "screen", "correction"):
             if getattr(self, name) is None:
                 value.pop(name, None)

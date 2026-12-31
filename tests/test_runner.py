@@ -3014,3 +3014,124 @@ def test_a_screen_answer_is_not_recorded_while_the_menu_is_still_unsent(
     capture, _, _ = run_screen(store, draft, monkeypatch, ui)
     assert (capture.stop_reason, ui.answers, ui.answer) == ("needs_input", ["Red"], None)
     assert capture.feedback is None
+
+
+def simulated_user_requests(capture, blobs):
+    return [
+        json.loads(blobs[f"evidence/simulated-user/{call.call_id}/000001-request.json"])
+        for call in capture.role_calls
+        if call.role == "simulated_user"
+    ]
+
+
+@pytest.mark.integration
+def test_an_answered_menu_is_told_to_the_next_menu_and_the_next_turn(store, benchmark, monkeypatch):
+    from dryheave.role_models import ScriptStep
+
+    draft = claude_draft(
+        store,
+        benchmark,
+        ScriptStep(assistant=AUTH.question, decision=dialog_reply(text="Use mutual TLS")),
+        ScriptStep(assistant=SCOPE.question, decision=dialog_reply("Critical only")),
+        *benchmark.simulated_user.script,
+    )
+    ui = ClaudeQuestionUI((AUTH, SCOPE))
+    capture, _, blobs = run_screen(store, draft, monkeypatch, ui)
+    assert (capture.stop_reason, capture.accepted_turns) == ("simulated_user_stop", 2)
+    auth = {"after_user_message": 1, "question": AUTH.question, "text": "Use mutual TLS"}
+    scope = {"after_user_message": 1, "question": SCOPE.question, "choices": ["Critical only"]}
+    requests = simulated_user_requests(capture, blobs)
+    assert "answered_menus" not in requests[0]
+    assert [request["answered_menus"] for request in requests[1:]] == [
+        [auth],
+        [auth, scope],
+        [auth, scope],
+    ]
+    assert [message.role for message in capture.dialogue] == ["user", "assistant"] * 2
+
+
+@pytest.mark.integration
+def test_a_nudge_is_told_the_menu_answered_before_it(
+    store, graded_benchmark, tmp_path, monkeypatch
+):
+    from dryheave.role_models import ScriptStep
+
+    draft = broken_then_fixed(done_check_benchmark(store, graded_benchmark, tmp_path)[0])
+    draft = claude_draft(
+        store,
+        draft,
+        ScriptStep(assistant=AUTH.question, decision=dialog_reply("OAuth")),
+        *draft.simulated_user.script,
+    )
+    dialog_fixture(monkeypatch, {draft.fixture[0].prompt.strip(): ClaudeQuestionUI((AUTH,))})
+    result = run_bench(store, create_bench(store, draft), options=follow_up_options(), host=HOST)
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "done_check_passed"
+    blobs = store.read_blobs(result.pending_grading[0])
+    (nudge,) = [item for item in simulated_user_requests(capture, blobs) if "nudges" in item]
+    assert nudge["answered_menus"] == [
+        {"after_user_message": 1, "question": AUTH.question, "choices": ["OAuth"]}
+    ]
+
+
+@pytest.mark.integration
+def test_a_rejected_menu_answer_is_never_told_as_answered(store, benchmark, monkeypatch):
+    from dryheave.role_models import ScriptStep
+
+    draft = claude_draft(
+        store,
+        benchmark,
+        ScriptStep(assistant=AUTH.question, decision=dialog_reply("Passwords")),
+        ScriptStep(assistant=AUTH.question, decision=dialog_reply("OAuth")),
+        *benchmark.simulated_user.script,
+    )
+    capture, _, blobs = run_screen(store, draft, monkeypatch, ClaudeQuestionUI((AUTH,)))
+    _, retried, later, _ = simulated_user_requests(capture, blobs)
+    assert "answered_menus" not in retried
+    assert [menu["choices"] for menu in later["answered_menus"]] == [["OAuth"]]
+
+
+@pytest.mark.integration
+def test_a_menu_answer_is_told_only_once_its_review_is_sent(store, benchmark, monkeypatch):
+    from dryheave.role_models import ScriptStep
+
+    draft = claude_draft(
+        store,
+        benchmark,
+        ScriptStep(assistant=COLOUR.question, decision=dialog_reply("Red")),
+        screen_step(screen_reply(key="Enter", target="Send"), "Everything answered"),
+        *benchmark.simulated_user.script,
+    )
+    ui = TabbedMenuUI((COLOUR,), last=UNSEEN_REVIEW)
+    capture, _, blobs = run_screen(store, draft, monkeypatch, ui)
+    _, review, later, _ = simulated_user_requests(capture, blobs)
+    assert "answered_menus" not in review
+    colour, sent = later["answered_menus"]
+    assert colour == {"after_user_message": 1, "question": COLOUR.question, "choices": ["Red"]}
+    assert "Everything answered" in sent["screen"]
+    assert sent["screen_target"] == "Send"
+
+
+@pytest.mark.integration
+def test_a_screen_answered_key_by_key_is_told_with_the_keys_sent(store, benchmark, monkeypatch):
+    keys = ("Down", "Down", "Enter")
+    draft = claude_draft(
+        store,
+        benchmark,
+        *(
+            screen_step(screen_reply(key=key, target="Nightly"), "Which release channel?")
+            for key in keys
+        ),
+        *benchmark.simulated_user.script,
+    )
+    capture, _, blobs = run_screen(store, draft, monkeypatch, QuestionsUI(CHANNEL))
+    requests = simulated_user_requests(capture, blobs)
+    assert requests[-2]["answered_menus"] == [
+        {
+            "after_user_message": 1,
+            "screen": CHANNEL.strip(),
+            "screen_target": "Nightly",
+            "screen_actions": [{"key": key} for key in keys],
+        }
+    ]
+    assert all("answered_menus" not in request for request in requests[:-2])
