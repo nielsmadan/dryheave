@@ -61,6 +61,7 @@ from dryheave.drivers.models import (
     ProcessIdentity,
     QuestionDialog,
     Screen,
+    ScreenAction,
     UsageObservation,
 )
 from dryheave.drivers.session import (
@@ -112,8 +113,10 @@ from dryheave.role_calls import (
     screen_answer,
     screen_projection,
     simulated_user_projection,
+    with_answered_menus,
 )
 from dryheave.role_models import (
+    AnsweredMenu,
     DialogPrompt,
     DialogueMessage,
     NudgedCriterion,
@@ -181,10 +184,16 @@ def _correction(error: str | None) -> str | None:
 class ScreenTally:
     identity: tuple[str, ...]
     before: frozenset[str]
+    screen: str
+    sent: tuple[ScreenAction, ...] = ()
+    target: str | None = None
     acted: int = 0
     waited: int = 0
     wait_until: float | None = None
-    pressed: bool = False
+
+    @property
+    def pressed(self) -> bool:
+        return bool(self.sent)
 
 
 @dataclass(frozen=True)
@@ -193,6 +202,10 @@ class DialogAsk:
     if_asked: str | None
     dialogue: tuple[DialogueMessage, ...]
     screen: str | None = None
+
+    @property
+    def user_messages(self) -> int:
+        return sum(message.role == "user" for message in self.dialogue)
 
 
 def _combine_cleanup(*reports: CleanupReport) -> CleanupReport:
@@ -287,6 +300,8 @@ class TrialExecution:
         self.driver: DriverSession | None = None
         self.terminal: TuiTestTerminal | None = None
         self.dialogue: list[DialogueMessage] = []
+        self.answered_menus: tuple[AnsweredMenu, ...] = ()
+        self.held_menus: tuple[AnsweredMenu, ...] = ()
         self.observation: Observation | None = None
         self.accepted = self.deliveries = 0
         self.agent_seconds: float | None = 0.0
@@ -528,6 +543,7 @@ class TrialExecution:
         if self.accepted > delivered:
             self.dialogue.append(DialogueMessage(role="user", text=prompt))
             self._accept_pending()
+        self.held_menus = ()
         refreshed = False
         while awaits_screen(observation):
             interruption = self._interruption()
@@ -595,8 +611,16 @@ class TrialExecution:
             return None
         answered = self.driver.answered
         observation = self.driver.answer(asked, selection)
+        menu = AnsweredMenu(
+            after_user_message=dialog.user_messages,
+            question=asked.question,
+            choices=selection.choices,
+            text=selection.text,
+        )
         if self.driver.answered > answered:
-            self._answered(follow_up_id, before)
+            self._answered(follow_up_id, before, menu)
+        elif awaits_screen(observation):
+            self.held_menus += (menu,)
         return observation
 
     def _answer_screen(
@@ -605,7 +629,7 @@ class TrialExecution:
         driver = self.driver
         if driver is None:
             raise InputError("Screen answers need a started driver.")
-        tally = ScreenTally(screen_identity(screen.text), self._call_ids())
+        tally = ScreenTally(screen_identity(screen.text), self._call_ids(), screen.text)
         steps = 0
         current = screen
         while True:
@@ -646,7 +670,12 @@ class TrialExecution:
                 observation = driver.act(
                     decision.screen_action, current.text, decision.screen_target
                 )
-            tally = replace(tally, pressed=tally.pressed or driver.screen_actions > sent)
+            if decision.screen_action is not None and driver.screen_actions > sent:
+                tally = replace(
+                    tally,
+                    sent=(*tally.sent, decision.screen_action),
+                    target=decision.screen_target,
+                )
             self.journal.record(
                 self.state,
                 "screen-step",
@@ -669,19 +698,28 @@ class TrialExecution:
             if following is None or screen_identity(following.text) != tally.identity:
                 shown = following or Screen(text=observation.text, exited=None)
                 unsent = review_may_follow(current.text) and menu_unsent(shown)
-                if (
+                entered = (
                     tally.pressed
-                    and not unsent
                     and (
                         following is not None or screen_identity(observation.text) != tally.identity
                     )
                     and observation.state not in SCREEN_UNSETTLED
                     and observation.reason != SCREEN_KEY_UNCERTAIN
-                ):
-                    self._answered(follow_up_id, tally.before)
+                )
+                menu = AnsweredMenu(
+                    after_user_message=dialog.user_messages,
+                    screen=tally.screen.strip(),
+                    screen_target=tally.target,
+                    screen_actions=tally.sent,
+                )
+                if entered and unsent:
+                    self.held_menus += (menu,)
+                elif entered:
+                    self._answered(follow_up_id, tally.before, menu)
                 tally = ScreenTally(
                     () if following is None else screen_identity(following.text),
                     tally.before if unsent else self._call_ids(),
+                    shown.text,
                 )
             if following is None:
                 return (
@@ -712,7 +750,9 @@ class TrialExecution:
             }
         )
 
-    def _answered(self, follow_up_id: str, before: AbstractSet[str]) -> None:
+    def _answered(self, follow_up_id: str, before: AbstractSet[str], menu: AnsweredMenu) -> None:
+        self.answered_menus += (*self.held_menus, menu)
+        self.held_menus = ()
         self._record(
             FeedbackEvent(
                 follow_up_id=follow_up_id,
@@ -1065,6 +1105,9 @@ class TrialExecution:
             request = dialog_projection(
                 request, dialog.prompt, dialog.if_asked, self.recipe.budget.max_input_bytes
             )
+        request = with_answered_menus(
+            request, self.answered_menus, self.recipe.budget.max_input_bytes
+        )
         call_id = "c-" + uuid4().hex
         call = RoleCall(call_id=call_id, status="intent")
         index = len(made)

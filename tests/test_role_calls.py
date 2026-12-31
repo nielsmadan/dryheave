@@ -26,8 +26,11 @@ from dryheave.role_calls import (
     screen_answer,
     screen_projection,
     simulated_user_projection,
+    with_answered_menus,
 )
 from dryheave.role_models import (
+    ANSWERED_MENUS,
+    AnsweredMenu,
     DialogPrompt,
     DialogueMessage,
     NudgedCriterion,
@@ -639,6 +642,80 @@ def test_screen_projection_keeps_the_bottom_of_the_screen_within_the_input_bound
     assert len(canonical_json(fitted)) <= limit
     assert fitted.screen.endswith(FIX_SCOPE.strip())
     assert fitted.screen.startswith("scrollback line ")
+
+
+ANSWERED = AnsweredMenu(
+    after_user_message=1, question="Which auth method should we use?", choices=("OAuth",)
+)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"choices": ["Search", "Export"]},
+        {"text": "Neither yet"},
+        {"choices": ["Search"], "text": "Import"},
+        {
+            "screen": "Which channel?",
+            "screen_target": "Nightly",
+            "screen_actions": [{"key": "3"}, {"text": "nightly"}],
+        },
+    ],
+    ids=["choices", "text", "choices-and-text", "screen"],
+)
+def test_answered_menus_are_told_to_the_simulated_user(store, benchmark, answer):
+    request = request_for(store)
+    given = {"after_user_message": 2} | answer
+    menu = AnsweredMenu.model_validate_json(json.dumps(given))
+    told = with_answered_menus(request, (menu,), 128 * 1024)
+    assert json.loads(canonical_json(told)) == json.loads(canonical_json(request)) | {
+        "answered_menus": [given],
+        "instruction": request.instruction + ANSWERED_MENUS,
+    }
+
+
+def test_a_request_without_answered_menus_keeps_its_bytes(store, benchmark):
+    request = request_for(store)
+    content = canonical_json(with_answered_menus(request, (), 1))
+    assert content == canonical_json(request)
+    assert "answered_menus" not in json.loads(content)
+
+
+def test_answered_menus_are_shortened_to_fit_the_input_bound(store, benchmark):
+    request = request_for(store)
+    screen = AnsweredMenu(
+        after_user_message=1, screen="scrollback " * 400 + "Which channel?", screen_target="Beta"
+    )
+    question = ANSWERED.model_copy(update={"question": "Which auth? " * 300})
+    limit = len(canonical_json(request)) + 1500
+    told = with_answered_menus(request, (question, screen), limit)
+    assert len(canonical_json(told)) <= limit
+    first, second = told.answered_menus
+    assert (first.question[:11], first.question[-1], first.choices) == (
+        "Which auth?",
+        "\u2026",
+        ("OAuth",),
+    )
+    assert second.screen.startswith("\u2026")
+    assert second.screen.endswith("Which channel?")
+
+
+def test_the_oldest_answered_menus_are_dropped_first(store, benchmark):
+    request = request_for(store)
+    menus = tuple(
+        ANSWERED.model_copy(update={"after_user_message": index}) for index in range(1, 30)
+    )
+    limit = len(canonical_json(request)) + 1500
+    told = with_answered_menus(request, menus, limit)
+    assert len(canonical_json(told)) <= limit
+    kept = len(told.answered_menus)
+    assert 0 < kept < len(menus)
+    assert told.answered_menus == menus[-kept:]
+
+
+def test_a_full_request_is_sent_without_answered_menus(store, benchmark):
+    request = request_for(store)
+    assert with_answered_menus(request, (ANSWERED,), len(canonical_json(request))) == request
 
 
 def test_the_decision_schema_has_screen_fields_only_for_screen_requests():

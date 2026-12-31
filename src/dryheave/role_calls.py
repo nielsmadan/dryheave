@@ -24,11 +24,13 @@ from dryheave.native_version import parse_version
 from dryheave.process_ownership import ProcessOwner
 from dryheave.processes import CommandControl, CommandResult, run_command
 from dryheave.role_models import (
+    ANSWERED_MENUS,
     DIALOG_INSTRUCTION,
     NUDGE_INSTRUCTION,
     SCREEN_FIELDS,
     SCREEN_INSTRUCTION,
     SIMULATED_USER_INSTRUCTION,
+    AnsweredMenu,
     DialogPrompt,
     DialogueMessage,
     NudgedCriterion,
@@ -52,6 +54,8 @@ from dryheave.role_watch import (
 from dryheave.serialization import canonical_json, parse_json, parse_model
 from dryheave.token_usage import codex_usage
 from dryheave.voices import Voice, agent_safe_voice
+
+ANSWERED_TEXT_LIMITS = (4000, 1000, 200)
 
 
 def is_role_limit_error(code: str) -> bool:
@@ -277,6 +281,47 @@ def fit_nudges_to_budget(request: SimulatedUserInput, max_input_bytes: int) -> S
         else:
             high = mid - 1
     return fitted
+
+
+def _shortened_menu(menu: AnsweredMenu, limit: int) -> AnsweredMenu:
+    def head(text: str | None) -> str | None:
+        return None if text is None else _truncate_rationale(text, limit)
+
+    screen = menu.screen
+    return menu.model_copy(
+        update={
+            "question": head(menu.question),
+            "text": head(menu.text),
+            "screen": screen
+            if screen is None or len(screen) <= limit
+            else "\u2026" + screen[1 - limit :],
+            "screen_target": head(menu.screen_target),
+            "screen_actions": tuple(
+                action.model_copy(update={"text": head(action.text)})
+                for action in menu.screen_actions
+            ),
+        }
+    )
+
+
+def with_answered_menus(
+    request: SimulatedUserInput, menus: tuple[AnsweredMenu, ...], max_input_bytes: int
+) -> SimulatedUserInput:
+    shortest = ANSWERED_TEXT_LIMITS[-1]
+    attempts = (
+        *((0, limit) for limit in ANSWERED_TEXT_LIMITS),
+        *((dropped, shortest) for dropped in range(1, len(menus))),
+    )
+    for dropped, limit in attempts if menus else ():
+        candidate = request.model_copy(
+            update={
+                "answered_menus": tuple(_shortened_menu(menu, limit) for menu in menus[dropped:]),
+                "instruction": request.instruction + ANSWERED_MENUS,
+            }
+        )
+        if len(canonical_json(candidate)) <= max_input_bytes:
+            return candidate
+    return request
 
 
 def role_command(recipe: RoleRecipe, root: Path) -> CommandSpec:
