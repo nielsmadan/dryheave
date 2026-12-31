@@ -455,17 +455,20 @@ def test_a_verifier_timeout_drained_past_the_deadline_is_still_its_own_timeout(
     from dryheave import verifiers
 
     real = verifiers.run_command
+    clock = time.monotonic
+    budget = 60
 
     def slow_drain(*args, **options):
         result = real(*args, **options)
-        time.sleep(max(0, deadline + 0.2 - time.monotonic()))
+        monkeypatch.setattr(time, "monotonic", lambda: clock() + budget)
         return result
 
     monkeypatch.setattr(verifiers, "run_command", slow_drain)
-    fixture.write("import time\ntime.sleep(5)\n" + FIXED)
+    fixture.write("import time\ntime.sleep(60)\n" + FIXED)
     case = with_verifier(fixture.case, timeout_seconds=1)
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + budget
     result = run_done_check(fixture.request("punctuation", case=case, deadline=deadline))
+    assert time.monotonic() >= deadline
     (judged,) = result.check.judgments
     assert (judged.verdict, judged.observation) == ("unmet", "Use a comma after Hello. (timed out)")
 

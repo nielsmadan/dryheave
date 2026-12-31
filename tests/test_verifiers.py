@@ -9,10 +9,11 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
+from conftest import FailedFinalPublish
+from dryheave import verifiers
 from dryheave.case_file import CaseFile, Criterion, Verifier
 from dryheave.cases import GradedCriterion
 from dryheave.drivers.artifacts import ArtifactWriter
-from dryheave.errors import LimitError
 from dryheave.models import CommandSpec
 from dryheave.verifiers import command_problems, execute_check
 
@@ -117,8 +118,6 @@ def test_exit_codes_require_truthful_execution_evidence(
 def test_one_byte_stream_limit_remains_independent_of_evidence_budget(
     tmp_path, stream, monkeypatch
 ):
-    from dryheave import verifiers
-
     workspace = tmp_path / "workspace"
     hidden = tmp_path / "hidden"
     workspace.mkdir()
@@ -142,47 +141,36 @@ def test_one_byte_stream_limit_remains_independent_of_evidence_budget(
 
 
 @pytest.mark.integration
-def test_failed_pre_stop_publish_still_stops_the_owned_child(tmp_path):
+def test_failed_pre_stop_publish_still_stops_the_owned_child(tmp_path, monkeypatch):
+    publish = FailedFinalPublish(tmp_path)
+    monkeypatch.setattr(verifiers, "ProcessOwner", publish.owner)
     workspace, hidden = tmp_path / "workspace", tmp_path / "hidden"
     workspace.mkdir()
     marker = tmp_path / "heartbeat"
-    child_code = "import pathlib,sys,time\np=pathlib.Path(sys.argv[1])\nend=time.monotonic()+10\nwhile time.monotonic()<end:\n with p.open('a') as f: f.write('beat\\n')\n time.sleep(.02)\n"
-    hidden_dir(hidden).write_text(
-        "import pathlib,subprocess,sys,time\n"
+    child_code = "import pathlib,sys,time\np=pathlib.Path(sys.argv[1])\nend=time.monotonic()+60\nwhile time.monotonic()<end:\n with p.open('a') as f: f.write('beat\\n')\n time.sleep(.02)\n"
+    spawn = (
+        "import subprocess\n"
         f"child=subprocess.Popen([sys.executable,'-c',{child_code!r},{str(marker)!r}],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n"
-        f"while not pathlib.Path({str(marker)!r}).exists(): time.sleep(.01)\n"
-        "time.sleep(.3)\n"
-        "print(child.pid, 'CHECKS_PASSED')\n"
+        f"wait_for({str(marker)!r})\n"
     )
+    hidden_dir(hidden).write_text(publish.script(spawn, "print(child.pid, 'CHECKS_PASSED')\n"))
     criterion = verifier_criterion(
         marker="CHECKS_PASSED",
     )
-    parent: list[psutil.Process] = []
-    failed: list[tuple[int, ...]] = []
-    identities = []
-
-    def on_identities(batch):
-        if not parent:
-            parent.append(psutil.Process(batch[0].pid))
-        if not failed and not parent[0].is_running():
-            failed.append(tuple(item.pid for item in batch))
-            raise LimitError("Journal exceeds the limit.")
-        identities.extend(batch)
-
     context = SimpleNamespace(
-        cancelled=threading.Event(), original_workspace=None, on_identities=on_identities
+        cancelled=threading.Event(), original_workspace=None, on_identities=publish.on_identities
     )
     evidence = ArtifactWriter(tmp_path / "evidence", 1000000)
     execution = execute_check(criterion, workspace, hidden, evidence, context)
     child = int((evidence.root / "stdout.bin").read_text().split()[0])
     try:
-        assert child in failed[0]
+        assert child in publish.failed[0]
         assert (execution.outcome, execution.error) == ("error", "verifier_cleanup_failed")
         cleanup = json.loads(next(evidence.root.glob("*-cleanup.json")).read_text())
         assert cleanup["errors"] == ["process_identity_publish_failed"]
         assert cleanup["known_writers_stopped"] is True
         assert child in {item["pid"] for item in cleanup["owned"]}
-        assert child in {item.pid for item in identities}
+        assert child in {item.pid for item in publish.identities}
         assert (
             not psutil.pid_exists(child) or psutil.Process(child).status() == psutil.STATUS_ZOMBIE
         )
@@ -267,7 +255,6 @@ def test_check_snapshot_materializes_saved_files_into_a_fresh_final_copy(tmp_pat
 def test_run_copy_keeps_cleanup_failure_precedence_over_a_later_hidden_file_change(
     tmp_path, monkeypatch
 ):
-    from dryheave import verifiers
     from dryheave.result_models import CheckExecution
     from dryheave.verifiers import VerifierContext, _run_copy
 

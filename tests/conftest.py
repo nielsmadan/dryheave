@@ -10,12 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
+import psutil
 import pytest
 
 from dryheave.bench_models import BenchSpec
-from dryheave.drivers.models import Screen
+from dryheave.drivers.models import ProcessIdentity, Screen
+from dryheave.errors import LimitError
 from dryheave.host import HostContext
 from dryheave.models import AgentKind, CommandSpec, StrictModel
+from dryheave.process_ownership import ProcessOwner
 from dryheave.profile_models import (
     AssetSelection,
     CaptureLimits,
@@ -1779,3 +1782,50 @@ def newest_wheel():
     wheels = sorted((Path(__file__).resolve().parents[1] / "dist").glob("*.whl"))
     assert wheels, "run just build before the packaging tests"
     return max(wheels, key=lambda path: path.stat().st_mtime)
+
+
+WAIT_FOR = """
+import os, sys, time
+def wait_for(path):
+    deadline = time.monotonic() + 60
+    while not os.path.exists(path):
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(.01)
+"""
+
+
+class FailedFinalPublish:
+    def __init__(self, root: Path) -> None:
+        self.parent_published = root / "parent-published"
+        self.child_observed = root / "child-observed"
+        self.parent: psutil.Process | None = None
+        self.failed: list[tuple[int, ...]] = []
+        self.identities: list[ProcessIdentity] = []
+
+    def owner(self) -> ProcessOwner:
+        child_observed = self.child_observed
+
+        class HeldOwner(ProcessOwner):
+            def add(self, process: psutil.Process) -> ProcessIdentity:
+                identity = super().add(process)
+                if identity.parent_pid != os.getpid():
+                    child_observed.touch()
+                return identity
+
+        return HeldOwner(publish_interval=3600)
+
+    def script(self, spawn: str, finish: str) -> str:
+        return (
+            f"{WAIT_FOR}wait_for({str(self.parent_published)!r})\n"
+            f"{spawn}wait_for({str(self.child_observed)!r})\n{finish}"
+        )
+
+    def on_identities(self, batch: tuple[ProcessIdentity, ...]) -> None:
+        if self.parent is None:
+            self.parent = psutil.Process(batch[0].pid)
+            self.parent_published.touch()
+        if not self.failed and not self.parent.is_running():
+            self.failed.append(tuple(item.pid for item in batch))
+            raise LimitError("Journal exceeds the limit.")
+        self.identities.extend(batch)
