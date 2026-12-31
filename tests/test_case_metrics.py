@@ -3,10 +3,10 @@ import sys
 import threading
 from types import SimpleNamespace
 
-import psutil
 import pytest
 
-from conftest import HOST
+from conftest import HOST, FailedFinalPublish
+from dryheave import case_metrics
 from dryheave.case_file import Metric
 from dryheave.case_metrics import (
     MetricsPaths,
@@ -16,7 +16,7 @@ from dryheave.case_metrics import (
     process_failure,
 )
 from dryheave.drivers.artifacts import ArtifactWriter
-from dryheave.errors import InputError, LimitError
+from dryheave.errors import InputError
 from dryheave.models import CommandSpec, EnvironmentReference
 from dryheave.processes import CommandResult
 from dryheave.result_models import MetricValue
@@ -245,26 +245,19 @@ WRITE_ONE_METRIC = (
 
 
 @pytest.mark.integration
-def test_metrics_whose_owned_process_cleanup_fails_report_no_values(tmp_path):
-    child_code = "import time\ntime.sleep(10)\n"
-    program = (
-        "import subprocess, sys, time\n"
+def test_metrics_whose_owned_process_cleanup_fails_report_no_values(tmp_path, monkeypatch):
+    publish = FailedFinalPublish(tmp_path)
+    monkeypatch.setattr(case_metrics, "ProcessOwner", publish.owner)
+    child_code = "import time\ntime.sleep(60)\n"
+    spawn = (
+        "import subprocess\n"
         f"subprocess.Popen([sys.executable, '-c', {child_code!r}], stdin=subprocess.DEVNULL,"
         " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
-        "time.sleep(.3)\n" + WRITE_ONE_METRIC
     )
-    parent: list[psutil.Process] = []
-    failed: list[tuple[int, ...]] = []
-
-    def on_identities(batch):
-        if not parent:
-            parent.append(psutil.Process(batch[0].pid))
-        if not failed and not parent[0].is_running():
-            failed.append(tuple(item.pid for item in batch))
-            raise LimitError("Journal exceeds the limit.")
-
-    result, evidence = run_script(tmp_path, program, on_identities=on_identities)
-    assert failed
+    result, evidence = run_script(
+        tmp_path, publish.script(spawn, WRITE_ONE_METRIC), on_identities=publish.on_identities
+    )
+    assert publish.failed
     assert (result.outcome, result.values, result.error) == ("error", (), "metrics_cleanup_failed")
     cleanup = json.loads(next(evidence.root.glob("*-cleanup.json")).read_text())
     assert cleanup["errors"] == ["process_identity_publish_failed"]
