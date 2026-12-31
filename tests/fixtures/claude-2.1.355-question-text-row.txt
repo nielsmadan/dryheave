@@ -1,0 +1,16 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Name
+
+  │ Whose name should go in the example line at the end of README.md? The file currently has one line: "Disposable
+  │ synthetic greeting task; no real session evidence."
+  ❯ 1. Alice
+       Use the placeholder name Alice in the example line.
+    2. Bob
+       Use the placeholder name Bob in the example line.
+    3. Ada
+       Use the placeholder name Ada in the example line.
+    4. Your name
+       Use your own name, Robin Smith, from the git user.
+    5. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

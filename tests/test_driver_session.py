@@ -9,9 +9,11 @@ from conftest import (
     CHANNEL,
     EDIT_PERMISSION,
     FIX_SCOPE,
-    QUESTION_MENU,
+    NAME_MENU,
+    UNPARSED_MENU,
     AskedQuestion,
     ClaudeQuestionUI,
+    MenuUI,
     ScreenUI,
 )
 from dryheave.drivers.artifacts import ArtifactWriter
@@ -1163,6 +1165,85 @@ def test_free_text_is_typed_into_the_other_option(tmp_path, driver_plan):
         assert ui.answers == {0: "Use mutual TLS"}
 
 
+def test_the_question_menu_is_answered_with_an_option(tmp_path, driver_plan):
+    ui = MenuUI(NAME_MENU)
+    session, terminal = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        result = session.answer(session.question(), DialogSelection(choices=("Ada",)))
+        assert (result.state, session.answered) == ("completed", 1)
+        assert (terminal.keys, ui.answer) == (["Down", "Down", "Enter"], "Ada")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Quillon Vask", "Quillon Vask, " + "and mention every other contributor, " * 6 + "please"],
+    ids=["one-row", "wrapped"],
+)
+def test_the_question_menu_is_answered_with_free_text(tmp_path, driver_plan, text):
+    ui = MenuUI(NAME_MENU)
+    session, terminal = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        result = session.answer(session.question(), DialogSelection(text=text))
+        assert (result.state, session.answered) == ("completed", 1)
+        assert (terminal.keys, terminal.typed, ui.answer) == (
+            ["Down"] * 4 + ["Enter"],
+            [text],
+            text,
+        )
+
+
+@pytest.mark.parametrize(
+    "footer",
+    ["enter to submit \u00b7 ctrl+g to edit in VS Code \u00b7 esc", "enter to submit \u00b7 esc"],
+    ids=["another-editor", "no-editor"],
+)
+def test_question_menu_text_is_submitted_whatever_the_editor_hint(tmp_path, driver_plan, footer):
+    ui = MenuUI(NAME_MENU, footer)
+    session, _ = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        result = session.answer(session.question(), DialogSelection(text="Quillon Vask"))
+        assert (result.state, session.answered, ui.answer) == ("completed", 1, "Quillon Vask")
+
+
+class ReplacingMenuUI(MenuUI):
+    def __init__(self, template, following):
+        super().__init__(template)
+        self.following = following
+
+    def press(self, key):
+        if key == "Enter":
+            super().__init__(self.following)
+        else:
+            super().press(key)
+
+
+def test_a_question_menu_still_open_in_an_unparsed_form_is_not_recorded_as_answered(
+    tmp_path, driver_plan
+):
+    ui = ReplacingMenuUI(NAME_MENU, NAME_MENU.rstrip("\n") + "\n  Choose an answer first\n")
+    session, _ = asking_session(tmp_path, driver_plan, ui)
+    with session:
+        result = session.answer(session.question(), DialogSelection(choices=("Alice",)))
+        assert (result.state, result.reason, session.answered) == (
+            "unsupported",
+            "The question dialog did not advance after its answer.",
+            0,
+        )
+
+
+@pytest.mark.parametrize("header", ["Punctuation \u00b7 Tone", "Tone 1/2"])
+def test_an_unparsed_question_following_the_menu_is_left_to_the_screen_answers(
+    tmp_path, driver_plan, header
+):
+    following = UNPARSED_MENU.replace("Punctuation \u00b7 Tone", header)
+    ui = ReplacingMenuUI(NAME_MENU, following)
+    session, _ = asking_session(tmp_path, driver_plan, ui, terminal=ScreenTerminal(ui))
+    with session:
+        result = session.answer(session.question(), DialogSelection(choices=("Alice",)))
+        assert (result.state, result.reason, session.answered) == ("unsupported", UNRECOGNIZED, 1)
+        assert (session.question(), session.screen().text) == (None, following.rstrip("\n"))
+
+
 def test_free_text_wrapped_across_rows_is_still_confirmed(tmp_path, driver_plan):
     ui = ClaudeQuestionUI((AUTH,), wrap_width=20)
     session, terminal = asking_session(tmp_path, driver_plan, ui)
@@ -1391,7 +1472,7 @@ def test_screen_keys_move_the_highlight_then_enter_continues_the_turn(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    ("template", "key"), [(FIX_SCOPE, "3"), (QUESTION_MENU, "5")], ids=["2.1.296", "2.1.355"]
+    ("template", "key"), [(FIX_SCOPE, "3"), (UNPARSED_MENU, "5")], ids=["2.1.296", "unparsed-menu"]
 )
 def test_screen_text_is_typed_into_the_focused_text_row(tmp_path, driver_plan, template, key):
     ui = ScreenUI(template)

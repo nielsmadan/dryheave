@@ -3,7 +3,18 @@ from pathlib import Path
 
 import pytest
 
-from conftest import EDIT_PERMISSION, AskedQuestion, ClaudeQuestionUI, ScreenUI
+from conftest import (
+    EDIT_PERMISSION,
+    NAME_MENU,
+    QUESTION_MENU,
+    SELECT_FOOTER,
+    SUBMIT_FOOTER,
+    UNPARSED_MENU,
+    AskedQuestion,
+    ClaudeQuestionUI,
+    MenuUI,
+    ScreenUI,
+)
 from conftest import FIX_SCOPE as FIX_SCOPE_SCREEN
 from dryheave.drivers.dialogs import (
     CODEX_APPROVALS,
@@ -24,6 +35,7 @@ from dryheave.drivers.dialogs import (
     submittable,
 )
 from dryheave.drivers.models import DialogRow, Screen
+from dryheave.drivers.session import same_question
 from dryheave.models import AgentKind
 
 CODEX_DIALOGS = json.loads(Path("tests/fixtures/codex-dialogs.json").read_text())
@@ -649,8 +661,154 @@ def claude_fixture(name):
     return Screen(text=text, exited=None, cursor={"x": 0, "y": 0})
 
 
-def test_the_claude_question_menu_without_a_chat_row_is_answerable():
-    screen = claude_fixture("2.1.355-question")
+NAME_QUESTION = (
+    "Whose name should go in the example line at the end of README.md? The file currently has "
+    'one line: "Disposable synthetic greeting task; no real session evidence."'
+)
+OPTION_FOCUSED = NAME_MENU.replace("5. Type something else", "5. {text}")
+TEXT_FOCUSED = (
+    OPTION_FOCUSED.replace("\u276f 1.", "  1.")
+    .replace("  5.", "\u276f 5.")
+    .replace(SELECT_FOOTER, SUBMIT_FOOTER)
+)
+
+
+@pytest.mark.parametrize(
+    ("template", "text", "focused"),
+    [
+        (OPTION_FOCUSED, "Type something else", 0),
+        (OPTION_FOCUSED, "Quillon Vask", 0),
+        (TEXT_FOCUSED, "Type something else", 4),
+        (TEXT_FOCUSED, "5", 4),
+        (TEXT_FOCUSED, "5Quillon Vask", 4),
+        (TEXT_FOCUSED, "5Quillon Vask5", 4),
+        (TEXT_FOCUSED, "don't ask again", 4),
+    ],
+    ids=[
+        "option",
+        "option-with-text",
+        "text-empty",
+        "text-digit",
+        "text-name",
+        "text-name-digit",
+        "text-permission-wording",
+    ],
+)
+def test_the_question_menu_reads_the_same_question_in_every_state(template, text, focused):
+    found = parse(template.format(text=text))
+    assert (found.question, found.options, found.rows[-1].kind, found.rows[-1].label) == (
+        NAME_QUESTION,
+        ("Alice", "Bob", "Ada", "Your name"),
+        "text",
+        text,
+    )
+    assert found.focused == focused
+    assert same_question(found, parse(NAME_MENU))
+
+
+def test_the_first_recorded_question_menu_is_parsed():
+    found = parse(QUESTION_MENU)
+    assert (found.question, found.options, found.rows[-1].label, found.focused) == (
+        "Which punctuation should the greeting use?",
+        ("Exclamation mark (Recommended)", "Period", "Comma only", "Question mark"),
+        "Type something else",
+        0,
+    )
+
+
+def test_wrapped_text_in_the_question_menu_is_joined():
+    ui = MenuUI(NAME_MENU)
+    for _ in range(4):
+        ui.press("Down")
+    text = "Quillon Vask, " + "and mention every other contributor, " * 6 + "please"
+    ui.type(text)
+    assert parse(ui.render()).rows[-1].label == text
+
+
+def asking(question):
+    start, end = NAME_MENU.index("Whose name"), NAME_MENU.index("\n  \u276f 1.")
+    return NAME_MENU[:start] + question + NAME_MENU[end:]
+
+
+TWO_ROWS = NAME_MENU[: NAME_MENU.index("    2. Bob")] + NAME_MENU[
+    NAME_MENU.index("    5.") :
+].replace("5.", "2.")
+
+
+def test_a_replaced_question_in_the_menu_is_parsed():
+    assert parse(asking("Which name?")).question == "Which name?"
+
+
+COMMAND_PERMISSION = (
+    Path("tests/fixtures/claude-2.1.355-command-permission.txt").read_text().rstrip()
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        COMMAND_PERMISSION,
+        NAME_MENU + COMMAND_PERMISSION[COMMAND_PERMISSION.index(" Do you want") :],
+        COMMAND_PERMISSION.replace(
+            " tab to amend \u00b7 esc to cancel",
+            "  \u2191/\u2193 to navigate \u00b7 " + SELECT_FOOTER,
+        )
+        + " to cancel",
+        NAME_MENU + "\n" + "\u2500" * 40 + "\n\u276f \n" + "\u2500" * 40 + "\n  main",
+        "\n".join("  " + line for line in NAME_MENU.splitlines()),
+        NAME_MENU.replace("Whose name should", "Allow this?\n  \u2502 Do not ask again"),
+        NAME_MENU.replace("2. Bob", "2. Yes, and don't ask again"),
+        NAME_MENU.replace("1. Alice", "1. [ ] Alice").replace("2. Bob", "2. [ ] Bob"),
+        UNPARSED_MENU,
+        NAME_MENU.replace("    5.", "  \u2193 5."),
+        NAME_MENU.replace(SELECT_FOOTER, SUBMIT_FOOTER),
+        NAME_MENU.replace("\u276f 1.", "  1.").replace("  5.", "\u276f 5."),
+        NAME_MENU.replace("\u276f 1.", "  1."),
+        NAME_MENU.replace("something else", "something\n   that does not line up"),
+        asking("Do you want to proceed?"),
+        asking("Allow this command?"),
+        asking("Trust this repository?"),
+        asking("Do you want to\n  \u2502 proceed?"),
+        NAME_MENU.replace("2. Bob", "2. Yes, and don't ask\n       again for python3"),
+        NAME_MENU.replace("Type something else", "No, and tell Claude what to do differently"),
+        NAME_MENU.replace("1. Alice", "1. \u2610 Alice").replace("2. Bob", "2. \u2610 Bob"),
+        NAME_MENU.replace("\n\n  \u2191/", "\n  \u2191/"),
+        NAME_MENU.replace("3. Ada", "4. Ada"),
+        TWO_ROWS,
+    ],
+    ids=[
+        "command-permission",
+        "menu-above-permission",
+        "permission-with-menu-footer",
+        "menu-above-composer",
+        "indented-in-output",
+        "permission-question",
+        "permission-option",
+        "multi-select",
+        "several-questions",
+        "scrolled",
+        "submit-footer-on-option",
+        "select-footer-on-text",
+        "no-focus",
+        "misaligned-continuation",
+        "proceed-question",
+        "allow-question",
+        "trust-question",
+        "wrapped-permission-question",
+        "wrapped-permission-option",
+        "permission-last-row",
+        "multi-select-boxes",
+        "no-blank-line-above-footer",
+        "misnumbered",
+        "single-option",
+    ],
+)
+def test_screens_that_do_not_fit_the_question_menu_are_not_parsed(text):
+    assert parse(text) is None
+
+
+def test_an_unparsed_question_menu_is_answerable():
+    screen = ScreenUI(UNPARSED_MENU).screen()
     assert parse(screen.text) is None
     assert answerable_screen(AgentKind.CLAUDE, screen)
 

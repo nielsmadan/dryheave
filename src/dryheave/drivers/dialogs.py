@@ -117,6 +117,17 @@ CLAUDE_QUESTION_ROWS = {
 }
 CLAUDE_MENU_TITLE = "Ask \u00b7 "
 CLAUDE_MENU_FOOTER = re.compile(r"\benter to \S+.* esc to cancel$", re.IGNORECASE)
+MENU_TITLE = re.compile(rf"  {CLAUDE_MENU_TITLE}(?P<header>\S.*)")
+MENU_SEVERAL = re.compile("[\u2610\u2612\u2713\u2714\u2190\u2192\u00b7]|\\d\\s*(?:/|of)\\s*\\d")
+MENU_GUTTER = "  \u2502"
+MENU_OPTION = re.compile(r"  (?P<marker>[\u276f ]) (?P<number>[1-9]\d*)\. (?P<label>\S.*)")
+MENU_CONTINUATION = " " * 7
+MENU_SELECT_FOOTER = "  \u2191/\u2193 to navigate \u00b7 enter to select \u00b7 esc to cancel"
+MENU_SUBMIT_FOOTER = re.compile(
+    "  \u2191/\u2193 to navigate \u00b7 enter to submit"
+    r"(?: \u00b7 ctrl\+g to edit in [^\u00b7]+)? \u00b7 esc to cancel"
+)
+MENU_CHECKBOX = re.compile(r"\[.\]\s|[\u2610\u2611\u2612\u25a1\u25a0\u25cb\u25cf\u25ef\u25c9]")
 CODEX_QUESTION = re.compile(r"Question \d+/\d+(?:\s|$)")
 CODEX_SUBMIT = re.compile(r"(?:^|\| )\S+ to submit (?:answer|all)(?: \||$)", re.IGNORECASE)
 CLAUDE_CHROME_TAIL = 6
@@ -372,7 +383,7 @@ def question_dialog(screen: Screen) -> QuestionDialog | None:
     visible = [index for index, line in enumerate(lines) if line.strip()]
     if not visible:
         return None
-    return _review(lines, visible) or _question(lines, visible)
+    return _review(lines, visible) or _question(lines, visible) or _menu(lines, visible)
 
 
 def _review(lines: list[str], visible: list[int]) -> QuestionDialog | None:
@@ -451,6 +462,79 @@ def _question(lines: list[str], visible: list[int]) -> QuestionDialog | None:
         focused=focused[0] if len(focused) == 1 else None,
         multi_select=multi,
     )
+
+
+def _menu(lines: list[str], visible: list[int]) -> QuestionDialog | None:
+    footer = lines[visible[-1]]
+    top = next((index for index in reversed(visible) if RULE.fullmatch(lines[index])), None)
+    typing = MENU_SUBMIT_FOOTER.fullmatch(footer) is not None
+    if top is None or not (typing or footer == MENU_SELECT_FOOTER):
+        return None
+    title, *body = lines[top + 1 : visible[-1]] or [""]
+    heading = MENU_TITLE.fullmatch(title)
+    if heading is None or MENU_SEVERAL.search(heading["header"]):
+        return None
+    if len(body) < QUESTION_TAIL or body[0] or body[-1]:
+        return None
+    asked, question = _menu_question(body[1:])
+    rows = _menu_rows(body[1 + len(asked) : -1])
+    if not question or rows is None or len(rows) <= MIN_ROWS:
+        return None
+    *options, (text, _) = rows
+    focused = [index for index, (_, focus) in enumerate(rows) if focus]
+    shown = options if typing else rows
+    wording = [
+        title,
+        question,
+        *(line.removeprefix(MENU_GUTTER) for line in asked),
+        *(text for words, _ in shown for text in (*words, " ".join(words))),
+    ]
+    if (
+        len(focused) != 1
+        or (focused[0] == len(options)) != typing
+        or any(MENU_CHECKBOX.match(words[0]) for words, _ in options)
+        or permission_like("\n".join(wording))
+    ):
+        return None
+    return QuestionDialog(
+        kind="question",
+        question=question,
+        rows=(
+            *(DialogRow(kind="option", label=words[0]) for words, _ in options),
+            DialogRow(kind="text", label=" ".join(text)),
+        ),
+        focused=focused[0],
+    )
+
+
+def _menu_question(lines: list[str]) -> tuple[list[str], str]:
+    asked = list(takewhile(lambda line: line.startswith(MENU_GUTTER), lines))
+    return asked, " ".join(" ".join(line.removeprefix(MENU_GUTTER) for line in asked).split())
+
+
+def menu_asks(screen: Screen, question: str) -> bool:
+    lines = [line.rstrip() for line in screen.text.splitlines()]
+    below = list(takewhile(lambda line: not RULE.fullmatch(line), reversed(lines)))[::-1]
+    menu = [line for line in below if line]
+    return (
+        len(below) < len(lines)
+        and bool(menu)
+        and MENU_TITLE.fullmatch(menu[0]) is not None
+        and _menu_question(menu[1:])[1] == question
+    )
+
+
+def _menu_rows(lines: list[str]) -> list[tuple[list[str], bool]] | None:
+    rows: list[tuple[list[str], bool]] = []
+    for line in lines:
+        match = MENU_OPTION.fullmatch(line)
+        if match is not None and int(match["number"]) == len(rows) + 1:
+            rows.append(([match["label"]], match["marker"] == "\u276f"))
+        elif rows and line.startswith(MENU_CONTINUATION):
+            rows[-1][0].append(line.strip())
+        else:
+            return None
+    return rows
 
 
 def _option_column(lines: list[str], lead: int, footer: str) -> list[str] | None:

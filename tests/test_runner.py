@@ -13,7 +13,7 @@ from conftest import (
     FIX_SCOPE,
     FIXED_GREETING,
     HOST,
-    QUESTION_MENU,
+    UNPARSED_MENU,
     AskedQuestion,
     ClaudeQuestionUI,
     ScreenUI,
@@ -2375,9 +2375,9 @@ def test_a_screen_is_answered_one_key_at_a_time_guided_by_the_follow_up_hint(
     ("template", "seen", "key"),
     [
         (FIX_SCOPE, "Apply fixes for the Should Fix findings?", "3"),
-        (QUESTION_MENU, "Which punctuation should the greeting use?", "5"),
+        (UNPARSED_MENU, "Which punctuation should the greeting use?", "5"),
     ],
-    ids=["2.1.296", "2.1.355"],
+    ids=["2.1.296", "unparsed-menu"],
 )
 def test_wrapped_free_text_is_typed_into_a_screen_then_submitted_once(
     store, benchmark, monkeypatch, template, seen, key
