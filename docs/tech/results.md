@@ -284,6 +284,17 @@ ahead of the next follow-up), so later-phase criteria not met do not fail it; an
 intent with no result is `unknown`. `completed` is true when the attempt stopped
 with `done_check_passed`.
 
+`Grading.stalled_calls` and `AttemptReport.stalled_calls` carry the attempt's
+`StalledCall` entries from `CapturedAttempt.stalled_calls` (report-only; they never
+affect outcomes, counting or exclusions). A call counts as standing still when it has
+been open for 10 minutes with no new native log event in its own thread (other threads
+and screen redraws do not count as progress; done-check time is excluded), so a long
+test run with no new log events is reported too. Each call is reported once while
+running, records its final `duration_seconds` if it finishes later, and includes any
+call still open when the attempt hit its time limit (`at_timeout: true`). Command
+previews are redacted and shortened to 240 characters. When empty, `stalled_calls` is
+omitted from serialized JSON so earlier stored results stay byte for byte unchanged.
+
 Reports show scheduled trials, attempts, completed/scored/counted counts, reasons
 for exclusion and distributions with observed/unknown counts. Spending retains
 failed, interrupted, retried and excluded attempts. Unfinished grading results reconstruct

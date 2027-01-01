@@ -934,3 +934,67 @@ def test_render_report_html_shows_agent_usage_only_when_subagents_exist() -> Non
     assert "<unsafe>" not in html
     assert "<td>unassigned</td>" in html
     assert "<td>30</td><td>unknown</td><td>60</td><td>10</td><td>unknown</td>" in html
+
+
+def test_render_report_html_shows_stalled_calls_only_when_present() -> None:
+    from dryheave.drivers.models import StalledCall
+
+    without = render_report_html([(_build_report(), None)], {CASE_ID: _case_page()})
+    assert "Stalled or timed-out commands" not in without
+
+    stalled = (
+        StalledCall(
+            tool_call_id="c1",
+            tool_name="Bash",
+            command="pytest -q <unsafe>",
+            thread_id="sub-1",
+            parent_thread_id="root",
+            agent_kind="subagent",
+            agent_name="reviewer",
+            agent_type="code-reviewer",
+            status="finished",
+            reported_after_seconds=600.0,
+            duration_seconds=725.0,
+        ),
+        StalledCall(
+            tool_call_id="c2",
+            tool_name="Bash",
+            command="sleep 999",
+            thread_id="root",
+            agent_kind="main",
+            status="open",
+            duration_seconds=120.0,
+            at_timeout=True,
+        ),
+    )
+    tokens = TokenUsage(provenance="fixture")
+    grading = _grading(
+        roles=(_role("agent", tokens), _role("simulated_user", tokens), _role("judge", tokens))
+    ).model_copy(update={"stalled_calls": stalled})
+    attempt = _attempt("attempt-1", grading).model_copy(update={"stalled_calls": stalled})
+    report = with_derived(
+        RunReport(
+            run_id="a" * 32,
+            created_at=datetime.now(UTC),
+            bench_id="a" * 64,
+            durable_sequence=1,
+            scheduled_trials=1,
+            unstarted_trials=(),
+            input_error=None,
+            attempts=(attempt,),
+            groups=group_metrics((attempt,)),
+        )
+    )
+    html = render_report_html([(report, None)], {CASE_ID: _case_page()})
+    assert "<h2>Stalled or timed-out commands</h2>" in html
+    assert (
+        "<td>subagent</td><td>sub-1</td><td>code-reviewer</td><td>reviewer</td>"
+        "<td>finished</td><td>Bash: pytest -q &lt;unsafe&gt;</td>"
+        "<td>10m 00s</td><td>12m 05s</td><td>no</td>"
+    ) in html
+    assert (
+        "<td>main</td><td>root</td><td>\u2013</td><td>\u2013</td>"
+        "<td>open</td><td>Bash: sleep 999</td>"
+        "<td>\u2013</td><td>2m 00s</td><td>yes</td>"
+    ) in html
+    assert "<unsafe>" not in html

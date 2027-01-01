@@ -366,6 +366,7 @@ def _initial(
             enabled=_done_checks_enabled(execution),
         ),
         roles=role_metrics(inputs, state, ()),
+        stalled_calls=capture.stalled_calls if capture else (),
     )
 
 

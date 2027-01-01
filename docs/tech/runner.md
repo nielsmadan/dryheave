@@ -396,6 +396,20 @@ run was cancelled (`cancelled`). Done-check wall time does not count against the
 agent: the agent deadline, driver deadline and terminal deadline move by it and
 `agent_seconds` excludes it. Reaching the agent, driver or terminal lifetime limit
 stops the attempt as `timeout`, while artifact or process limits still stop as `error`.
+During execution, `TrialExecution` pauses stall tracking around each done check so
+done-check wall time does not count as standing still. When a tool call stands still
+for 10 minutes with no new native log event in its own thread, the runner appends a
+`stalled-call` journal event and writes a progress line to stderr naming the elapsed
+time, the thread's idle time, the actor (main agent or subagent name/type/ID) and the
+redacted, shortened command. A long test run that emits no new log events is
+reported the same way; reporting never ends, nudges or alters an attempt. After `close()` drains remaining logs,
+`CapturedAttempt.stalled_calls` records reported calls (with final duration if they
+finished later). When the attempt ends at `timeout`, `DriverSession.close()` freezes
+the open-call snapshot before ending the terminal or draining logs, so shutdown
+`aborted` events or error tool results never hide or finish calls that were still open
+at the limit (`at_timeout: true`, including calls under 10 minutes), while calls that
+ended before the limit stay `finished`. When empty, `stalled_calls` is omitted from
+serialized JSON so earlier captures stay byte for byte unchanged.
 A done check has its own deadline of
 `max(600 s, done-check judge total_seconds)`.
 

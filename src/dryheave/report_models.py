@@ -2,6 +2,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, Field, SerializerFunctionWrapHandler, model_serializer
 
+from dryheave.drivers.models import StalledCall
 from dryheave.models import Name, ObjectId, RunId, StrictModel
 from dryheave.result_models import (
     AttemptOutcome,
@@ -120,6 +121,7 @@ class AttemptReport(StrictModel):
     roles: tuple[RoleMetrics, ...] = ()
     counting: Counting | None = None
     topline: AttemptTopline | None = None
+    stalled_calls: tuple[StalledCall, ...] = ()
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
@@ -127,6 +129,8 @@ class AttemptReport(StrictModel):
         for name in ("counting", "topline"):
             if getattr(self, name) is None:
                 value.pop(name, None)
+        if not self.stalled_calls:
+            value.pop("stalled_calls", None)
         return value
 
 

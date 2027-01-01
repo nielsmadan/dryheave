@@ -458,6 +458,19 @@ def _report_run(
             except DryheaveError:
                 raw = "invalid"
                 current = (*current, "current_capture_invalid")
+        if result and result.phase == "finished":
+            roles = result.roles
+            stalled_calls = result.stalled_calls
+        else:
+            inputs = load_grading_inputs(store, execution, state)
+            roles = role_metrics(inputs, state, saved_judge_calls(execution, state))
+            stalled_calls = (
+                result.stalled_calls
+                if result and result.stalled_calls
+                else inputs.capture.stalled_calls
+                if inputs.capture
+                else ()
+            )
         rows.append(
             AttemptReport(
                 attempt_id=state.attempt_id,
@@ -485,13 +498,8 @@ def _report_run(
                 current_exclusions=current,
                 raw_evidence=raw,
                 mode=execution.options.mode if execution.options else None,
-                roles=result.roles
-                if result and result.phase == "finished"
-                else role_metrics(
-                    load_grading_inputs(store, execution, state),
-                    state,
-                    saved_judge_calls(execution, state),
-                ),
+                roles=roles,
+                stalled_calls=stalled_calls,
             )
         )
     attempted = {item.trial_id for item in rows}

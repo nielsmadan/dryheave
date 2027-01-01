@@ -504,3 +504,326 @@ def test_done_check_longer_than_remaining_time_keeps_terminal_alive(
     assert captured.stop_reason == "done_check_passed"
     assert observed["watchdog_error_during_check"] is None
     assert observed["terminal"].deadline == pytest.approx(observed["initial_deadline"] + 15.0)
+
+
+def test_runner_reports_stalled_call_to_progress_journal_capture_grading_and_report(
+    store, benchmark, short_runtime, monkeypatch
+):
+    from dryheave.drivers.codex import CodexAdapter
+    from dryheave.drivers.models import Screen
+    from dryheave.grading import grade_run
+    from dryheave.journals import RunStore
+    from dryheave.report_html import render_report_html
+    from dryheave.reports import report_run
+    from dryheave.serialization import canonical_json
+
+    now = [0.0]
+    messages: list[str] = []
+    source = FakeEventSource([])
+
+    class ClockTerminal(FixtureTerminal):
+        def __init__(self, runtime, *, limits):
+            super().__init__([], source, AgentKind.CODEX)
+            self.artifacts = ArtifactWriter(runtime, limits.max_artifact_bytes)
+            self.session = "fake-stall"
+            self.current = Screen(text="\u203a", exited=None)
+
+            class Owner:
+                def publish(self, on_identities, *, force=False):
+                    return None
+
+            self.owner = Owner()
+            self.deadline = limits.duration_seconds
+            self.wait_polls = 0
+            self.adapter = CodexAdapter()
+            self.finished_sent = False
+
+        def paste(self, text):
+            self.pastes.append(text)
+            self.current = Screen(text="\u203a " + text, exited=None)
+
+        def enter(self):
+            self.enters += 1
+            self.current = Screen(text="Working\n\u203a", exited=None)
+            open_records = [
+                {
+                    "type": "session_meta",
+                    "payload": {"id": "root", "cwd": self.plan.cwd},
+                },
+                {
+                    "type": "event_msg",
+                    "payload": {"type": "task_started", "turn_id": "t1"},
+                },
+                {
+                    "type": "event_msg",
+                    "payload": {"type": "user_message", "message": self.pastes[-1]},
+                },
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call",
+                        "id": "fc-1",
+                        "call_id": "call-hang",
+                        "name": "shell",
+                        "status": "completed",
+                        "arguments": json.dumps({"command": "pytest -q --slow"}),
+                    },
+                },
+            ]
+            source.batches.append(
+                [event for record in open_records for event in self.adapter.feed(record)]
+            )
+
+        def state(self):
+            if self.enters and not self.finished_sent:
+                self.wait_polls += 1
+                if self.wait_polls == 2:
+                    now[0] += 600.0
+                    self.current = Screen(text="Spinner /\n\u203a", exited=None)
+                elif self.wait_polls == 4:
+                    self.finished_sent = True
+                    now[0] += 120.0
+                    close_records = [
+                        {
+                            "type": "response_item",
+                            "payload": {
+                                "type": "function_call_output",
+                                "id": "fco-1",
+                                "call_id": "call-hang",
+                                "output": "ok",
+                            },
+                        },
+                        {
+                            "type": "event_msg",
+                            "payload": {"type": "agent_message", "message": "Done."},
+                        },
+                        {
+                            "type": "event_msg",
+                            "payload": {
+                                "type": "task_complete",
+                                "turn_id": "t1",
+                                "last_agent_message": "Done.",
+                            },
+                        },
+                    ]
+                    source.batches.append(
+                        [event for record in close_records for event in self.adapter.feed(record)]
+                    )
+            return self.current
+
+    monkeypatch.setattr("dryheave.runner_attempt.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("dryheave.drivers.session.time.monotonic", lambda: now[0])
+    for_duration = DriverLimits.for_duration
+    monkeypatch.setattr(
+        "dryheave.runner_attempt.DriverLimits.for_duration",
+        lambda _seconds: for_duration(1200.0),
+    )
+    monkeypatch.setattr("dryheave.runner_attempt.TuiTestTerminal", ClockTerminal)
+    monkeypatch.setattr(
+        "dryheave.runner_attempt.NativeLogSource",
+        lambda *_args, **_kwargs: source,
+    )
+    result = run_bench(
+        store,
+        create_bench(store, benchmark),
+        options=RunOptions(
+            mode="native",
+            runtime_root=str(short_runtime),
+            budget=RunBudget(max_turns=1, max_done_checks=0),
+        ),
+        host=HOST,
+        progress=messages.append,
+    )
+    assert len(messages) == 1
+    assert "still running after 10m 00s" in messages[0]
+    assert "main agent running shell: pytest -q --slow" in messages[0]
+
+    journal = RunStore(store.root).inspect(result.run_id)
+    stall_events = [event for event in journal.events if event.event == "stalled-call"]
+    assert len(stall_events) == 1
+    assert stall_events[0].data["command"] == "pytest -q --slow"
+
+    captured = load_capture(store, result.pending_grading[0])
+    assert len(captured.stalled_calls) == 1
+    assert (
+        captured.stalled_calls[0].status,
+        captured.stalled_calls[0].reported_after_seconds,
+        captured.stalled_calls[0].duration_seconds,
+    ) == ("finished", 600.0, 720.0)
+    assert b"stalled_calls" in canonical_json(captured)
+
+    grade_run(store, result.run_id)
+    report = report_run(store, result.run_id)
+    attempt = report.attempts[0]
+    assert len(attempt.stalled_calls) == 1
+    assert attempt.result is not None
+    assert attempt.result.stalled_calls == captured.stalled_calls
+    html = render_report_html([(report, None)], {})
+    assert "<h2>Stalled or timed-out commands</h2>" in html
+    assert "shell: pytest -q --slow" in html
+    assert "12m 00s" in html
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "expect_reported"),
+    [(120.0, None), (700.0, 600.0)],
+    ids=["under-10m", "over-10m"],
+)
+def test_timeout_freezes_open_calls_before_close_drains_aborted_or_error_result(
+    store, benchmark, short_runtime, monkeypatch, elapsed, expect_reported
+):
+    from dryheave.drivers.codex import CodexAdapter
+    from dryheave.drivers.models import Screen
+
+    now = [0.0]
+    source = FakeEventSource([])
+    adapter = CodexAdapter()
+
+    if expect_reported is not None:
+        call_finished = {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "id": "fc-early",
+                "call_id": "call-early",
+                "name": "shell",
+                "status": "completed",
+                "arguments": json.dumps({"command": "pytest -q early"}),
+            },
+        }
+        call_finished_out = {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "id": "fco-early",
+                "call_id": "call-early",
+                "output": "ok",
+            },
+        }
+    else:
+        call_finished = None
+        call_finished_out = None
+
+    class TimeoutTerminal(FixtureTerminal):
+        def __init__(self, runtime, *, limits):
+            super().__init__([], source, AgentKind.CODEX)
+            self.artifacts = ArtifactWriter(runtime, limits.max_artifact_bytes)
+            self.session = "fake-timeout"
+            self.current = Screen(text="\u203a", exited=None)
+
+            class Owner:
+                def publish(self, on_identities, *, force=False):
+                    return None
+
+            self.owner = Owner()
+            self.deadline = limits.duration_seconds
+            self.wait_polls = 0
+
+        def paste(self, text):
+            self.pastes.append(text)
+            self.current = Screen(text="\u203a " + text, exited=None)
+
+        def enter(self):
+            self.enters += 1
+            self.current = Screen(text="Working\n\u203a", exited=None)
+            open_records = [
+                {"type": "session_meta", "payload": {"id": "root", "cwd": self.plan.cwd}},
+                {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
+                {
+                    "type": "event_msg",
+                    "payload": {"type": "user_message", "message": self.pastes[-1]},
+                },
+                *([] if call_finished is None else [call_finished]),
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call",
+                        "id": "fc-open",
+                        "call_id": "call-open",
+                        "name": "shell",
+                        "status": "completed",
+                        "arguments": json.dumps({"command": "sleep 9999"}),
+                    },
+                },
+            ]
+            source.batches.append(
+                [event for record in open_records for event in adapter.feed(record)]
+            )
+
+        def state(self):
+            if self.enters:
+                self.wait_polls += 1
+                if expect_reported is not None and self.wait_polls == 2:
+                    now[0] += expect_reported
+                elif expect_reported is not None and self.wait_polls == 3:
+                    now[0] += 30.0
+                    source.batches.append(list(adapter.feed(call_finished_out)))
+                elif self.wait_polls >= (4 if expect_reported is not None else 2):
+                    now[0] = elapsed
+            return self.current
+
+        def close(self):
+            now[0] += 5.0
+            close_records = [
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call_output",
+                        "id": "fco-open",
+                        "call_id": "call-open",
+                        "output": "error: terminated",
+                    },
+                },
+                {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": "t1"}},
+            ]
+            source.batches.append(
+                [event for record in close_records for event in adapter.feed(record)]
+            )
+            return super().close()
+
+    monkeypatch.setattr("dryheave.runner_attempt.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("dryheave.drivers.session.time.monotonic", lambda: now[0])
+    for_duration = DriverLimits.for_duration
+    monkeypatch.setattr(
+        "dryheave.runner_attempt.DriverLimits.for_duration",
+        lambda _seconds: for_duration(elapsed),
+    )
+    monkeypatch.setattr("dryheave.runner_attempt.TuiTestTerminal", TimeoutTerminal)
+    monkeypatch.setattr(
+        "dryheave.runner_attempt.NativeLogSource",
+        lambda *_args, **_kwargs: source,
+    )
+    result = run_bench(
+        store,
+        create_bench(store, benchmark),
+        options=RunOptions(
+            mode="native",
+            runtime_root=str(short_runtime),
+            budget=RunBudget(max_turns=1, max_done_checks=0),
+        ),
+        host=HOST,
+        progress=lambda _msg: None,
+    )
+    captured = load_capture(store, result.pending_grading[0])
+    assert captured.stop_reason == "timeout"
+    by_id = {item.tool_call_id: item for item in captured.stalled_calls}
+    assert set(by_id) == (
+        {"call-early", "call-open"} if expect_reported is not None else {"call-open"}
+    )
+    call = by_id["call-open"]
+    assert (
+        call.command,
+        call.status,
+        call.reported_after_seconds,
+        call.duration_seconds,
+        call.at_timeout,
+    ) == ("sleep 9999", "open", expect_reported, elapsed, True)
+    if expect_reported is not None:
+        early = by_id["call-early"]
+        assert (
+            early.command,
+            early.status,
+            early.reported_after_seconds,
+            early.duration_seconds,
+            early.at_timeout,
+        ) == ("pytest -q early", "finished", 600.0, 630.0, False)

@@ -1,8 +1,10 @@
 import os
+import sys
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -63,6 +65,7 @@ from dryheave.drivers.models import (
     QuestionDialog,
     Screen,
     ScreenAction,
+    StalledCall,
     UsageObservation,
 )
 from dryheave.drivers.session import (
@@ -71,6 +74,7 @@ from dryheave.drivers.session import (
     SCREEN_WAIT_EXPIRED,
     DriverSession,
 )
+from dryheave.drivers.stalls import format_stall_message
 from dryheave.drivers.tui_test import TuiTestTerminal
 from dryheave.errors import DryheaveError, InputError
 from dryheave.feedback_loop import (
@@ -164,6 +168,7 @@ FALLBACK_DECISION = SimulatedUserDecision(
     "the done check found problems.",
 )
 FEEDBACK_EVENT = "feedback"
+STALLED_CALL_EVENT = "stalled-call"
 INVALID_DIALOG_ANSWER = "invalid_dialog_answer"
 INVALID_DIALOG_PREFIX = f"{INVALID_DIALOG_ANSWER}: "
 INVALID_SCREEN_ANSWER = "invalid_screen_answer"
@@ -284,8 +289,12 @@ def describe_error(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}{origin}"
 
 
+def _default_progress(message: str) -> None:
+    print(f"dryheave: {message}", file=sys.stderr, flush=True)
+
+
 class TrialExecution:
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         store: ObjectStore,
         journal: ExecutionJournal,
@@ -293,11 +302,14 @@ class TrialExecution:
         trial: TrialSpec,
         state: AttemptState,
         cancelled: Event,
+        *,
+        progress: Callable[[str], None] | None = None,
     ) -> None:
         if journal.options is None:
             raise InputError("Run execution options are missing.")
         self.store, self.journal, self.bench, self.trial = store, journal, bench, trial
         self.state, self.cancelled = state, cancelled
+        self._progress = progress or _default_progress
         self.options = journal.options.for_case(trial.case_id)
         self.root = journal.attempt_root(state)
         self.workspace = journal.workspace_path(state)
@@ -344,6 +356,15 @@ class TrialExecution:
         self.usage = UsageObservation(
             records=(), unattributed=(), session_graph={}, missing_session_usage=()
         )
+        self.stalled_calls: tuple[StalledCall, ...] = ()
+
+    def _on_stall(self, call: StalledCall, idle_seconds: float) -> None:
+        self.journal.record(
+            self.state,
+            STALLED_CALL_EVENT,
+            call.model_dump(mode="json") | {"idle_seconds": idle_seconds},
+        )
+        self._progress(format_stall_message(call, idle_seconds=idle_seconds))
 
     def update(self, **changes: object) -> None:
         self.state = self.state.model_copy(update=changes)
@@ -433,6 +454,8 @@ class TrialExecution:
                 agent=self.state.launch_plan.agent,
                 limits=limits,
                 cancelled=self.cancelled,
+                on_stall=self._on_stall,
+                workspace_root=str(self.workspace),
             )
         if self.options.runtime_root is None:
             raise InputError("Native mode requires an explicit short runtime root.")
@@ -461,6 +484,8 @@ class TrialExecution:
             agent=self.state.launch_plan.agent,
             limits=limits,
             cancelled=self.cancelled,
+            on_stall=self._on_stall,
+            workspace_root=str(self.workspace),
         )
 
     def execute(
@@ -944,6 +969,7 @@ class TrialExecution:
         deadline = started + provisional
         if self.driver is not None:
             self.driver.extend_deadline(provisional)
+            self.driver.pause_stalls()
         calls: list[RoleCall] = []
         judged = 0
         seconds = 0.0
@@ -961,6 +987,8 @@ class TrialExecution:
                     result = attempt
                     break
         finally:
+            if self.driver is not None:
+                self.driver.resume_stalls()
             self._exclude(time.monotonic() - started, provisional=provisional)
         if result is None:
             result = DoneCheckResult(
@@ -1279,6 +1307,11 @@ class TrialExecution:
                     known_writers_stopped=False,
                     errors=("driver_cleanup_failed",),
                 )
+            finally:
+                with suppress(OSError, DryheaveError):
+                    self.stalled_calls = self.driver.stall_snapshot(
+                        at_timeout=self.state.stop_reason == "timeout"
+                    )
             self.update(launch=self.driver.launch or self.state.launch)
         elif self.terminal is not None:
             self.cleanup = self.terminal.close()
@@ -1345,6 +1378,7 @@ class TrialExecution:
             evidence_files={name: digest(content) for name, content in evidence.items()},
             evidence_omissions=omissions,
             errors=tuple(self.errors),
+            stalled_calls=self.stalled_calls,
         )
         try:
             identifier = self.store.put(

@@ -7,6 +7,7 @@ from dryheave.drivers.models import (
     LaunchObservation,
     Observation,
     ProcessIdentity,
+    StalledCall,
     Submission,
     UsageObservation,
 )
@@ -170,12 +171,15 @@ class CapturedAttempt(StrictModel):
         "Cheat check, counting, deterministic grading and price calculation are pending.",
     )
     feedback: FeedbackProgress | None = None
+    stalled_calls: tuple[StalledCall, ...] = ()
 
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
         if self.feedback is None:
             value.pop("feedback", None)
+        if not self.stalled_calls:
+            value.pop("stalled_calls", None)
         return value
 
 

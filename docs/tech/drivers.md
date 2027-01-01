@@ -38,6 +38,44 @@ lock and persist attempt/launch identity before constructing a native session.
   `session.events` contains bounded native tool/dialogue/lifecycle evidence.
   `session.usage_snapshot()` returns attributable and unattributed records, the
   observed session graph, missing usage nodes and explicitly partial coverage.
+- `session.stalls` (`drivers.stalls.StallTracker`) tracks open native tool calls
+  per thread without affecting turn completion, timeouts or grading. A tool call
+  counts as standing still once it has been open for 10 minutes (`STALL_SECONDS`)
+  and its own thread has had no new native log event in that time; events in other
+  threads and changing terminal screens do not count as progress. A long-running
+  test command that writes no new native log event is reported too, which is why
+  the feature only reports and never ends, nudges or changes an attempt.
+  - Matching uses explicit tool call IDs only: Claude `tool_use.id` with
+    `tool_result.tool_use_id`, and Codex `function_call`/`custom_tool_call`
+    `call_id` with `function_call_output`/`custom_tool_call_output` `call_id`.
+    Calls without an ID are ignored rather than guessed. An `aborted` event
+    (closing that turn when `turn_id` is set, else the thread) or a `completed`
+    event with a matching `turn_id` closes open calls.
+  - Calls that only wait for the user (`AskUserQuestion`, `request_user_input`)
+    are ignored. Calls that wait for a subagent (`Agent`, `wait`, `spawn_agent`)
+    are not reported while an unfinished descendant below them is making progress
+    or has an open call of its own (so only the subagent's own command is named,
+    including at a time limit); if a descendant is quiet without an open call,
+    the wait call is reported with the subagent's name (only descendants that
+    had an event since that wait call opened, unless the call names explicit
+    target IDs).
+  - Actor attribution uses the subagent `agent_name`, `agent_type` and
+    `parent_session_id` metadata recorded by the Claude and Codex adapters, falling
+    back to `thread_id` when a name has not been observed.
+  - Each call is reported at most once during the run (`on_stall`). If it finishes
+    later, its record switches to `status: "finished"` with its final
+    `duration_seconds`.
+  - `pause_stalls()` / `resume_stalls()` shift tracked timestamps forward by
+    done-check wall time so done checks do not count as standing still.
+  - `stall_snapshot(at_timeout=...)` returns reported calls and, when
+    `at_timeout` is true, any call still open at the time limit even if it had
+    not reached 10 minutes yet (`at_timeout: true`, `reported_after_seconds`
+    omitted). No new stall reports fire during `close()`, though final drained
+    log events still update finished durations.
+  - Command previews (`drivers.stalls.sanitize_command`) collapse whitespace,
+    strip control characters, reuse `profile_security.redact_text` and
+    `profile_security.relative_paths` (shared with `judges.py`), and truncate
+    to `COMMAND_DISPLAY_CHARS` (240) with `…`.
 - `drivers.fake.FakeTerminal` and `FakeEventSource` implement the same seams with
   deterministic screens/event batches and injected partial/ambiguous delivery.
   Fake launch observations identify `transport="fake"`; they are offline evidence.

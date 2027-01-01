@@ -83,6 +83,34 @@ class NativeEvent(StrictModel):
     data: dict[str, JsonValue] = Field(default_factory=dict)
 
 
+COMMAND_DISPLAY_CHARS = 240
+
+
+class StalledCall(StrictModel):
+    tool_call_id: str
+    tool_name: str
+    command: str = Field(max_length=COMMAND_DISPLAY_CHARS)
+    thread_id: str
+    parent_thread_id: str | None = None
+    agent_kind: Literal["main", "subagent"] = "main"
+    agent_name: str | None = None
+    agent_type: str | None = None
+    status: Literal["open", "finished"]
+    reported_after_seconds: float | None = Field(default=None, ge=0)
+    duration_seconds: float = Field(ge=0)
+    at_timeout: bool = False
+
+    @model_serializer(mode="wrap")
+    def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        value: dict[str, object] = handler(self)
+        for name in ("parent_thread_id", "agent_name", "agent_type", "reported_after_seconds"):
+            if getattr(self, name) is None:
+                value.pop(name, None)
+        if not self.at_timeout:
+            value.pop("at_timeout", None)
+        return value
+
+
 class NativeUsage(StrictModel):
     identity: str
     session_id: str | None
