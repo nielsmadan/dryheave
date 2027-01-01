@@ -1166,7 +1166,9 @@ def test_grading_payload_without_new_fields_loads_defaulted_and_schema_one_is_re
         result.criterion_account,
         result.outcome,
         result.outcome_reason,
-    ) == (2, (), (), (), None, None, "indeterminate", None)
+        result.roles[0].parts,
+    ) == (2, (), (), (), None, None, "indeterminate", None, ())
+    assert "parts" not in result.roles[0].model_dump(mode="json")
     old = store.put_manifest(
         Manifest(kind=ObjectKind.RESULT, payload={**legacy_payload, "schema_version": 1}),
         files={},

@@ -789,3 +789,102 @@ def test_a_transcript_only_notification_keeps_holding_while_another_agent_runs()
         [transcript_only(notification("agent-2", "notified", uuid="notified-2"))],
     )
     assert second == [("completed", "human", "")]
+
+
+def test_agent_launch_and_result_record_first_name_and_type():
+    adapter = fed(ClaudeAdapter(), [human()])
+    call_one = {
+        "type": "assistant",
+        "uuid": "call-1",
+        "parentUuid": "human",
+        "sessionId": "root",
+        "message": {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "use-1",
+                    "name": "Agent",
+                    "input": {
+                        "name": "reviewer",
+                        "description": "Review diff",
+                        "subagent_type": "code-reviewer",
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "id": "use-2",
+                    "name": "Agent",
+                    "input": {"description": "Explore layout"},
+                },
+            ],
+            "stop_reason": "tool_use",
+        },
+    }
+    adapter.feed(call_one)
+    async_events = adapter.feed(
+        {
+            "type": "user",
+            "uuid": "res-1",
+            "parentUuid": "call-1",
+            "sessionId": "root",
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "use-1", "content": "Started."}],
+            },
+            "toolUseResult": {"status": "async_launched", "isAsync": True, "agentId": "sub-1"},
+        }
+    )
+    sync_events = adapter.feed(
+        {
+            "type": "user",
+            "uuid": "res-2",
+            "parentUuid": "call-1",
+            "sessionId": "root",
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "use-2", "content": "Done."}],
+            },
+            "toolUseResult": {"status": "completed", "agentId": "sub-2", "agentType": "Explore"},
+        }
+    )
+    assert [(e.kind, e.thread_id, e.parent_session_id, e.data) for e in async_events[:1]] == [
+        ("metadata", "sub-1", "root", {"agent_name": "reviewer", "agent_type": "code-reviewer"})
+    ]
+    assert [(e.kind, e.thread_id, e.parent_session_id, e.data) for e in sync_events[:1]] == [
+        ("metadata", "sub-2", "root", {"agent_name": "Explore layout", "agent_type": "Explore"})
+    ]
+    adapter.feed(
+        {
+            "type": "assistant",
+            "uuid": "call-3",
+            "parentUuid": "res-2",
+            "sessionId": "root",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "use-3",
+                        "name": "Agent",
+                        "input": {"name": "renamed", "description": "Later"},
+                    }
+                ],
+                "stop_reason": "tool_use",
+            },
+        }
+    )
+    resumed = adapter.feed(
+        {
+            "type": "user",
+            "uuid": "res-3",
+            "parentUuid": "call-3",
+            "sessionId": "root",
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "use-3", "content": "Resumed."}],
+            },
+            "toolUseResult": {"resumedAgentId": "sub-1", "agentId": "sub-1"},
+        }
+    )
+    assert [e for e in resumed if e.kind == "metadata"] == []

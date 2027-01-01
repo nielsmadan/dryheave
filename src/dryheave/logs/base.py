@@ -84,6 +84,11 @@ def string(value: JsonValue | None) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def nonempty_string(value: JsonValue | None) -> str | None:
+    text = string(value)
+    return text.strip() if text and text.strip() else None
+
+
 def text_content(value: JsonValue | None) -> str:
     if isinstance(value, str):
         return value

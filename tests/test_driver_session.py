@@ -1881,3 +1881,30 @@ def test_a_new_turn_forgets_the_previous_screen_footer(tmp_path, driver_plan):
         session.prepare("Now add a test")
         terminal.current = Screen(text="\u273b Thinking\u2026\n\n" + STATUS, exited=None)
         assert session.screen() is None
+
+
+def test_sidechain_metadata_without_parent_does_not_overwrite_explicit_parent(tmp_path):
+    session = DriverSession(
+        FakeTerminal([]),
+        FakeEventSource([]),
+        ArtifactWriter(tmp_path / "evidence", 1000000),
+        agent=AgentKind.CLAUDE,
+    )
+    session._metadata(
+        NativeEvent(
+            kind="metadata",
+            session_id="root",
+            parent_session_id="sub-1",
+            thread_id="sub-2",
+        )
+    )
+    session._metadata(
+        NativeEvent(
+            kind="metadata",
+            session_id="root",
+            parent_session_id=None,
+            thread_id="sub-2",
+            data={"isSidechain": True, "model": "sub-model"},
+        )
+    )
+    assert session.graph["sub-2"] == "sub-1"

@@ -173,9 +173,10 @@ class DriverSession:
         if event.session_id is None:
             return
         thread = event.thread_id or event.session_id
-        self.graph[thread] = event.parent_session_id or (
-            event.session_id if thread != event.session_id else None
-        )
+        if event.parent_session_id is not None:
+            self.graph[thread] = event.parent_session_id
+        else:
+            self.graph.setdefault(thread, event.session_id if thread != event.session_id else None)
         root = (
             event.parent_session_id is None
             and event.thread_id == event.session_id

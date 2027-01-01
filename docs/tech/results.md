@@ -242,6 +242,29 @@ protocol defaults an absent cache-write count to zero; explicit null or invalid
 counts do not establish zero. Generic native/imported logs lack that guarantee,
 so absent cache-write counts and the derived uncached count remain unknown.
 Descendants without observed models are not priced at the requested root model.
+Claude subagent records share the root's `sessionId` and differ by `agentId`
+(`thread_id`), so root attribution checks both `session_id` and `thread_id`, and
+per-record model metadata matches by `thread_id` (falling back to session match
+only when metadata carries no `thread_id` and the record is a thread's own
+session). On older data where a Claude subagent without an observed model was
+previously priced as the root model, its cost now stays unknown (leaving it out
+of `known_cost`, or leaving `known_cost` `null` when no other record is priced);
+token totals are unchanged.
+When an agent run records at least one subagent, `RoleMetrics.parts` splits the
+`agent` role into `AgentPartMetrics` entries for `main`, each `subagent` (keyed
+by `agent_id`, never merged by name or type), and `unassigned` (records that
+cannot be attributed to `main` or a known descendant in `session_graph`). Each
+part keeps uncached input, cache write, cache read and output separately with
+unknowns remaining `null`, never zero; the parts sum to the role total, and the
+role total stays unchanged. Subagent `name` and `agent_type` come from native
+metadata where present: for Claude, joining `Agent` `tool_use.input` (`name`,
+else `description`; `subagent_type`) to `toolUseResult` (`agentId`; fallback
+`agentType`), keeping the first name on resume; for Codex,
+`source.subagent.thread_spawn` (`agent_nickname` as `name`; `agent_role` or
+`agent_type` as `agent_type`). `parts` is omitted when empty, including runs
+without subagents even if records lack a thread ID, so old stored results load
+and serialize unchanged. Detached or unobserved descendants remain outside
+visibility, and subagent logs without a model keep unknown cost.
 Requested-root estimates are labeled and use only the saved price version, date,
 currency and per-million-token rates. `known_cost` is an observed subtotal; partial
 coverage does not establish a complete total. Explicit fixtures/no-call roles can
@@ -392,7 +415,11 @@ criteria each nudged, ordinary simulated user replies, phases, and per criterion
 verdict, credit, times nudged, right first time, observation and evidence, then the
 other problems) and a Done checks card with its follow-up/done-check/nudge/dialog counts and its events in order
 (ID, kind, outcome, turn, criteria not met); an attempt without retained
-done checks shows that plainly instead.
+done checks shows that plainly instead. When an attempt's `agent` role has at
+least one subagent part, the attempt detail also adds an `Agent usage` table
+splitting `main`, each `subagent` (ID, type, name, model, uncached input, cache
+write, cache read, output, estimated cost) and any `unassigned` records; runs
+without subagents omit that card completely.
 Sections mirror the viewer's Results and Case tabs: per-variant cost (API-equivalent
 estimate, with price basis), tokens, turns, duration and simulated user replies, each labelled
 with its population (every retained attempt including retries, or counted attempts

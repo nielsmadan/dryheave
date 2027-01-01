@@ -5,7 +5,7 @@ from pydantic import JsonValue
 
 from dryheave.drivers.models import NativeEvent
 from dryheave.errors import InputError
-from dryheave.logs.base import mapping, string, text_content
+from dryheave.logs.base import mapping, nonempty_string, string, text_content
 
 COMMAND_TAG = re.compile(r"<(command-message|command-name|command-args)>(.*?)</\1>", re.DOTALL)
 LOCAL_OUTPUT_TAG = re.compile(r"<local-command-(stdout|stderr)>(.*)</local-command-\1>", re.DOTALL)
@@ -86,6 +86,8 @@ class ClaudeAdapter:
         self.described = False
         self.background: dict[TaskId, BackgroundOwner] = {}
         self.launches: dict[ToolUseId, TaskId] = {}
+        self.agent_calls: dict[ToolUseId, tuple[str | None, str | None]] = {}
+        self.named_agents: set[str] = set()
 
     def feed(self, record: dict[str, JsonValue]) -> tuple[NativeEvent, ...]:
         session = string(record.get("sessionId")) or string(record.get("session_id"))
@@ -213,8 +215,8 @@ class ClaudeAdapter:
         self.turn_id = parent_turn
         if native_id is not None and parent_turn is not None:
             self.chain[native_id] = parent_turn
-        self._track(record, message)
-        return self._response(record, message)
+        tracked = self._track(record, message)
+        return [*tracked, *self._response(record, message)]
 
     @staticmethod
     def _local_output(record: dict[str, JsonValue], message: dict[str, JsonValue]) -> str | None:
@@ -255,7 +257,9 @@ class ClaudeAdapter:
         self.launches = {use: known for use, known in self.launches.items() if known != task}
         return self.background.pop(task, None)
 
-    def _track(self, record: dict[str, JsonValue], message: dict[str, JsonValue]) -> None:
+    def _track(
+        self, record: dict[str, JsonValue], message: dict[str, JsonValue]
+    ) -> list[NativeEvent]:
         result = mapping(record.get("toolUseResult"))
         content = message.get("content")
         uses = [
@@ -271,6 +275,51 @@ class ClaudeAdapter:
         stopped = string(result.get("task_id"))
         if stopped is not None and "task_type" in result:
             self._forget(TaskId(stopped))
+        return self._record_agent_name(record, result, uses)
+
+    def _record_agent_name(
+        self,
+        record: dict[str, JsonValue],
+        result: dict[str, JsonValue],
+        uses: list[ToolUseId],
+    ) -> list[NativeEvent]:
+        resumed = nonempty_string(result.get("resumedAgentId"))
+        if resumed is not None:
+            self.named_agents.add(resumed)
+            for use in uses:
+                self.agent_calls.pop(use, None)
+            return []
+        agent_id = nonempty_string(result.get("agentId"))
+        if agent_id is None:
+            return []
+        call_name: str | None = None
+        call_type: str | None = None
+        for use in uses:
+            found = self.agent_calls.pop(use, None)
+            if found is not None and call_name is None and call_type is None:
+                call_name, call_type = found
+        agent_type = call_type or nonempty_string(result.get("agentType"))
+        if agent_id in self.named_agents:
+            return []
+        self.named_agents.add(agent_id)
+        parent = nonempty_string(record.get("agentId")) or self.session_id
+        nested = parent is not None and parent != self.session_id
+        if call_name is None and agent_type is None and not nested:
+            return []
+        data: dict[str, JsonValue] = {}
+        if call_name is not None:
+            data["agent_name"] = call_name
+        if agent_type is not None:
+            data["agent_type"] = agent_type
+        return [
+            self._event(
+                "metadata",
+                record,
+                parent_session_id=parent,
+                thread_id=agent_id,
+                data=data,
+            )
+        ]
 
     @staticmethod
     def _human(record: dict[str, JsonValue], message: dict[str, JsonValue]) -> bool:
@@ -329,6 +378,18 @@ class ClaudeAdapter:
                     )
                 )
         if isinstance(content, list):
+            for block in content:
+                mapped = mapping(block)
+                if mapped.get("type") == "tool_use" and mapped.get("name") == "Agent":
+                    tool_id = string(mapped.get("id"))
+                    tool_input = mapping(mapped.get("input"))
+                    if tool_id is not None and nonempty_string(tool_input.get("resume")) is None:
+                        call_name = nonempty_string(tool_input.get("name")) or nonempty_string(
+                            tool_input.get("description")
+                        )
+                        call_type = nonempty_string(tool_input.get("subagent_type"))
+                        if call_name is not None or call_type is not None:
+                            self.agent_calls[ToolUseId(tool_id)] = (call_name, call_type)
             events.extend(
                 self._event("tool", record, data=mapping(block))
                 for block in content

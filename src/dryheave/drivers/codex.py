@@ -2,7 +2,7 @@ from pydantic import JsonValue
 
 from dryheave.drivers.models import NativeEvent
 from dryheave.errors import InputError
-from dryheave.logs.base import mapping, string, text_content
+from dryheave.logs.base import mapping, nonempty_string, string, text_content
 
 
 class CodexAdapter:
@@ -32,23 +32,26 @@ class CodexAdapter:
             if self.session_id is not None and incoming != self.session_id:
                 raise InputError("Native log changed its session identity.")
             self.session_id = incoming
-            self.parent_session_id = string(payload.get("parent_thread_id"))
-            if self.parent_session_id is None:
-                fork = mapping(
-                    mapping(mapping(payload.get("source")).get("subagent")).get("thread_spawn")
-                )
-                self.parent_session_id = string(fork.get("parent_thread_id"))
-            return (
-                self._event(
-                    "metadata",
-                    payload,
-                    data={
-                        key: payload[key]
-                        for key in ("cwd", "cli_version", "history_mode", "source")
-                        if key in payload
-                    },
-                ),
+            fork = mapping(
+                mapping(mapping(payload.get("source")).get("subagent")).get("thread_spawn")
             )
+            self.parent_session_id = string(payload.get("parent_thread_id")) or string(
+                fork.get("parent_thread_id")
+            )
+            data: dict[str, JsonValue] = {
+                key: payload[key]
+                for key in ("cwd", "cli_version", "history_mode", "source")
+                if key in payload
+            }
+            agent_name = nonempty_string(fork.get("agent_nickname"))
+            agent_type = nonempty_string(fork.get("agent_role")) or nonempty_string(
+                fork.get("agent_type")
+            )
+            if agent_name is not None:
+                data["agent_name"] = agent_name
+            if agent_type is not None:
+                data["agent_type"] = agent_type
+            return (self._event("metadata", payload, data=data),)
         if source == "turn_context":
             return (
                 self._event(
