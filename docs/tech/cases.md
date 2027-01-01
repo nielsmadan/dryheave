@@ -351,8 +351,11 @@ verifier = { script = "graders/check.py", run = ["python3", "{script}"], pass_ma
 simulated user may share goes in `[user] background` and is never graded. A criterion
 carries exactly one of `pass_if` and `verifier`. `user_knows` is what the user knows
 and is the only part the simulated user sees; a must criterion needs it, and everything
-checked by a must criterion's `pass_if` or verifier must be contained in its `user_knows`. `pass_if` is the
-precise pass condition for the done-check and the judge; it must be substantive
+checked by a must criterion's `pass_if` or verifier must be contained in its `user_knows`.
+The other direction is also the curator's to check by hand: everything the opening prompt and
+each `user_knows` ask for needs a criterion covering it, since a passed red/green check
+shows only that each criterion behaves, not that the criteria cover the whole task. `pass_if`
+is the precise pass condition for the done-check and the judge; it must be substantive
 (placeholders are rejected) and is never shown to the simulated user or the agent.
 `user_volunteers = true` marks a criterion the user would volunteer; it is graded but
 excluded from the unaided score. Criterion IDs must be unique across the case

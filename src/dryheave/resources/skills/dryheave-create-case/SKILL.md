@@ -175,6 +175,12 @@ invents nothing, report every gap (criterion id and missing condition) so the au
 Example: `user_knows = "Use a comma after Hello."` with `pass_if = "Returns 'Hello, Ada' with a
 comma and no trailing period."` leaves `no trailing period` as a gap to settle first.
 
+Then check the other direction: everything the opening prompt and each `user_knows` ask for must be
+covered by some criterion's `pass_if` or verifier; report every ask no criterion covers. Such a gap
+gives a wrong verdict a passed red/green check does not show. "Cancel a booking and tell the next
+person waiting", checked only by whether the booking is gone, passes work that never tells anyone.
+The ask is not automatically a `must`: only when the user would refuse the work without it.
+
 ### 4. Red/green check
 
 Ask which judge model to use, then run `dryheave case red-green cases/NAME --judge MODEL[@EFFORT] --json`
