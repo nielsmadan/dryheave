@@ -460,7 +460,9 @@ that does not fit the dialog is recorded as a failed call with error
 `invalid_dialog_answer: <cause>`, which the transcript shows, and retried once with the
 cause in `correction` (for a picked option plus different text on a single-select dialog,
 the cause tells it to either pick one option with empty text or leave choices empty and
-type the whole answer); a second failure stops with `needs_input`. Older runs hold
+type the whole answer); a second failure stops with `role_error`, except when the
+simulated user declines the dialog (`action` `stop` with `stop_kind` `declined`), which
+still stops with `needs_input`. Older runs hold
 `invalid_dialog_answer` without a cause. A plain reply carrying `choices` is recorded as a
 failed `plain_reply_with_choices` call and retried once with `correction` telling the role
 to put the entire answer in `text`; a second failure stops with `role_error`. A plain reply
@@ -502,7 +504,7 @@ characters, no leading `/`, `!` or `$`, at most 2000 characters) and `screen_tar
 text and choices; `approval` and `busy` are a `stop` without an action. Text whose
 first non-space character is a digit is rejected, because Claude types text as
 keystrokes and a digit there selects an option. Anything else is a failed
-`invalid_screen_answer` call, retried once, then `needs_input`. The three fields
+`invalid_screen_answer` call, retried once, then `role_error`. The three fields
 are dropped from serialization when absent.
 
 Mode and permission prompts are kept from the simulated user by the allow-list: such a

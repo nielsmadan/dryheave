@@ -484,6 +484,7 @@ export const REPORT_WORDS = {
   all_met: "all met",
   budget_exhausted: "budget exhausted",
   phase_unreached: "phase not reached",
+  simulated_user_failed: "simulated user failed",
   grading_error: "grading error",
 };
 

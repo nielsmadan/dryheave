@@ -2066,15 +2066,33 @@ def test_dialogs_are_answered_and_counted_without_done_checks(store, benchmark, 
     assert request["dialogue"] == [{"role": "user", "text": prompt}]
 
 
+def with_unmet_verifier(store, draft):
+    from conftest import put_changed
+
+    changed = put_changed(
+        store,
+        draft.cases[0],
+        lambda case: case,
+        {"graders/hidden.py": b'import sys; print("PRIVATE_VERIFIER_SENTINEL"); sys.exit(1)\n'},
+    )
+    return draft.model_copy(update={"cases": (changed,)})
+
+
 @pytest.mark.integration
-def test_an_invalid_dialog_answer_is_retried_once_then_needs_input(store, benchmark, monkeypatch):
+def test_an_invalid_dialog_answer_is_retried_once_then_role_error(store, benchmark, monkeypatch):
+    from dryheave.bench_run import attempt_progress_lines, summarize
+    from dryheave.grading import grade_run, load_grading
+    from dryheave.reports import report_run
     from dryheave.role_models import ScriptStep
 
-    draft = claude_draft(
+    draft = with_unmet_verifier(
         store,
-        benchmark,
-        ScriptStep(assistant=AUTH.question, decision=dialog_reply("Passwords")),
-        ScriptStep(assistant=AUTH.question, decision=dialog_reply("OAuth", "API key")),
+        claude_draft(
+            store,
+            benchmark,
+            ScriptStep(assistant=AUTH.question, decision=dialog_reply("Passwords")),
+            ScriptStep(assistant=AUTH.question, decision=dialog_reply("OAuth", "API key")),
+        ),
     )
     ui = ClaudeQuestionUI((AUTH,))
     terminals = dialog_fixture(monkeypatch, {benchmark.fixture[0].prompt.strip(): ui})
@@ -2085,7 +2103,7 @@ def test_an_invalid_dialog_answer_is_retried_once_then_needs_input(store, benchm
         host=HOST,
     )
     capture = load_capture(store, result.pending_grading[0])
-    assert capture.stop_reason == "needs_input"
+    assert capture.stop_reason == "role_error"
     assert [(call.status, call.error) for call in capture.role_calls] == [
         ("failed", "invalid_dialog_answer: a choice is not an exact option label"),
         ("failed", "invalid_dialog_answer: the dialog takes exactly one answer"),
@@ -2100,6 +2118,96 @@ def test_an_invalid_dialog_answer_is_retried_once_then_needs_input(store, benchm
         "Your answer to the dialog was rejected: a choice is not an exact option label."
     )
     assert (terminals[0].keys, ui.answers, capture.feedback) == ([], {}, None)
+    grading = load_grading(store, grade_run(store, result.run_id)[0])
+    assert (grading.outcome, grading.outcome_reason, grading.counted) == (
+        "indeterminate",
+        "simulated_user_failed",
+        False,
+    )
+    assert grading.not_counted_reasons == ("not_scored",)
+    report = report_run(store, result.run_id)
+    summary = summarize(report, {capture.attempt_id: capture.stop_reason})
+    assert summary["claude"]["attempts"][0]["outcome"] == "indeterminate"
+    assert summary["claude"]["attempts"][0]["outcome_reason"] == "simulated_user_failed"
+    assert summary["claude"]["measures"]["counted"] == 0
+    assert summary["claude"]["measures"]["credit"]["outcome_reasons"] == {
+        "simulated_user_failed": 1
+    }
+    assert (
+        "outcome no verdict (simulated user failed)"
+        in attempt_progress_lines(report, {capture.attempt_id: capture.stop_reason})[0]
+    )
+
+
+@pytest.mark.integration
+def test_a_twice_declined_dialog_answer_stops_with_needs_input_and_fails(
+    store, benchmark, monkeypatch
+):
+    from dryheave.grading import grade_run, load_grading
+    from dryheave.role_models import ScriptStep, SimulatedUserDecision
+
+    declined = SimulatedUserDecision(
+        action="stop", stop_kind="declined", reason="Refusing to answer."
+    )
+    draft = with_unmet_verifier(
+        store,
+        claude_draft(
+            store,
+            benchmark,
+            ScriptStep(assistant=AUTH.question, decision=declined),
+            ScriptStep(assistant=AUTH.question, decision=declined),
+        ),
+    )
+    ui = ClaudeQuestionUI((AUTH,))
+    terminals = dialog_fixture(monkeypatch, {benchmark.fixture[0].prompt.strip(): ui})
+    result = run_bench(
+        store,
+        create_bench(store, draft),
+        options=FIRST_SHOT,
+        host=HOST,
+    )
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "needs_input"
+    assert [(call.status, call.error) for call in capture.role_calls] == [
+        ("failed", "invalid_dialog_answer: it declined the question"),
+        ("failed", "invalid_dialog_answer: it declined the question"),
+    ]
+    assert (terminals[0].keys, ui.answers, capture.feedback) == ([], {}, None)
+    grading = load_grading(store, grade_run(store, result.run_id)[0])
+    assert (grading.outcome, grading.outcome_reason, grading.counted) == ("fail", "unmet", True)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("unmet", "expected"),
+    [
+        (True, ("indeterminate", "simulated_user_failed", False)),
+        (False, ("pass", "all_met", True)),
+    ],
+)
+def test_a_failed_simulated_user_call_grades_by_verdicts(
+    store, benchmark, monkeypatch, unmet, expected
+):
+    from dryheave.grading import grade_run, load_grading
+    from dryheave.role_models import RoleCall
+
+    def fail_call(recipe, request, artifacts, context):
+        return RoleCall(call_id=context.call_id, status="failed", error="provider error")
+
+    monkeypatch.setattr("dryheave.runner_attempt.invoke_role", fail_call)
+    draft = claude_draft(store, benchmark, *benchmark.simulated_user.script)
+    if unmet:
+        draft = with_unmet_verifier(store, draft)
+    result = run_bench(
+        store,
+        create_bench(store, draft),
+        options=FIRST_SHOT,
+        host=HOST,
+    )
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "role_error"
+    grading = load_grading(store, grade_run(store, result.run_id)[0])
+    assert (grading.outcome, grading.outcome_reason, grading.counted) == expected
 
 
 class DialogBeforeAcceptanceTerminal(FixtureTerminal):
@@ -2499,7 +2607,7 @@ def test_a_screen_still_open_after_the_step_cap_needs_input(store, benchmark, mo
 
 
 @pytest.mark.integration
-def test_an_invalid_screen_answer_is_retried_once_then_needs_input(store, benchmark, monkeypatch):
+def test_an_invalid_screen_answer_is_retried_once_then_role_error(store, benchmark, monkeypatch):
     from dryheave.role_models import SimulatedUserDecision
 
     draft = claude_draft(
@@ -2509,7 +2617,7 @@ def test_an_invalid_screen_answer_is_retried_once_then_needs_input(store, benchm
         screen_step(screen_reply(key="Enter").model_copy(update={"screen_kind": "busy"})),
     )
     capture, terminal, _ = run_screen(store, draft, monkeypatch, ScreenUI(FIX_SCOPE))
-    assert capture.stop_reason == "needs_input"
+    assert capture.stop_reason == "role_error"
     assert [(call.status, call.error) for call in capture.role_calls] == [
         ("failed", "invalid_screen_answer"),
         ("failed", "invalid_screen_answer"),
@@ -2709,7 +2817,7 @@ def test_an_answered_screen_is_recorded_when_the_next_one_is_judged_an_approval(
 
 
 @pytest.mark.integration
-def test_typed_text_starting_with_a_digit_is_retried_once_then_needs_input(
+def test_typed_text_starting_with_a_digit_is_retried_once_then_role_error(
     store, benchmark, monkeypatch
 ):
     draft = claude_draft(
@@ -2719,7 +2827,7 @@ def test_typed_text_starting_with_a_digit_is_retried_once_then_needs_input(
         screen_step(screen_reply(text="2")),
     )
     capture, terminal, _ = run_screen(store, draft, monkeypatch, ScreenUI(FIX_SCOPE))
-    assert capture.stop_reason == "needs_input"
+    assert capture.stop_reason == "role_error"
     assert [(call.status, call.error) for call in capture.role_calls] == [
         ("failed", "invalid_screen_answer"),
         ("failed", "invalid_screen_answer"),

@@ -164,16 +164,20 @@ observation (the rationale stays in grading evidence), and no verdict. The gradi
   attempt never reached when the attempt ended for an agent-side reason: `timeout`,
   `simulated_user_stop`, `done_check_passed` or a budget stop; `budget_exhausted` when
   `turn_budget`, `simulated_user_budget`, `role_budget` or `done_check_budget` ended it.
-- `indeterminate` / `grading_error` (a must criterion has no verdict), `disputed`,
+- `indeterminate` / `simulated_user_failed` (the run stopped with `role_error` because the
+  simulated user failed a call or had a plain reply, dialog or screen answer rejected twice,
+  and a must criterion is not met; repeat the attempt instead of counting it against the agent
+  — if every must criterion is still met, the attempt passes), `grading_error` (a must criterion
+  has no verdict), `disputed`,
   `unclear`, or `phase_unreached` (only unreached-phase must criteria are not met and the
   attempt stopped for any other reason, such as
   `done_check_unavailable`, `exited` or `delivery_uncertain`). No-verdict attempts are `not scored`, hence not counted.
 
 Only stops the agent caused withhold nothing: a harness-side stop leaves unreached
 phases unjudged. `exited` deliberately gives no verdict because a CLI exit can be
-authentication or harness trouble as easily as an agent crash. A must criterion that
-is clearly not met fails the attempt even when another is unclear or conflicting. Any stop
-reason added later gives no verdict until it is listed as agent-side in
+authentication or harness trouble as easily as an agent crash. Except after `role_error`, a
+must criterion that is clearly not met fails the attempt even when another is unclear or
+conflicting. Any stop reason added later gives no verdict until it is listed as agent-side in
 `criterion_metrics.AGENT_STOPS`.
 
 Criteria without a verifier (phase criteria and after-run `pass_if`) go to one final

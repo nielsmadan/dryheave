@@ -261,6 +261,8 @@ def attempt_outcome(
     unmet = [item for item in musts if verdicts[item.criterion.id] == "unmet"]
     budget = stop_reason in BUDGET_STOPS
     unobserved = stop_reason not in AGENT_STOPS
+    if unmet and stop_reason == "role_error":
+        return "indeterminate", "simulated_user_failed"
     if any(item.phase in reached for item in unmet) or (unmet and not unobserved):
         return "fail", "budget_exhausted" if budget else "unmet"
     if None in verdicts.values():

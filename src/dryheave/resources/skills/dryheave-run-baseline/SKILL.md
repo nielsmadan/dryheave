@@ -41,7 +41,8 @@ agent under test, the simulated user and the judge: say so before starting.
    `stop_reason`. The transcript and reports print the words instead of these codes:
    `indeterminate` is "no verdict", `unmet` is "not met", `disputed` is "conflicting",
    `all_met` is "all met", `budget_exhausted` is "budget exhausted", `phase_unreached` is
-   "phase not reached" and `grading_error` is "grading error".
+   "phase not reached", `simulated_user_failed` is "simulated user failed" and `grading_error`
+   is "grading error".
 7. Read what happened: `dryheave transcript RUN_ID`. It prints three lanes: the conversation the
    agent saw, what happened behind the scenes (the simulated user's decisions, done checks and
    nudges, with call IDs `c-...` and `j-...`), and the gaps left at the end.
@@ -78,6 +79,8 @@ agent under test, the simulated user and the judge: say so before starting.
       `gpt-5.6-terra@high`).
     - **Failed because a criterion or its wording was wrong**, or `indeterminate` (`disputed`,
       `unclear`, `phase_unreached`, `grading_error`): fix the case (step 9) and run again.
+    - **`indeterminate` with `simulated_user_failed`**: the simulated user failed (not the
+      agent); repeat the baseline run instead of changing the case or counting it as a failure.
     Only a passed baseline counts; `bench run` refuses a bench that names one that did not pass.
 11. The user may skip the baseline. It is strongly recommended, so say what is lost before they
     decide: the case stays untested, every bench uses the default budgets for it (60 turns, 40

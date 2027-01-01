@@ -23,6 +23,7 @@ OutcomeReason = Literal[
     "disputed",
     "unclear",
     "phase_unreached",
+    "simulated_user_failed",
     "grading_error",
 ]
 CriterionCredit = Literal["unprompted", "mentioned", "nudged", "missed", "unreached"]
@@ -91,6 +92,7 @@ REPORT_WORDS = {
     "all_met": "all met",
     "budget_exhausted": "budget exhausted",
     "phase_unreached": "phase not reached",
+    "simulated_user_failed": "simulated user failed",
     "grading_error": "grading error",
 }
 

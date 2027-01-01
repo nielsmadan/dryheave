@@ -217,6 +217,16 @@ class DialogAsk:
         return sum(message.role == "user" for message in self.dialogue)
 
 
+def _declined_dialog(decision: SimulatedUserDecision | None, dialog: DialogAsk | None) -> bool:
+    return (
+        dialog is not None
+        and dialog.prompt is not None
+        and decision is not None
+        and decision.action == "stop"
+        and decision.stop_kind == "declined"
+    )
+
+
 def _combine_cleanup(*reports: CleanupReport) -> CleanupReport:
     owned = {(item.pid, item.created): item for report in reports for item in report.owned}
     survivors = {(item.pid, item.created): item for report in reports for item in report.survivors}
@@ -1145,7 +1155,9 @@ class TrialExecution:
             call = invoke_role(self.recipe, request, artifacts, context)
         finally:
             self._replace_call(call.model_copy(update={"cleanup": context.cleanup}))
-        rejection = self._rejection(call.decision, nudges, dialog)
+        rejection = (
+            self._rejection(call.decision, nudges, dialog) if call.status == "completed" else None
+        )
         if rejection is not None:
             call = call.model_copy(update={"status": "failed", "error": rejection})
             self._replace_call(call.model_copy(update={"cleanup": context.cleanup}))
@@ -1167,9 +1179,9 @@ class TrialExecution:
             if call.error == STOP_WITH_FINDINGS and self._interruption() is None:
                 self.journal.evidence(self.state, "simulated-user-fallback", FALLBACK_DECISION)
                 return FALLBACK_DECISION
+            declined = rejection is not None and _declined_dialog(call.decision, dialog)
             self.update(
-                stop_reason=self._interruption()
-                or ("needs_input" if _unanswered(call.error) else "role_error")
+                stop_reason=self._interruption() or ("needs_input" if declined else "role_error")
             )
             return None
         return call.decision
