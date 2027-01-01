@@ -821,6 +821,11 @@ class TrialExecution:
         )
 
     def _follow(self, inherited: Mapping[str, str]) -> tuple[str, SubmissionPolicy] | None:
+        if self.driver is not None and self.driver.completed_at_limit:
+            if done_checks_enabled(self.options):
+                return self._done_point(inherited)
+            self.update(stop_reason="timeout")
+            return None
         decision = self._simulated_user_turn(inherited)
         if decision is None:
             return None
@@ -833,7 +838,12 @@ class TrialExecution:
 
     def _done_point(self, inherited: Mapping[str, str]) -> tuple[str, SubmissionPolicy] | None:
         if self.done_checks >= self.options.budget.max_done_checks:
-            self.update(stop_reason="done_check_budget")
+            stop = (
+                "timeout"
+                if self.driver is not None and self.driver.completed_at_limit
+                else "done_check_budget"
+            )
+            self.update(stop_reason=stop)
             return None
         check = self._check(inherited)
         if check is None:
@@ -842,6 +852,9 @@ class TrialExecution:
         action = next_feedback_action(self.content, self.steps, self.position, verdicts)
         if action == "complete":
             self.update(stop_reason="done_check_passed")
+            return None
+        if self.driver is not None and self.driver.completed_at_limit:
+            self.update(stop_reason="timeout")
             return None
         if action == "deliver_prompt":
             step = self.steps[self.position]

@@ -395,7 +395,20 @@ dialogue. An unavailable done check stops with `done_check_unavailable`, unless 
 run was cancelled (`cancelled`). Done-check wall time does not count against the
 agent: the agent deadline, driver deadline and terminal deadline move by it and
 `agent_seconds` excludes it. Reaching the agent, driver or terminal lifetime limit
-stops the attempt as `timeout`, while artifact or process limits still stop as `error`.
+stops the attempt as `timeout`, while artifact or process limits still stop as
+`error`. For Claude, background agents and shell commands Claude itself moved to
+the background (`backgroundTaskId` with `timedOutAfterMs`, in the main agent or a
+subagent) hold the turn until they finish (terminal notification or `TaskStop`),
+until `backgroundLimitMs` expires (30 minutes when missing), or until the next
+human turn; time spent in a hold counts as agent time. When the agent's time limit
+is reached while nothing but moved commands hold the turn, the driver completes
+the turn slightly before the deadline (`DriverSession.completed_at_limit`) so the
+done check runs directly while the deadline clocks still run: if no phase blocks
+and no follow-up remains, the attempt ends as `done_check_passed`; otherwise it
+ends as `timeout` without nudging or delivering a follow-up. Commands started in
+the background on purpose (without `timedOutAfterMs`) and Monitor tasks never
+hold a turn, so as a known limit an agent that waits for a command it put in the
+background on purpose is still judged too early.
 During execution, `TrialExecution` pauses stall tracking around each done check so
 done-check wall time does not count as standing still. When a tool call stands still
 for 10 minutes with no new native log event in its own thread, the runner appends a

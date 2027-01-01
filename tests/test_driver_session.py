@@ -2086,3 +2086,325 @@ def test_driver_session_timeout_snapshot_includes_open_call_without_reporting_in
         snap[0].duration_seconds,
         snap[0].at_timeout,
     ) == ("u1", "sleep 999", "open", None, 120.0, True)
+
+
+def _moved_bash_records(task, use_id, parent, *, agent_id=None, limit_ms=1800000):
+    tool_result = {
+        "stdout": "",
+        "stderr": "",
+        "interrupted": False,
+        "backgroundTaskId": task,
+        "timedOutAfterMs": 180000,
+    }
+    if limit_ms is not None:
+        tool_result["backgroundLimitMs"] = limit_ms
+    extra = {"agentId": agent_id, "isSidechain": True} if agent_id is not None else {}
+    return [
+        claude_record(
+            f"{use_id}-call",
+            parent,
+            "assistant",
+            [{"type": "tool_use", "id": use_id, "name": "Bash", "input": {"command": "pytest -q"}}],
+            **extra,
+        ),
+        claude_record(
+            f"{use_id}-res",
+            f"{use_id}-call",
+            "user",
+            [{"type": "tool_result", "tool_use_id": use_id, "content": "Moved."}],
+            toolUseResult=tool_result,
+            **extra,
+        ),
+    ]
+
+
+def _task_notice(task, parent, *, uuid="notice", status="completed", transcript_only=True):
+    record = claude_record(
+        uuid,
+        parent,
+        "user",
+        f"<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n</task-notification>",
+        origin={"kind": "task-notification"},
+        turnOrigin="task_notification",
+    )
+    if transcript_only:
+        record["queueTranscriptOnly"] = True
+    return record
+
+
+def _clock_session(tmp_path, source, terminal, *, duration=1000.0, clock=None, on_stall=None):
+    return DriverSession(
+        terminal,
+        source,
+        ArtifactWriter(tmp_path / "evidence", 1000000),
+        agent=AgentKind.CLAUDE,
+        limits=DriverLimits(duration_seconds=duration, max_polls=100, poll_seconds=0.01),
+        clock=clock,
+        stall_seconds=600.0,
+        on_stall=on_stall,
+    )
+
+
+def test_main_moved_command_holds_turn_until_notification_and_reports_stall_once(
+    tmp_path, driver_plan
+):
+    plan = driver_plan.model_copy(update={"agent": AgentKind.CLAUDE})
+    clock = FakeClock()
+    seen = []
+    source = FakeEventSource([])
+    terminal = ClaudePromptTerminal()
+    adapter = ClaudeAdapter()
+    with _clock_session(
+        tmp_path,
+        source,
+        terminal,
+        duration=2000.0,
+        clock=clock,
+        on_stall=lambda c, i: seen.append((c, i)),
+    ) as session:
+        assert session.start(plan, {}).state == "ready"
+        session.prepare("Run slow test.")
+        records = [
+            claude_record("human", None, "user", "Run slow test.", cwd=plan.cwd),
+            *_moved_bash_records("b-main", "u-main", "human"),
+            *claude_turn_end("wait", "u-main-res", "Waiting for command."),
+        ]
+        records[-1]["pendingBackgroundAgentCount"] = 0
+        source.batches.append([event for record in records for event in adapter.feed(record)])
+        assert session.reconcile().state == "accepted"
+        clock.advance(600.0)
+        assert session.reconcile().state == "accepted"
+        assert len(seen) == 1
+        assert (seen[0][0].command, seen[0][0].status, seen[0][1]) == ("pytest -q", "open", 600.0)
+        clock.advance(100.0)
+        source.batches.append(list(adapter.feed(_task_notice("b-main", "wait-duration"))))
+        assert session.reconcile().state == "completed"
+        assert session.completed_at_limit is False
+        assert len(seen) == 1
+    snap = session.stall_snapshot(at_timeout=False)
+    assert len(snap) == 1
+    assert (snap[0].status, snap[0].reported_after_seconds, snap[0].duration_seconds) == (
+        "finished",
+        600.0,
+        700.0,
+    )
+
+
+def test_subagent_moved_command_holds_main_turn_after_subagent_ends(tmp_path, driver_plan):
+    plan = driver_plan.model_copy(update={"agent": AgentKind.CLAUDE})
+    clock = FakeClock()
+    source = FakeEventSource([])
+    terminal = ClaudePromptTerminal()
+    root_adapter = ClaudeAdapter()
+    sub_adapter = ClaudeAdapter()
+    with _clock_session(tmp_path, source, terminal, duration=2000.0, clock=clock) as session:
+        assert session.start(plan, {}).state == "ready"
+        session.prepare("Delegate slow test.")
+        root_start = [claude_record("human", None, "user", "Delegate slow test.", cwd=plan.cwd)]
+        sub_records = [
+            *_moved_bash_records("b-sub", "u-sub", None, agent_id="sub-1"),
+            {
+                "type": "assistant",
+                "uuid": "sa-end",
+                "parentUuid": "u-sub-res",
+                "sessionId": "root",
+                "agentId": "sub-1",
+                "isSidechain": True,
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Handed back."}],
+                    "stop_reason": "end_turn",
+                },
+            },
+            {
+                "type": "system",
+                "subtype": "turn_duration",
+                "uuid": "sa-dur",
+                "parentUuid": "sa-end",
+                "sessionId": "root",
+                "agentId": "sub-1",
+                "isSidechain": True,
+                "pendingBackgroundAgentCount": 0,
+            },
+        ]
+        root_end = claude_turn_end("main-end", "human", "Subagent finished.")
+        root_end[-1]["pendingBackgroundAgentCount"] = 0
+        source.batches.append(
+            [
+                *[event for record in root_start for event in root_adapter.feed(record)],
+                *[event for record in sub_records for event in sub_adapter.feed(record)],
+                *[event for record in root_end for event in root_adapter.feed(record)],
+            ]
+        )
+        assert session.reconcile().state == "accepted"
+        clock.advance(100.0)
+        assert session.reconcile().state == "accepted"
+        source.batches.append(
+            list(root_adapter.feed(_task_notice("b-sub", "main-end-duration", status="failed")))
+        )
+        assert session.reconcile().state == "completed"
+        assert session.completed_at_limit is False
+
+
+def test_subagent_moved_command_continuing_notification_waits_for_new_turn_end(
+    tmp_path, driver_plan
+):
+    plan = driver_plan.model_copy(update={"agent": AgentKind.CLAUDE})
+    clock = FakeClock()
+    source = FakeEventSource([])
+    terminal = ClaudePromptTerminal()
+    root_adapter = ClaudeAdapter()
+    sub_adapter = ClaudeAdapter()
+    with _clock_session(tmp_path, source, terminal, duration=2000.0, clock=clock) as session:
+        assert session.start(plan, {}).state == "ready"
+        session.prepare("Delegate slow test.")
+        root_start = [claude_record("human", None, "user", "Delegate slow test.", cwd=plan.cwd)]
+        sub_records = _moved_bash_records("b-sub", "u-sub", None, agent_id="sub-1")
+        root_end = claude_turn_end("main-end", "human", "Waiting.")
+        source.batches.append(
+            [
+                *[event for record in root_start for event in root_adapter.feed(record)],
+                *[event for record in sub_records for event in sub_adapter.feed(record)],
+                *[event for record in root_end for event in root_adapter.feed(record)],
+            ]
+        )
+        assert session.reconcile().state == "accepted"
+        source.batches.append(
+            list(
+                root_adapter.feed(_task_notice("b-sub", "main-end-duration", transcript_only=False))
+            )
+        )
+        assert session.reconcile().state == "accepted"
+        source.batches.append(
+            [
+                event
+                for record in claude_turn_end("final", "notice", "Now actually done.")
+                for event in root_adapter.feed(record)
+            ]
+        )
+        assert session.reconcile().state == "completed"
+
+
+def test_moved_command_hold_ends_after_background_limit_or_default(tmp_path, driver_plan):
+    plan = driver_plan.model_copy(update={"agent": AgentKind.CLAUDE})
+    for limit_ms, expected_seconds in ((300000, 300.0), (None, 1800.0)):
+        clock = FakeClock()
+        source = FakeEventSource([])
+        terminal = ClaudePromptTerminal()
+        adapter = ClaudeAdapter()
+        with _clock_session(
+            tmp_path / str(expected_seconds), source, terminal, duration=5000.0, clock=clock
+        ) as session:
+            assert session.start(plan, {}).state == "ready"
+            session.prepare("Run slow test.")
+            records = [
+                claude_record("human", None, "user", "Run slow test.", cwd=plan.cwd),
+                *_moved_bash_records("b1", "u1", "human", limit_ms=limit_ms),
+                *claude_turn_end("wait", "u1-res", "Waiting."),
+            ]
+            source.batches.append([event for record in records for event in adapter.feed(record)])
+            assert session.reconcile().state == "accepted"
+            clock.advance(expected_seconds - 1.0)
+            assert session.reconcile().state == "accepted"
+            clock.advance(1.0)
+            assert session.reconcile().state == "completed"
+            assert session.completed_at_limit is False
+
+
+def test_agent_deadline_during_moved_command_hold_completes_instead_of_timing_out(
+    tmp_path, driver_plan
+):
+    plan = driver_plan.model_copy(update={"agent": AgentKind.CLAUDE})
+    clock = FakeClock()
+    source = FakeEventSource([])
+    terminal = ClaudePromptTerminal()
+    adapter = ClaudeAdapter()
+    with _clock_session(tmp_path, source, terminal, duration=100.0, clock=clock) as session:
+        assert session.start(plan, {}).state == "ready"
+        session.prepare("Start server.")
+        records = [
+            claude_record("human", None, "user", "Start server.", cwd=plan.cwd),
+            *_moved_bash_records("b-server", "u-server", "human", limit_ms=1800000),
+            *claude_turn_end("wait", "u-server-res", "Server running."),
+        ]
+        source.batches.append([event for record in records for event in adapter.feed(record)])
+        assert session.reconcile().state == "accepted"
+        clock.advance(99.9)
+        result = session.reconcile(wait=True)
+        assert result.state == "completed"
+        assert session.completed_at_limit is True
+
+
+def test_moved_command_and_background_agent_together(tmp_path, driver_plan):
+    plan = driver_plan.model_copy(update={"agent": AgentKind.CLAUDE})
+
+    def launch_both(subdir, duration, clock):
+        source = FakeEventSource([])
+        terminal = ClaudePromptTerminal()
+        adapter = ClaudeAdapter()
+        session = _clock_session(
+            tmp_path / subdir, source, terminal, duration=duration, clock=clock
+        )
+        assert session.start(plan, {}).state == "ready"
+        session.prepare("Run both.")
+        records = [
+            claude_record("human", None, "user", "Run both.", cwd=plan.cwd),
+            claude_record(
+                "agent-call",
+                "human",
+                "assistant",
+                [
+                    {
+                        "type": "tool_use",
+                        "id": "use-agent",
+                        "name": "Agent",
+                        "input": {"run_in_background": True},
+                    }
+                ],
+            ),
+            claude_record(
+                "agent-res",
+                "agent-call",
+                "user",
+                [{"type": "tool_result", "tool_use_id": "use-agent", "content": "Started."}],
+                toolUseResult={"isAsync": True, "status": "async_launched", "agentId": "agent-1"},
+            ),
+            *_moved_bash_records("b1", "u1", "agent-res", limit_ms=1800000),
+            *claude_turn_end("wait", "u1-res", "Both running."),
+        ]
+        records[-1]["pendingBackgroundAgentCount"] = 1
+        source.batches.append([event for record in records for event in adapter.feed(record)])
+        assert session.reconcile().state == "accepted"
+        return session, source, adapter
+
+    clock_a = FakeClock()
+    session_a, source_a, adapter_a = launch_both("cmd-first", 100.0, clock_a)
+    with session_a:
+        source_a.batches.append(
+            list(adapter_a.feed(_task_notice("b1", "wait-duration", uuid="n1")))
+        )
+        assert session_a.reconcile().state == "accepted"
+        clock_a.advance(100.0)
+        assert session_a.reconcile(wait=True).state == "timeout"
+
+    clock_b = FakeClock()
+    session_b, source_b, adapter_b = launch_both("agent-first", 100.0, clock_b)
+    with session_b:
+        source_b.batches.append(
+            list(adapter_b.feed(_task_notice("agent-1", "wait-duration", uuid="n1")))
+        )
+        assert session_b.reconcile().state == "accepted"
+        clock_b.advance(100.0)
+        assert session_b.reconcile(wait=True).state == "completed"
+        assert session_b.completed_at_limit is True
+
+    clock_c = FakeClock()
+    session_c, source_c, adapter_c = launch_both("cmd-expires-first", 2500.0, clock_c)
+    with session_c:
+        clock_c.advance(1800.0)
+        assert session_c.reconcile().state == "accepted"
+        source_c.batches.append(
+            list(adapter_c.feed(_task_notice("agent-1", "wait-duration", uuid="n1")))
+        )
+        assert session_c.reconcile().state == "completed"
+        assert session_c.completed_at_limit is False

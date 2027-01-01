@@ -827,3 +827,265 @@ def test_timeout_freezes_open_calls_before_close_drains_aborted_or_error_result(
             early.duration_seconds,
             early.at_timeout,
         ) == ("pytest -q early", "finished", 600.0, 630.0, False)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(("met", False, 1, "done_check_passed"), id="met-passes"),
+        pytest.param(("unmet", False, 1, "timeout"), id="unmet-times-out"),
+        pytest.param(("met", True, 1, "timeout"), id="follow-up-times-out"),
+        pytest.param(("met", False, 0, "timeout"), id="no-done-checks-times-out"),
+    ],
+)
+def test_runner_runs_done_check_when_limit_hits_during_moved_command_hold(
+    store, benchmark, monkeypatch, short_runtime, case
+):
+    from conftest import capture_profile
+    from dryheave.bench_models import VariantSpec
+    from dryheave.case_file import FollowUp
+    from dryheave.cases import load_case, put_frozen_case
+    from dryheave.done_checks import DoneCheckResult
+    from dryheave.drivers.claude import ClaudeAdapter
+    from dryheave.drivers.models import Screen
+    from dryheave.journals import RunStore
+    from dryheave.judges import CriterionJudgment, DoneCheck
+    from dryheave.profile_models import NativeRecipe
+    from dryheave.profiles import CaptureSpec
+
+    verdict, follow_up, max_done_checks, expected_stop = case
+
+    now = [100.0]
+    monkeypatch.setattr("dryheave.drivers.tui_test.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("dryheave.drivers.session.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("dryheave.runner_attempt.time.monotonic", lambda: now[0])
+
+    claude_profile = capture_profile(
+        store,
+        CaptureSpec(
+            recipe=NativeRecipe(
+                agent=AgentKind.CLAUDE, executable=sys.executable, version="2.1.355"
+            )
+        ),
+    )
+    store.set_alias("claude-agent", claude_profile)
+
+    if follow_up:
+        orig_case_id = store.resolve("task")
+        loaded = load_case(store, orig_case_id)
+        blobs = {
+            name: store.read_blob_bounded(orig_case_id, name, limit=1024 * 1024)
+            for name in loaded.frozen.files
+        }
+        phase = loaded.frozen.case.phase[0].model_copy(
+            update={"follow_up": (FollowUp(prompt="Add a second greeting."),)}
+        )
+        updated = loaded.frozen.case.model_copy(update={"phase": (phase,)})
+        case_id = put_frozen_case(
+            store,
+            loaded.frozen.model_copy(update={"case": updated}),
+            blobs,
+        )
+        store.set_alias("task-followup", case_id)
+        case_alias = "task-followup"
+    else:
+        case_alias = "task"
+
+    bench = benchmark.model_copy(
+        update={
+            "name": f"Moved-{verdict}-{follow_up}",
+            "cases": (case_alias,),
+            "variants": (VariantSpec(name="base", profile="claude-agent"),),
+        }
+    )
+    source = FakeEventSource([])
+    adapter = ClaudeAdapter()
+    observed = {"done_checks": 0, "sim_calls": 0}
+
+    class WatchedClaudeTerminal(TuiTestTerminal):
+        def __init__(self, runtime, *, limits=None):
+            super().__init__(
+                runtime,
+                limits=(limits or DriverLimits()).model_copy(
+                    update={"duration_seconds": 10.0, "poll_seconds": 0.01, "cleanup_seconds": 0.1}
+                ),
+            )
+            self.current = Screen(text="\u276f", exited=None)
+            self.pastes: list[str] = []
+            self.enters = 0
+            self.plan = None
+            self.wait_polls = 0
+            observed["terminal"] = self
+
+        def start(self, plan, environment):
+            self.plan = plan
+            from dryheave.drivers.models import LaunchObservation
+
+            return LaunchObservation(
+                transport="synthetic-native",
+                transport_version="0.1.2",
+                session=self.session,
+                runtime=str(self.runtime),
+                requested_profile_id=plan.profile_id,
+                requested_argv=plan.argv,
+                requested_cwd=plan.cwd,
+            )
+
+        def state(self):
+            self._check()
+            if self.enters:
+                self.wait_polls += 1
+                if self.wait_polls == 2:
+                    now[0] = 109.5
+            return self.current
+
+        def paste(self, text):
+            self._check()
+            self.pastes.append(text)
+            self.current = Screen(text=f"\u276f {text}", exited=None)
+
+        def enter(self):
+            self._check()
+            self.enters += 1
+            self.current = Screen(text="Working\n\u276f", exited=None)
+            records = [
+                {
+                    "type": "user",
+                    "uuid": "h1",
+                    "sessionId": "root",
+                    "cwd": self.plan.cwd,
+                    "message": {"role": "user", "content": self.pastes[-1]},
+                },
+                {
+                    "type": "assistant",
+                    "uuid": "a1",
+                    "parentUuid": "h1",
+                    "sessionId": "root",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "u1",
+                                "name": "Bash",
+                                "input": {"command": "python server.py"},
+                            }
+                        ],
+                        "stop_reason": "tool_use",
+                    },
+                },
+                {
+                    "type": "user",
+                    "uuid": "r1",
+                    "parentUuid": "a1",
+                    "sessionId": "root",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "u1", "content": "Moved."}
+                        ],
+                    },
+                    "toolUseResult": {
+                        "stdout": "",
+                        "stderr": "",
+                        "interrupted": False,
+                        "backgroundTaskId": "b-srv",
+                        "timedOutAfterMs": 180000,
+                        "backgroundLimitMs": 1800000,
+                    },
+                },
+                {
+                    "type": "assistant",
+                    "uuid": "a2",
+                    "parentUuid": "r1",
+                    "sessionId": "root",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "Done."}],
+                        "stop_reason": "end_turn",
+                    },
+                },
+                {
+                    "type": "system",
+                    "subtype": "turn_duration",
+                    "uuid": "d1",
+                    "parentUuid": "a2",
+                    "sessionId": "root",
+                    "pendingBackgroundAgentCount": 0,
+                },
+            ]
+            source.batches.append([event for record in records for event in adapter.feed(record)])
+
+        def close(self):
+            self.watchdog_stop.set()
+            self.watchdog.join(timeout=2)
+            from dryheave.drivers.models import CleanupReport
+
+            return CleanupReport(
+                terminal_closed=True, known_writers_stopped=True, coverage="fixture"
+            )
+
+    def fake_check_once(self, done_check_id, inherited, private, judged, deadline):
+        observed["done_checks"] += 1
+        observed["watchdog_error_during_check"] = observed["terminal"].watchdog_error
+        return (
+            DoneCheckResult(
+                check=DoneCheck(
+                    done_check_id=done_check_id,
+                    turn=self.accepted,
+                    snapshot_digest="0" * 64,
+                    input_digest="0" * 64,
+                    status="completed",
+                    judgments=(
+                        CriterionJudgment(
+                            criterion_id="punctuation",
+                            verdict=verdict,
+                            observation="Checked.",
+                            evidence="e1",
+                        ),
+                    ),
+                ),
+                calls=(),
+                seconds=0.1,
+            ),
+            0,
+        )
+
+    import dryheave.runner_attempt as runner_attempt_module
+
+    real_invoke_role = runner_attempt_module.invoke_role
+
+    def counting_invoke_role(*args, **kwargs):
+        observed["sim_calls"] += 1
+        return real_invoke_role(*args, **kwargs)
+
+    for_duration = DriverLimits.for_duration
+    monkeypatch.setattr(
+        "dryheave.runner_attempt.DriverLimits.for_duration",
+        lambda _seconds: for_duration(10.0),
+    )
+    monkeypatch.setattr("dryheave.runner_attempt.TuiTestTerminal", WatchedClaudeTerminal)
+    monkeypatch.setattr("dryheave.runner_attempt.NativeLogSource", lambda *_a, **_kw: source)
+    monkeypatch.setattr("dryheave.runner_attempt.TrialExecution._check_once", fake_check_once)
+    monkeypatch.setattr("dryheave.runner_attempt.invoke_role", counting_invoke_role)
+
+    result = run_bench(
+        store,
+        create_bench(store, bench),
+        options=RunOptions(
+            mode="native",
+            runtime_root=str(short_runtime),
+            follow_ups=follow_up,
+            budget=RunBudget(max_done_checks=max_done_checks),
+        ),
+        host=HOST,
+    )
+    captured = load_capture(store, result.pending_grading[0])
+    assert captured.stop_reason == expected_stop
+    assert observed["done_checks"] == max_done_checks
+    if max_done_checks:
+        assert observed["watchdog_error_during_check"] is None
+    assert observed["sim_calls"] == 0
+    assert captured.accepted_turns == 1
+    journal = RunStore(store.root).inspect(result.run_id)
+    assert [event for event in journal.events if event.event == "nudge"] == []

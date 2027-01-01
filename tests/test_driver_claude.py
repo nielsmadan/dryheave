@@ -888,3 +888,215 @@ def test_agent_launch_and_result_record_first_name_and_type():
         }
     )
     assert [e for e in resumed if e.kind == "metadata"] == []
+
+
+def moved_bash_launch(task, *, parent="human", uuid="moved", limit_ms=1800000):
+    result = {
+        "stdout": "",
+        "stderr": "",
+        "interrupted": False,
+        "backgroundTaskId": task,
+        "timedOutAfterMs": 180000,
+    }
+    if limit_ms is not None:
+        result["backgroundLimitMs"] = limit_ms
+    return [
+        {
+            "type": "assistant",
+            "uuid": uuid,
+            "parentUuid": parent,
+            "sessionId": "root",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": f"use-{task}",
+                        "name": "Bash",
+                        "input": {"command": "pytest -q", "timeout": 900000},
+                    }
+                ],
+                "stop_reason": "tool_use",
+            },
+        },
+        {
+            "type": "user",
+            "uuid": f"{uuid}-result",
+            "parentUuid": uuid,
+            "sessionId": "root",
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": f"use-{task}",
+                        "content": f"Command was moved to the background (ID: {task}).",
+                    }
+                ],
+            },
+            "toolUseResult": result,
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "transcript_only"),
+    [("completed", False), ("failed", True), ("stopped", True), ("killed", True)],
+)
+def test_moved_command_holds_turn_even_with_zero_pending_agents_until_terminal_notification(
+    status, transcript_only
+):
+    adapter = fed(ClaudeAdapter(), [human()])
+    launch_events = [event for record in moved_bash_launch("b1") for event in adapter.feed(record)]
+    started = [event for event in launch_events if event.kind == "metadata"]
+    assert started == [
+        started[0].model_copy(
+            update={
+                "data": {
+                    "background_task_id": "b1",
+                    "background_task_state": "started",
+                    "background_limit_seconds": 1800.0,
+                    "tool_use_ids": ["use-b1"],
+                }
+            }
+        )
+    ]
+    end_events = [
+        event
+        for record in turn_end("moved-result", "Still running.", uuid="first", pending=0)
+        for event in adapter.feed(record)
+    ]
+    assert [event.kind for event in end_events if event.kind == "completed"] == []
+    held_meta = [event for event in end_events if event.data.get("turn_held") is True]
+    assert len(held_meta) == 1
+    assert held_meta[0].data == {
+        "turn_held": True,
+        "held_agents": False,
+        "held_commands": True,
+    }
+    notice = notification("b1", "first-duration", content=notification_text("b1", status=status))
+    if transcript_only:
+        notice = {**notice, "queueTranscriptOnly": True}
+    notice_events = adapter.feed(notice)
+    finished_meta = [
+        event for event in notice_events if event.data.get("background_task_state") == "finished"
+    ]
+    assert len(finished_meta) == 1
+    assert finished_meta[0].data == {
+        "background_task_id": "b1",
+        "background_task_state": "finished",
+        "transcript_only": transcript_only,
+    }
+    if transcript_only:
+        assert [event.kind for event in notice_events if event.kind == "completed"] == ["completed"]
+    else:
+        assert [event.kind for event in notice_events if event.kind == "completed"] == []
+        continued = lifecycle(
+            adapter, turn_end("notified", "Command finished.", uuid="second", pending=0)
+        )
+        assert continued[-1] == ("completed", "human", "")
+
+
+@pytest.mark.parametrize("limit_ms", [None, 0, -1])
+def test_moved_command_without_valid_limit_defaults_to_thirty_minutes_and_taskstop_releases(
+    limit_ms,
+):
+    adapter = fed(ClaudeAdapter(), [human()])
+    launch_events = [
+        event
+        for record in moved_bash_launch("b1", limit_ms=limit_ms)
+        for event in adapter.feed(record)
+    ]
+    started = [
+        event for event in launch_events if event.data.get("background_task_state") == "started"
+    ]
+    assert started[0].data["background_limit_seconds"] == 1800.0
+    stop = {
+        "type": "user",
+        "uuid": "stopped",
+        "parentUuid": "moved-result",
+        "sessionId": "root",
+        "message": {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "stop", "content": "Stopped."}],
+        },
+        "toolUseResult": {"message": "Stopped", "task_id": "b1", "task_type": "local_bash"},
+    }
+    stop_events = adapter.feed(stop)
+    assert any(
+        event.data
+        == {
+            "background_task_id": "b1",
+            "background_task_state": "finished",
+            "transcript_only": True,
+        }
+        for event in stop_events
+    )
+    assert lifecycle(adapter, turn_end("stopped", "Done.", uuid="end", pending=0))[-1] == (
+        "completed",
+        "human",
+        "",
+    )
+
+
+def test_moved_command_and_background_agent_update_held_flags_separately():
+    adapter = fed(ClaudeAdapter(), [human()])
+    for record in [
+        *background_launch("Agent", "agent-1"),
+        *moved_bash_launch("b1", parent="launch-result"),
+    ]:
+        adapter.feed(record)
+    held = [
+        event
+        for record in turn_end("moved-result", "Both running.", uuid="first", pending=1)
+        for event in adapter.feed(record)
+        if event.data.get("turn_held") is True
+    ]
+    assert held[0].data == {"turn_held": True, "held_agents": True, "held_commands": True}
+    after_agent = adapter.feed(
+        {**notification("agent-1", "first-duration", uuid="n1"), "queueTranscriptOnly": True}
+    )
+    assert [event.kind for event in after_agent if event.kind == "completed"] == []
+    assert after_agent[-1].data == {"turn_held": True, "held_agents": False, "held_commands": True}
+    after_cmd = adapter.feed({**notification("b1", "n1", uuid="n2"), "queueTranscriptOnly": True})
+    assert [event.kind for event in after_cmd if event.kind == "completed"] == ["completed"]
+
+
+def test_deliberate_background_shell_emits_no_background_metadata():
+    adapter = fed(ClaudeAdapter(), [human()])
+    events = [
+        event for record in background_launch("Bash", "server-1") for event in adapter.feed(record)
+    ]
+    assert [event for event in events if "background_task_id" in event.data] == []
+
+
+def test_sidechain_emits_prompt_digest_only_for_first_user_text_message():
+    from dryheave.serialization import digest
+
+    adapter = ClaudeAdapter()
+    first = adapter.feed(
+        {
+            "type": "user",
+            "uuid": "s1",
+            "sessionId": "root",
+            "agentId": "sub-1",
+            "isSidechain": True,
+            "message": {"role": "user", "content": "Inspect auth middleware."},
+        }
+    )
+    assert [event.data for event in first if "agent_prompt_sha256" in event.data] == [
+        {"agent_prompt_sha256": digest(b"Inspect auth middleware.")}
+    ]
+    assert first[0].thread_id == "sub-1"
+    second = adapter.feed(
+        {
+            "type": "user",
+            "uuid": "s2",
+            "parentUuid": "s1",
+            "sessionId": "root",
+            "agentId": "sub-1",
+            "isSidechain": True,
+            "message": {"role": "user", "content": "Second message."},
+        }
+    )
+    assert [event for event in second if "agent_prompt_sha256" in event.data] == []

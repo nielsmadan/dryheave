@@ -790,3 +790,394 @@ def test_wait_command_ignores_earlier_subagent_that_ended_without_completed_even
     assert len(reported) == 1
     assert "current-agent" in reported[0][0].command
     assert "old-agent" not in reported[0][0].command
+
+
+def test_moved_command_stays_open_across_tool_result_and_turn_end():
+    tracker = StallTracker()
+    root_adapter = ClaudeAdapter()
+    sub_adapter = ClaudeAdapter()
+    tracker.set_root_session("root")
+
+    for event in feed(root_adapter, claude_record("h1", None, "user", "Run", cwd="/work/repo")):
+        tracker.record(event, 0.0)
+    for event in feed(
+        sub_adapter,
+        claude_record(
+            "sa1",
+            None,
+            "assistant",
+            [
+                {
+                    "type": "tool_use",
+                    "id": "sub-bash",
+                    "name": "Bash",
+                    "input": {"command": "pytest -q --all"},
+                }
+            ],
+            agent_id="sub-1",
+        ),
+    ):
+        tracker.record(event, 10.0)
+    for event in feed(
+        sub_adapter,
+        claude_record(
+            "sr1",
+            "sa1",
+            "user",
+            [{"type": "tool_result", "tool_use_id": "sub-bash", "content": "Moved."}],
+            agent_id="sub-1",
+            toolUseResult={
+                "stdout": "",
+                "stderr": "",
+                "interrupted": False,
+                "backgroundTaskId": "b-sub",
+                "timedOutAfterMs": 180000,
+                "backgroundLimitMs": 1800000,
+            },
+        ),
+    ):
+        tracker.record(event, 190.0)
+    tracker.record(
+        NativeEvent(kind="completed", session_id="root", thread_id="sub-1", turn_id="t1"),
+        200.0,
+    )
+    assert tracker.check(799.0) == ()
+    reported = tracker.check(800.0)
+    assert len(reported) == 1
+    assert (reported[0][0].tool_call_id, reported[0][0].command, reported[0][0].status) == (
+        "sub-bash",
+        "pytest -q --all",
+        "open",
+    )
+    assert tracker.check(1000.0) == ()
+    for event in feed(
+        root_adapter,
+        {
+            "type": "user",
+            "uuid": "n1",
+            "parentUuid": "h1",
+            "sessionId": "root",
+            "message": {
+                "role": "user",
+                "content": "<task-notification><task-id>b-sub</task-id><status>completed</status></task-notification>",
+            },
+            "origin": {"kind": "task-notification"},
+            "queueTranscriptOnly": True,
+        },
+    ):
+        tracker.record(event, 910.0)
+    snap = tracker.snapshot(920.0)
+    assert len(snap) == 1
+    assert (snap[0].status, snap[0].reported_after_seconds, snap[0].duration_seconds) == (
+        "finished",
+        790.0,
+        900.0,
+    )
+
+
+def test_foreground_subagent_is_named_by_unique_prompt_match_while_running():
+    tracker = StallTracker()
+    root_adapter = ClaudeAdapter()
+    sub_adapter = ClaudeAdapter()
+    tracker.set_root_session("root")
+
+    for event in feed(root_adapter, claude_record("h1", None, "user", "Check", cwd="/work/repo")):
+        tracker.record(event, 0.0)
+    for event in feed(
+        root_adapter,
+        claude_record(
+            "a1",
+            "h1",
+            "assistant",
+            [
+                {
+                    "type": "tool_use",
+                    "id": "agent-1",
+                    "name": "Agent",
+                    "input": {
+                        "prompt": "Check auth flow carefully.",
+                        "name": "auditor",
+                        "description": "Audit auth",
+                        "subagent_type": "security-reviewer",
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "id": "agent-2",
+                    "name": "Agent",
+                    "input": {
+                        "prompt": "Check cache layout.",
+                        "description": "Cache check",
+                        "subagent_type": "explorer",
+                    },
+                },
+            ],
+        ),
+    ):
+        tracker.record(event, 1.0)
+    for agent_id, prompt, tool_id in (
+        ("sub-1", "Check auth flow carefully.", "bash-1"),
+        ("sub-2", "Check cache layout.", "bash-2"),
+    ):
+        sub_adapter = ClaudeAdapter()
+        for event in feed(
+            sub_adapter,
+            claude_record("u", None, "user", prompt, agent_id=agent_id),
+        ):
+            tracker.record(event, 2.0)
+        for event in feed(
+            sub_adapter,
+            claude_record(
+                "a",
+                "u",
+                "assistant",
+                [
+                    {
+                        "type": "tool_use",
+                        "id": tool_id,
+                        "name": "Bash",
+                        "input": {"command": "sleep 9"},
+                    }
+                ],
+                agent_id=agent_id,
+            ),
+        ):
+            tracker.record(event, 3.0)
+
+    reported = tracker.check(603.0)
+    by_thread = {call.thread_id: call for call, _ in reported}
+    assert (by_thread["sub-1"].agent_name, by_thread["sub-1"].agent_type) == (
+        "auditor",
+        "security-reviewer",
+    )
+    assert (by_thread["sub-2"].agent_name, by_thread["sub-2"].agent_type) == (
+        "Cache check",
+        "explorer",
+    )
+    assert "subagent auditor (security-reviewer, sub-1)" in format_stall_message(by_thread["sub-1"])
+
+
+def test_two_foreground_subagents_with_same_prompt_keep_their_ids():
+    tracker = StallTracker()
+    root_adapter = ClaudeAdapter()
+    tracker.set_root_session("root")
+
+    for event in feed(root_adapter, claude_record("h1", None, "user", "Check", cwd="/work/repo")):
+        tracker.record(event, 0.0)
+    for event in feed(
+        root_adapter,
+        claude_record(
+            "a1",
+            "h1",
+            "assistant",
+            [
+                {
+                    "type": "tool_use",
+                    "id": "agent-1",
+                    "name": "Agent",
+                    "input": {
+                        "prompt": "Duplicate task.",
+                        "name": "first",
+                        "subagent_type": "worker",
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "id": "agent-2",
+                    "name": "Agent",
+                    "input": {
+                        "prompt": "Duplicate task.",
+                        "name": "second",
+                        "subagent_type": "worker",
+                    },
+                },
+            ],
+        ),
+    ):
+        tracker.record(event, 1.0)
+    for agent_id, tool_id in (("sub-1", "bash-1"), ("sub-2", "bash-2")):
+        sub_adapter = ClaudeAdapter()
+        for event in feed(
+            sub_adapter,
+            claude_record("u", None, "user", "Duplicate task.", agent_id=agent_id),
+        ):
+            tracker.record(event, 2.0)
+        for event in feed(
+            sub_adapter,
+            claude_record(
+                "a",
+                "u",
+                "assistant",
+                [
+                    {
+                        "type": "tool_use",
+                        "id": tool_id,
+                        "name": "Bash",
+                        "input": {"command": "sleep 9"},
+                    }
+                ],
+                agent_id=agent_id,
+            ),
+        ):
+            tracker.record(event, 3.0)
+
+    reported = tracker.check(603.0)
+    by_thread = {call.thread_id: call for call, _ in reported}
+    assert (by_thread["sub-1"].agent_name, by_thread["sub-1"].agent_type) == (None, None)
+    assert (by_thread["sub-2"].agent_name, by_thread["sub-2"].agent_type) == (None, None)
+    assert "subagent sub-1 running Bash: sleep 9" in format_stall_message(by_thread["sub-1"])
+    assert "subagent sub-2 running Bash: sleep 9" in format_stall_message(by_thread["sub-2"])
+
+
+def test_foreground_subagent_with_unmatched_prompt_keeps_id():
+    tracker = StallTracker()
+    tracker.set_root_session("root")
+    sub_adapter = ClaudeAdapter()
+    for event in feed(sub_adapter, claude_record("u", None, "user", "Mystery.", agent_id="sub-9")):
+        tracker.record(event, 1.0)
+    for event in feed(
+        sub_adapter,
+        claude_record(
+            "a",
+            "u",
+            "assistant",
+            [{"type": "tool_use", "id": "bash-9", "name": "Bash", "input": {"command": "sleep 9"}}],
+            agent_id="sub-9",
+        ),
+    ):
+        tracker.record(event, 2.0)
+    reported = tracker.check(602.0)
+    assert (reported[0][0].agent_name, reported[0][0].agent_type) == (None, None)
+    assert "subagent sub-9 running Bash: sleep 9" in format_stall_message(reported[0][0])
+
+
+def test_subagent_joins_finished_threads_when_its_moved_command_finishes():
+    tracker = StallTracker()
+    root_adapter = ClaudeAdapter()
+    sub_adapter = ClaudeAdapter()
+    tracker.set_root_session("root")
+    for event in feed(root_adapter, claude_record("h1", None, "user", "Run", cwd="/work/repo")):
+        tracker.record(event, 0.0)
+    for event in feed(
+        sub_adapter,
+        claude_record(
+            "sa1",
+            None,
+            "assistant",
+            [
+                {
+                    "type": "tool_use",
+                    "id": "sub-bash",
+                    "name": "Bash",
+                    "input": {"command": "pytest"},
+                }
+            ],
+            agent_id="sub-1",
+        ),
+    ):
+        tracker.record(event, 1.0)
+    for event in feed(
+        sub_adapter,
+        claude_record(
+            "sr1",
+            "sa1",
+            "user",
+            [{"type": "tool_result", "tool_use_id": "sub-bash", "content": "Moved."}],
+            agent_id="sub-1",
+            toolUseResult={
+                "stdout": "",
+                "stderr": "",
+                "interrupted": False,
+                "backgroundTaskId": "b-sub",
+                "timedOutAfterMs": 180000,
+                "backgroundLimitMs": 1800000,
+            },
+        ),
+    ):
+        tracker.record(event, 181.0)
+    tracker.record(
+        NativeEvent(kind="completed", session_id="root", thread_id="sub-1", turn_id="t1"),
+        182.0,
+    )
+    assert "sub-1" not in tracker.finished_threads
+    for event in feed(
+        root_adapter,
+        {
+            "type": "user",
+            "uuid": "n1",
+            "parentUuid": "h1",
+            "sessionId": "root",
+            "message": {
+                "role": "user",
+                "content": "<task-notification><task-id>b-sub</task-id><status>completed</status></task-notification>",
+            },
+            "origin": {"kind": "task-notification"},
+            "queueTranscriptOnly": True,
+        },
+    ):
+        tracker.record(event, 200.0)
+    assert "sub-1" in tracker.finished_threads
+
+
+def test_sidechain_before_duplicate_agent_calls_stays_unlabeled_after_one_closes():
+    tracker = StallTracker()
+    root_adapter = ClaudeAdapter()
+    sub_adapter = ClaudeAdapter()
+    tracker.set_root_session("root")
+    for event in feed(root_adapter, claude_record("h1", None, "user", "Check", cwd="/work/repo")):
+        tracker.record(event, 0.0)
+    for event in feed(
+        sub_adapter, claude_record("u", None, "user", "Same prompt.", agent_id="sub-1")
+    ):
+        tracker.record(event, 1.0)
+    for event in feed(
+        sub_adapter,
+        claude_record(
+            "a",
+            "u",
+            "assistant",
+            [{"type": "tool_use", "id": "bash-1", "name": "Bash", "input": {"command": "sleep 9"}}],
+            agent_id="sub-1",
+        ),
+    ):
+        tracker.record(event, 2.0)
+    for event in feed(
+        root_adapter,
+        claude_record(
+            "a1",
+            "h1",
+            "assistant",
+            [
+                {
+                    "type": "tool_use",
+                    "id": "agent-1",
+                    "name": "Agent",
+                    "input": {"prompt": "Same prompt.", "name": "first", "subagent_type": "worker"},
+                },
+                {
+                    "type": "tool_use",
+                    "id": "agent-2",
+                    "name": "Agent",
+                    "input": {
+                        "prompt": "Same prompt.",
+                        "name": "second",
+                        "subagent_type": "worker",
+                    },
+                },
+            ],
+        ),
+    ):
+        tracker.record(event, 3.0)
+    for event in feed(
+        root_adapter,
+        claude_record(
+            "r1",
+            "a1",
+            "user",
+            [{"type": "tool_result", "tool_use_id": "agent-1", "content": "Done."}],
+        ),
+    ):
+        tracker.record(event, 4.0)
+    reported = tracker.check(605.0)
+    by_thread = {call.thread_id: call for call, _ in reported}
+    assert (by_thread["sub-1"].agent_name, by_thread["sub-1"].agent_type) == (None, None)
