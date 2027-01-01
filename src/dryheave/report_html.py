@@ -1,6 +1,7 @@
 import html as html_lib
 from collections.abc import Callable, Mapping, Sequence
 
+from dryheave.drivers.stalls import format_command
 from dryheave.report_models import (
     NO_BASELINE,
     AttemptReport,
@@ -1096,6 +1097,48 @@ def _agent_parts_card(attempt: AttemptReport) -> str:
     )
 
 
+def _stalled_calls_card(attempt: AttemptReport) -> str:
+    calls = attempt.stalled_calls or (attempt.result.stalled_calls if attempt.result else ())
+    if not calls:
+        return ""
+    rows = [
+        [
+            call.agent_kind,
+            call.thread_id,
+            call.agent_type or DASH,
+            call.agent_name or DASH,
+            call.status,
+            format_command(call),
+            DASH
+            if call.reported_after_seconds is None
+            else _fmt_duration(call.reported_after_seconds),
+            _fmt_duration(call.duration_seconds),
+            "yes" if call.at_timeout else "no",
+        ]
+        for call in calls
+    ]
+    return _section(
+        "Stalled or timed-out commands",
+        _table(
+            "Tool calls that stood still for 10 minutes without new events in their thread, "
+            "or were still open when the attempt reached its time limit. Report only; grading "
+            "and limits are unchanged.",
+            [
+                "Part",
+                "ID",
+                "Type",
+                "Name",
+                "Status",
+                "Command",
+                "Reported after",
+                "Duration",
+                "At timeout",
+            ],
+            rows,
+        ),
+    )
+
+
 def _attempts_section(report: RunReport, reasoning: Mapping[str, JudgeReasoningView]) -> str:
     children = [_attempts_table(report.attempts)]
     for attempt in report.attempts:
@@ -1111,6 +1154,7 @@ def _attempts_section(report: RunReport, reasoning: Mapping[str, JudgeReasoningV
                 _metrics_card(attempt.result),
                 _feedback_card(attempt.result),
                 _agent_parts_card(attempt),
+                _stalled_calls_card(attempt),
             ]
         )
         children.append(

@@ -197,6 +197,7 @@ def _execute(  # noqa: PLR0913
                 cancelled=cancelled,
                 host=host,
                 cases_dir=cases_dir,
+                progress=progress,
             )
         except (MissingSkillError, SnapshotChangedError) as error:
             if resume is None:

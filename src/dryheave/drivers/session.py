@@ -36,9 +36,11 @@ from dryheave.drivers.models import (
     QuestionDialog,
     Screen,
     ScreenAction,
+    StalledCall,
     Submission,
     UsageObservation,
 )
+from dryheave.drivers.stalls import STALL_SECONDS, StallTracker
 from dryheave.drivers.usage import UsageLedger
 from dryheave.errors import InputError, LimitError
 from dryheave.logs.base import string
@@ -103,7 +105,7 @@ def row_index(asked: QuestionDialog, kind: str, label: str | None = None) -> int
 
 
 class DriverSession:
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         terminal: Terminal,
         source: EventSource,
@@ -112,11 +114,21 @@ class DriverSession:
         agent: AgentKind,
         limits: DriverLimits | None = None,
         cancelled: threading.Event | None = None,
+        clock: Callable[[], float] | None = None,
+        stall_seconds: float = STALL_SECONDS,
+        on_stall: Callable[[StalledCall, float], None] | None = None,
+        workspace_root: str | None = None,
     ) -> None:
         self.terminal, self.source, self.artifacts = terminal, source, artifacts
         self.agent, self.limits = agent, limits or DriverLimits()
         self.cancelled = cancelled or threading.Event()
-        self.deadline = time.monotonic() + self.limits.duration_seconds
+        self.clock = clock or time.monotonic
+        self.deadline = self.clock() + self.limits.duration_seconds
+        self.on_stall = on_stall
+        self.stalls = StallTracker(
+            stall_seconds=stall_seconds,
+            roots=(workspace_root,) if workspace_root is not None else (),
+        )
         self.polls = 0
         self.events: list[NativeEvent] = []
         self.root_session_id: str | None = None
@@ -133,6 +145,7 @@ class DriverSession:
         self.screen_footer: str | None = None
         self.counted: set[str] = set()
         self.cleanup: CleanupReport | None = None
+        self._pre_close_stalls: tuple[StalledCall, ...] | None = None
 
     def __enter__(self) -> Self:
         return self
@@ -159,7 +172,27 @@ class DriverSession:
         self.deadline += seconds
         self.terminal.extend_deadline(seconds)
 
+    def pause_stalls(self) -> None:
+        self.stalls.pause(self.clock())
+
+    def resume_stalls(self) -> None:
+        self.stalls.resume(self.clock())
+
+    def _check_stalls(self) -> None:
+        if self.on_stall is None:
+            self.stalls.check(self.clock())
+            return
+        for call, idle in self.stalls.check(self.clock()):
+            self.on_stall(call, idle)
+
+    def stall_snapshot(self, *, at_timeout: bool = False) -> tuple[StalledCall, ...]:
+        if at_timeout and self._pre_close_stalls is not None:
+            return self._pre_close_stalls
+        self.stalls.set_root_session(self.root_session_id)
+        return self.stalls.snapshot(self.clock(), at_timeout=at_timeout)
+
     def _ingest(self) -> None:
+        now = self.clock()
         for event in self.source.poll():
             if len(self.events) >= self.limits.max_events:
                 raise LimitError("Driver event limit exceeded.")
@@ -169,6 +202,8 @@ class DriverSession:
                 self._metadata(event)
             elif event.kind == "usage":
                 self.usage.add(event)
+            self.stalls.set_root_session(self.root_session_id)
+            self.stalls.record(event, now)
 
     def _metadata(self, event: NativeEvent) -> None:
         if event.session_id is None:
@@ -472,19 +507,20 @@ class DriverSession:
             raise InputError("Screen waits need an active native submission.")
         while True:
             self.polls += 1
-            if time.monotonic() >= self.deadline or self.polls > self.limits.max_polls:
+            if self.clock() >= self.deadline or self.polls > self.limits.max_polls:
                 return self._observation("timeout", "Driver lifetime or polling limit reached.")
             self._ingest()
+            self._check_stalls()
             screen = self.terminal.state()
             if self.cancelled.is_set() or screen.text != shown or screen.exited is not None:
                 return self._screen_outcome(screen)
             turn = self.observe_turn()
             if turn.state in {"completed", "question", "cancelled"}:
                 return turn
-            if time.monotonic() >= until:
+            if self.clock() >= until:
                 return self._observation("unsupported", SCREEN_WAIT_EXPIRED, screen.text)
             self.cancelled.wait(
-                min(self.limits.poll_seconds, max(0, min(self.deadline, until) - time.monotonic()))
+                min(self.limits.poll_seconds, max(0, min(self.deadline, until) - self.clock()))
             )
 
     def exit_observation(self, screen: Screen) -> Observation:
@@ -691,6 +727,7 @@ class DriverSession:
         if wait:
             return self._wait(lambda _screen: self.observe_turn())
         self._ingest()
+        self._check_stalls()
         blocked = self._blocked(self.terminal.state())
         return blocked or self.observe_turn()
 
@@ -794,21 +831,22 @@ class DriverSession:
     def _wait(self, classify: Callable[[Screen], Observation]) -> Observation:
         while True:
             self.polls += 1
-            if time.monotonic() >= self.deadline or self.polls > self.limits.max_polls:
+            if self.clock() >= self.deadline or self.polls > self.limits.max_polls:
                 return self._observation("timeout", "Driver lifetime or polling limit reached.")
             self._ingest()
+            self._check_stalls()
             screen = self.terminal.state()
             observation = self._blocked(screen) or classify(screen)
             if observation.state not in {"starting", "working", "accepted", "delivery_uncertain"}:
                 self.artifacts.record("observation", observation)
                 return observation
-            self.cancelled.wait(
-                min(self.limits.poll_seconds, max(0, self.deadline - time.monotonic()))
-            )
+            self.cancelled.wait(min(self.limits.poll_seconds, max(0, self.deadline - self.clock())))
 
     def close(self) -> CleanupReport:
         if self.cleanup is not None:
             return self.cleanup
+        self.stalls.set_root_session(self.root_session_id)
+        self._pre_close_stalls = self.stalls.snapshot(self.clock(), at_timeout=True)
         report = self.terminal.close()
         errors = list(report.errors)
         drained = False

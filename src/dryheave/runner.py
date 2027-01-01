@@ -2,7 +2,7 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
@@ -289,6 +289,7 @@ def run_bench(  # noqa: PLR0913
     cancelled: threading.Event | None = None,
     host: HostContext,
     cases_dir: Path | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> RunSummary:
     identifier = store.resolve(reference) if reference is not None else None
     if resume is None:
@@ -342,6 +343,7 @@ def run_bench(  # noqa: PLR0913
                 cancelled,
                 host.environment,
                 manifests=manifests,
+                progress=progress,
             )
         result = _summary(execution, bench)
         journal.write_result(result.model_dump(mode="json"))
@@ -414,6 +416,7 @@ def _run_trials(  # noqa: PLR0913
     inherited: Mapping[str, str],
     *,
     manifests: Mapping[AgentKind, LiveConfigManifest],
+    progress: Callable[[str], None] | None = None,
 ) -> None:
     trials = {trial.trial_id: trial for trial in bench.trials}
     attempted = {state.trial_id for state in execution.attempts.values()}
@@ -442,7 +445,7 @@ def _run_trials(  # noqa: PLR0913
         if trial.trial_id in attempted and trial.trial_id not in retry:
             continue
         state = execution.reserve(trial.trial_id)
-        runner = TrialExecution(store, execution, bench, trial, state, cancelled)
+        runner = TrialExecution(store, execution, bench, trial, state, cancelled, progress=progress)
         runner.execute(inherited, manifests)
         if (
             runner.state.capture_error

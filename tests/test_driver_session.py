@@ -1922,3 +1922,167 @@ def test_sidechain_metadata_without_parent_does_not_overwrite_explicit_parent(tm
         )
     )
     assert session.graph["sub-2"] == "sub-1"
+
+
+class FakeClock:
+    def __init__(self, start=0.0):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+def test_driver_session_reports_stall_ignores_screen_changes_and_drains_duration(
+    tmp_path, driver_plan
+):
+    plan = driver_plan.model_copy(update={"agent": AgentKind.CLAUDE})
+    clock = FakeClock()
+    seen = []
+    source = FakeEventSource([])
+    terminal = ClaudePromptTerminal()
+    session = DriverSession(
+        terminal,
+        source,
+        ArtifactWriter(tmp_path / "evidence", 1000000),
+        agent=AgentKind.CLAUDE,
+        limits=DriverLimits(duration_seconds=1000, max_polls=50, poll_seconds=0.01),
+        clock=clock,
+        stall_seconds=600.0,
+        on_stall=lambda call, idle: seen.append((call, idle)),
+        workspace_root=plan.cwd,
+    )
+    with session:
+        assert session.start(plan, {}).state == "ready"
+        intent = session.prepare("Run the check.")
+        adapter = ClaudeAdapter()
+        open_events = [
+            event
+            for record in [
+                claude_record("h1", None, "user", "Run the check.", cwd=plan.cwd),
+                claude_record(
+                    "a1",
+                    "h1",
+                    "assistant",
+                    [
+                        {
+                            "type": "tool_use",
+                            "id": "u1",
+                            "name": "Bash",
+                            "input": {"command": f"pytest {plan.cwd}/test_app.py"},
+                        }
+                    ],
+                ),
+            ]
+            for event in adapter.feed(record)
+        ]
+        source.batches.append(open_events)
+        assert session.reconcile().state == "accepted"
+
+        terminal.current = Screen(text="Spinner |\n\u276f", exited=None)
+        clock.advance(300.0)
+        assert session.reconcile().state == "accepted"
+        assert seen == []
+
+        session.pause_stalls()
+        clock.advance(400.0)
+        assert session.reconcile().state == "accepted"
+        assert seen == []
+        session.resume_stalls()
+
+        terminal.current = Screen(text="Spinner /\n\u276f", exited=None)
+        clock.advance(300.0)
+        assert session.reconcile().state == "accepted"
+        assert len(seen) == 1
+        stalled, idle = seen[0]
+        assert (stalled.command, stalled.reported_after_seconds, idle) == (
+            "pytest test_app.py",
+            600.0,
+            600.0,
+        )
+
+        close_events = [
+            event
+            for record in [
+                claude_record(
+                    "r1",
+                    "a1",
+                    "user",
+                    [{"type": "tool_result", "tool_use_id": "u1", "content": "done"}],
+                ),
+                *claude_turn_end("done", "r1", "All good."),
+            ]
+            for event in adapter.feed(record)
+        ]
+        source.batches.append(close_events)
+        clock.advance(90.0)
+        assert intent.submission_id is not None
+    snap = session.stall_snapshot(at_timeout=False)
+    assert len(snap) == 1
+    assert (snap[0].status, snap[0].reported_after_seconds, snap[0].duration_seconds) == (
+        "finished",
+        600.0,
+        690.0,
+    )
+
+
+def test_driver_session_timeout_snapshot_includes_open_call_without_reporting_in_close(
+    tmp_path, driver_plan
+):
+    plan = driver_plan.model_copy(update={"agent": AgentKind.CLAUDE})
+    clock = FakeClock()
+    seen = []
+    source = FakeEventSource([])
+    terminal = ClaudePromptTerminal()
+    session = DriverSession(
+        terminal,
+        source,
+        ArtifactWriter(tmp_path / "evidence", 1000000),
+        agent=AgentKind.CLAUDE,
+        limits=DriverLimits(duration_seconds=120, max_polls=50, poll_seconds=0.01),
+        clock=clock,
+        stall_seconds=600.0,
+        on_stall=lambda call, idle: seen.append((call, idle)),
+    )
+    with session:
+        assert session.start(plan, {}).state == "ready"
+        session.prepare("Run slow script.")
+        adapter = ClaudeAdapter()
+        source.batches.append(
+            [
+                event
+                for record in [
+                    claude_record("h1", None, "user", "Run slow script.", cwd=plan.cwd),
+                    claude_record(
+                        "a1",
+                        "h1",
+                        "assistant",
+                        [
+                            {
+                                "type": "tool_use",
+                                "id": "u1",
+                                "name": "Bash",
+                                "input": {"command": "sleep 999"},
+                            }
+                        ],
+                    ),
+                ]
+                for event in adapter.feed(record)
+            ]
+        )
+        assert session.reconcile().state == "accepted"
+        clock.advance(120.0)
+        assert session.reconcile(wait=True).state == "timeout"
+        assert seen == []
+    snap = session.stall_snapshot(at_timeout=True)
+    assert len(snap) == 1
+    assert (
+        snap[0].tool_call_id,
+        snap[0].command,
+        snap[0].status,
+        snap[0].reported_after_seconds,
+        snap[0].duration_seconds,
+        snap[0].at_timeout,
+    ) == ("u1", "sleep 999", "open", None, 120.0, True)

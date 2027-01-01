@@ -9,6 +9,7 @@ from pydantic import (
     model_validator,
 )
 
+from dryheave.drivers.models import StalledCall
 from dryheave.models import Name, ObjectId, RunId, StrictModel, TokenUsage
 from dryheave.runner_models import FeedbackEvent
 
@@ -303,6 +304,7 @@ class Grading(StrictModel):
     rubric_set: str | None = None
     graded_case_id: ObjectId | None = None
     regrade_id: Name | None = None
+    stalled_calls: tuple[StalledCall, ...] = ()
     limitations: tuple[str, ...] = (
         "Native repository-object isolation does not isolate host access.",
         "Native access and detached descendant telemetry remain partial.",
@@ -346,7 +348,7 @@ class Grading(StrictModel):
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
-        for name in ("metrics", "other_problems"):
+        for name in ("metrics", "other_problems", "stalled_calls"):
             if not getattr(self, name):
                 value.pop(name, None)
         for name in (

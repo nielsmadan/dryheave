@@ -1,5 +1,4 @@
 import json
-import re
 import time
 from collections.abc import Mapping
 from contextlib import suppress
@@ -18,6 +17,7 @@ from dryheave.filesystem import atomic_write, read_bytes
 from dryheave.integrity import native_events
 from dryheave.logs.base import string
 from dryheave.models import Name, StrictModel
+from dryheave.profile_security import relative_paths
 from dryheave.result_models import MAX_OTHER_PROBLEMS, CriterionResult
 from dryheave.role_calls import (
     CallContext,
@@ -44,37 +44,6 @@ CRITERION_OUTPUT_BYTES = 16 * 1024
 MAX_CRITERION_OUTPUT_BYTES = 1024 * 1024
 KEPT_ACTIONS = 2
 PATH_KEYS = ("file_path", "path", "notebook_path", "file", "filename")
-HOST_PATH_ROOTS = (
-    "/Users/",
-    "/home/",
-    "/root/",
-    "/private/",
-    "/var/",
-    "/tmp/",  # noqa: S108
-    "/etc/",
-    "/opt/",
-    "/usr/",
-    "/bin/",
-    "/sbin/",
-    "/lib/",
-    "/lib64/",
-    "/srv/",
-    "/mnt/",
-    "/media/",
-    "/dev/",
-    "/proc/",
-    "/sys/",
-    "/run/",
-    "/System/",
-    "/Library/",
-    "/Applications/",
-    "/Volumes/",
-)
-HOST_PATH = re.compile(
-    r"(?:(?<=://)|(?<=\\[nrt])|(?<=:)|(?<=-I)|(?<![\w.~:/<-]))(?:"
-    + "|".join(re.escape(root) for root in HOST_PATH_ROOTS)
-    + r")[^\s\"'`<>|;,()\[\]{}]*"
-)
 
 
 CONTEXT_NOTE = (
@@ -235,10 +204,7 @@ class FinalJudgeInput(CriterionJudgeInput):
 
 
 def _relative(text: str, roots: tuple[str, ...]) -> str:
-    for root in sorted(roots, key=len, reverse=True):
-        text = text.replace(root + "/", "")
-        text = re.sub(re.escape(root) + r"(?![\w.-])", ".", text)
-    return HOST_PATH.sub("<host path>", text)
+    return relative_paths(text, roots)
 
 
 def _action(event: NativeEvent, roots: tuple[str, ...]) -> str | None:

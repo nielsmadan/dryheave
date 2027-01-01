@@ -1636,3 +1636,30 @@ def test_baseline_differences_allow_another_judge_but_not_another_done_check_jud
         store, baseline, bench("claude-opus-4-5", None), case_id, follow_ups=True
     ) == ("done-check judge",)
     assert baseline_differences(store, baseline, same, "e" * 64, follow_ups=True) == ("case",)
+
+
+def test_attempt_report_omits_empty_stalled_calls_and_loads_legacy_bytes() -> None:
+    from dryheave.drivers.models import StalledCall
+
+    attempt = _topline_attempt("attempt-1", "trial-1", cost=0.1, seconds=5.0)
+    raw = canonical_json(attempt)
+    assert b"stalled_calls" not in raw
+    reloaded = AttemptReport.model_validate_json(raw)
+    assert reloaded.stalled_calls == ()
+    assert canonical_json(reloaded) == raw
+
+    stalled = (
+        StalledCall(
+            tool_call_id="u1",
+            tool_name="Bash",
+            command="pytest -q",
+            thread_id="root",
+            agent_kind="main",
+            status="open",
+            reported_after_seconds=600.0,
+            duration_seconds=610.0,
+            at_timeout=True,
+        ),
+    )
+    with_stall = attempt.model_copy(update={"stalled_calls": stalled})
+    assert AttemptReport.model_validate_json(canonical_json(with_stall)).stalled_calls == stalled

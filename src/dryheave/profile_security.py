@@ -104,6 +104,47 @@ SECRET_NAME_WORDS = frozenset(
         "cookie",
     }
 )
+HOST_PATH_ROOTS = (
+    "/Users/",
+    "/home/",
+    "/root/",
+    "/private/",
+    "/var/",
+    "/tmp/",  # noqa: S108
+    "/etc/",
+    "/opt/",
+    "/usr/",
+    "/bin/",
+    "/sbin/",
+    "/lib/",
+    "/lib64/",
+    "/srv/",
+    "/mnt/",
+    "/media/",
+    "/dev/",
+    "/proc/",
+    "/sys/",
+    "/run/",
+    "/System/",
+    "/Library/",
+    "/Applications/",
+    "/Volumes/",
+)
+HOST_PATH = re.compile(
+    r"(?:(?<=://)|(?<=\\[nrt])|(?<=:)|(?<=-I)|(?<![\w.~:/<-]))(?:"
+    + "|".join(re.escape(root) for root in HOST_PATH_ROOTS)
+    + r")[^\s\"'`<>|;,()\[\]{}]*"
+)
+_URL_USERINFO = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]+:)([^/\s@?#]+)(@)")
+_QUERY_PAIR = re.compile(r"([?&])([A-Za-z_][A-Za-z0-9_.-]*)=([^&#\s\"']*)")
+_FLAG_ASSIGN = re.compile(
+    r"""(--?[A-Za-z_][A-Za-z0-9_.-]*)([= \t]+)(?:(["'])([^"']+)\3|([^\s"',;)}\]&|]+))"""
+)
+_ASSIGN_VALUE = re.compile(rb"""[ \t]*(?:(["'])([^"']+)\1|([^\s"',;)}\]&|]+))""")
+_AUTH_HEADER = re.compile(
+    rb"""(?i)(authorization\s*[:=]\s*["']?(?:bearer|basic|token|digest)[ \t]+)(?!\$)([^\s"',;)}\]&|]+)"""
+)
+_REDACTED = "<redacted>"
 
 
 def _credential_field(name: str) -> bool:
@@ -384,6 +425,92 @@ def inspect_config(content: bytes, target: str, *, location: str) -> dict[str, o
     reject_config_secrets(content, parsed, location=location)
     reject_trust_fields(parsed)
     return parsed
+
+
+def _redact_url_userinfo(match: re.Match[str]) -> str:
+    password = match.group(2)
+    return (
+        match.group(0)
+        if password.startswith("$")
+        else f"{match.group(1)}{_REDACTED}{match.group(3)}"
+    )
+
+
+def _redact_query_pair(match: re.Match[str]) -> str:
+    name, value = match.group(2), match.group(3)
+    if _credential_field(name) and value and not value.startswith("$"):
+        return f"{match.group(1)}{name}={_REDACTED}"
+    return match.group(0)
+
+
+def _redact_field(name: str) -> bool:
+    return _credential_field(name) or name.lower().endswith(
+        ("_token", "-token", "_secret", "-secret")
+    )
+
+
+def _redact_flag(match: re.Match[str]) -> str:
+    flag, sep, quote, quoted_value, plain_value = match.groups()
+    value = quoted_value if quote is not None else plain_value
+    if (
+        _redact_field(flag.lstrip("-"))
+        and value
+        and not value.startswith("$")
+        and (quote is not None or sep.startswith("=") or not value.startswith("-"))
+        and value != _REDACTED
+    ):
+        wrapped = f"{quote}{_REDACTED}{quote}" if quote is not None else _REDACTED
+        return f"{flag}{sep}{wrapped}"
+    return match.group(0)
+
+
+def _redact_assignments(content: bytes) -> bytes:
+    redacted_bytes = _REDACTED.encode()
+    replacements: list[tuple[int, int, bytes]] = []
+    for match in ASSIGNMENT.finditer(content):
+        name = match[1].decode("ascii")
+        if not _redact_field(name):
+            continue
+        value_match = _ASSIGN_VALUE.match(content, match.end())
+        if value_match is None:
+            continue
+        group = 2 if value_match.group(1) is not None else 3
+        value = value_match.group(group)
+        if (
+            value.startswith(b"$")
+            or value == redacted_bytes
+            or _AUTH_HEADER.match(content, match.start())
+        ):
+            continue
+        replacements.append((value_match.start(group), value_match.end(group), redacted_bytes))
+    if not replacements:
+        return content
+    result = bytearray(content)
+    for start, end, replacement in reversed(replacements):
+        result[start:end] = replacement
+    return bytes(result)
+
+
+def redact_text(text: str) -> str:
+    redacted = _URL_USERINFO.sub(_redact_url_userinfo, text)
+    redacted = _QUERY_PAIR.sub(_redact_query_pair, redacted)
+    encoded = redacted.encode("utf-8", errors="replace")
+    encoded = SECRET_PATTERN.sub(_REDACTED.encode(), encoded)
+    encoded = _AUTH_HEADER.sub(rb"\1" + _REDACTED.encode(), encoded)
+    decoded = encoded.decode("utf-8", errors="replace")
+    decoded = _FLAG_ASSIGN.sub(_redact_flag, decoded)
+    return _redact_assignments(decoded.encode("utf-8", errors="replace")).decode(
+        "utf-8", errors="replace"
+    )
+
+
+def relative_paths(text: str, roots: tuple[str, ...]) -> str:
+    for root in sorted((item for item in roots if item), key=len, reverse=True):
+        cleaned = root.rstrip("/")
+        if cleaned:
+            text = text.replace(cleaned + "/", "")
+            text = re.sub(re.escape(cleaned) + r"(?![\w.-])", ".", text)
+    return HOST_PATH.sub("<host path>", text)
 
 
 def reject_trust_fields(value: object) -> None:
