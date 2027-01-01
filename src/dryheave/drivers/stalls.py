@@ -9,7 +9,7 @@ from dryheave.drivers.models import COMMAND_DISPLAY_CHARS, NativeEvent, StalledC
 from dryheave.errors import DryheaveError
 from dryheave.logs.base import nonempty_string, string
 from dryheave.profile_security import redact_text, relative_paths
-from dryheave.serialization import parse_json
+from dryheave.serialization import digest, parse_json
 
 STALL_SECONDS = 600.0
 OPEN_TOOL_TYPES = frozenset({"tool_use", "function_call", "custom_tool_call"})
@@ -126,6 +126,10 @@ class _OpenCall:
     wait_targets: tuple[str, ...] = ()
     reported_after_seconds: float | None = None
     reported_command: str | None = None
+    background_task_id: str | None = None
+    agent_prompt_hash: str | None = None
+    agent_name: str | None = None
+    agent_type: str | None = None
 
 
 @dataclass
@@ -154,6 +158,10 @@ class StallTracker:
         self.finished_threads: set[str] = set()
         self._open: dict[tuple[str, str], _OpenCall] = {}
         self._finished: dict[tuple[str, str], _FinishedCall] = {}
+        self._moved_calls: dict[str, tuple[str, str]] = {}
+        self._unmatched_prompts: dict[str, str] = {}
+        self._ambiguous_threads: set[str] = set()
+        self._turn_completed_threads: set[str] = set()
         self._paused_at: float | None = None
 
     def set_root_session(self, root_session_id: str | None) -> None:
@@ -205,18 +213,114 @@ class StallTracker:
             if name is not None or agent_type is not None:
                 prev_name, prev_type = self.labels.get(thread_id, (None, None))
                 self.labels[thread_id] = (prev_name or name, prev_type or agent_type)
+                self._unmatched_prompts.pop(thread_id, None)
+            self._record_background_metadata(thread_id, event, stamp)
+            prompt_hash = nonempty_string(event.data.get("agent_prompt_sha256"))
+            if (
+                prompt_hash is not None
+                and thread_id not in self.labels
+                and thread_id not in self._ambiguous_threads
+            ):
+                self._unmatched_prompts.setdefault(thread_id, prompt_hash)
+                matches = self._matching_agent_calls(thread_id, prompt_hash)
+                if len(matches) > 1:
+                    self._ambiguous_threads.add(thread_id)
+                    self._unmatched_prompts.pop(thread_id, None)
         if thread_id is None:
             return
-        self.last_event_at[thread_id] = stamp
+        self.last_event_at[thread_id] = max(self.last_event_at.get(thread_id, stamp), stamp)
         if event.kind == "tool":
             self.finished_threads.discard(thread_id)
+            self._turn_completed_threads.discard(thread_id)
             self._record_tool(thread_id, event, stamp)
         elif event.kind == "aborted" or (event.kind == "completed" and event.turn_id is not None):
             self._close_turn(thread_id, event.turn_id, stamp)
-            if not any(call.thread_id == thread_id for call in self._open.values()):
+            if any(call.thread_id == thread_id for call in self._open.values()):
+                self._turn_completed_threads.add(thread_id)
+            else:
+                self._turn_completed_threads.discard(thread_id)
                 self.finished_threads.add(thread_id)
         elif event.kind in {"started", "accepted", "assistant"}:
             self.finished_threads.discard(thread_id)
+            self._turn_completed_threads.discard(thread_id)
+
+    def _record_background_metadata(self, thread_id: str, event: NativeEvent, stamp: float) -> None:
+        task_id = nonempty_string(event.data.get("background_task_id"))
+        state = event.data.get("background_task_state")
+        if task_id is None:
+            return
+        if state == "started":
+            raw_uses = event.data.get("tool_use_ids")
+            if isinstance(raw_uses, list):
+                for item in raw_uses:
+                    use_id = nonempty_string(item)
+                    if use_id is None:
+                        continue
+                    key = (thread_id, use_id)
+                    call = self._open.get(key)
+                    if call is not None:
+                        call.background_task_id = task_id
+                        self._moved_calls[task_id] = key
+        elif state == "finished":
+            moved_key = self._moved_calls.pop(task_id, None)
+            if moved_key is not None:
+                self._close_call(moved_key, stamp)
+                owner_thread = moved_key[0]
+                if owner_thread in self._turn_completed_threads and not any(
+                    call.thread_id == owner_thread for call in self._open.values()
+                ):
+                    self._turn_completed_threads.discard(owner_thread)
+                    self.finished_threads.add(owner_thread)
+
+    def _agent_call_details(
+        self, tool_name: str, data: dict[str, JsonValue]
+    ) -> tuple[str | None, str | None, str | None]:
+        if tool_name != "Agent":
+            return None, None, None
+        raw = data.get("input")
+        if raw is None:
+            raw = data.get("arguments")
+        parsed = _parsed_object(raw)
+        if nonempty_string(parsed.get("resume")) is not None:
+            return None, None, None
+        prompt = string(parsed.get("prompt"))
+        prompt_hash = digest(prompt.encode()) if prompt else None
+        raw_name = nonempty_string(parsed.get("name")) or nonempty_string(parsed.get("description"))
+        raw_type = nonempty_string(parsed.get("subagent_type"))
+        name = (
+            sanitize_command(raw_name, roots=self.roots) or None if raw_name is not None else None
+        )
+        agent_type = (
+            sanitize_command(raw_type, roots=self.roots) or None if raw_type is not None else None
+        )
+        return prompt_hash, name, agent_type
+
+    def _matching_agent_calls(self, thread_id: str, prompt_hash: str) -> list[_OpenCall]:
+        parent = self.graph.get(thread_id)
+        if parent is None:
+            return []
+        return [
+            call
+            for call in self._open.values()
+            if call.thread_id == parent
+            and call.tool_name == "Agent"
+            and call.agent_prompt_hash == prompt_hash
+        ]
+
+    def _resolve_pending_prompts(self) -> None:
+        for thread_id, prompt_hash in list(self._unmatched_prompts.items()):
+            if thread_id in self.labels or thread_id in self._ambiguous_threads:
+                self._unmatched_prompts.pop(thread_id, None)
+                continue
+            matches = self._matching_agent_calls(thread_id, prompt_hash)
+            if len(matches) == 1:
+                call = matches[0]
+                if call.agent_name is not None or call.agent_type is not None:
+                    self.labels[thread_id] = (call.agent_name, call.agent_type)
+                self._unmatched_prompts.pop(thread_id, None)
+            elif len(matches) > 1:
+                self._ambiguous_threads.add(thread_id)
+                self._unmatched_prompts.pop(thread_id, None)
 
     def _wait_targets(self, tool_name: str, data: dict[str, JsonValue]) -> tuple[str, ...]:
         if tool_name not in SUBAGENT_WAIT_TOOLS:
@@ -242,6 +346,7 @@ class StallTracker:
             key = (thread_id, call_id)
             if key in self._open:
                 return
+            prompt_hash, agent_name, agent_type = self._agent_call_details(tool_name, data)
             self._open[key] = _OpenCall(
                 tool_call_id=call_id,
                 tool_name=tool_name,
@@ -250,7 +355,18 @@ class StallTracker:
                 turn_id=event.turn_id,
                 opened_at=stamp,
                 wait_targets=self._wait_targets(tool_name, data),
+                agent_prompt_hash=prompt_hash,
+                agent_name=agent_name,
+                agent_type=agent_type,
             )
+            if tool_name == "Agent" and prompt_hash is not None:
+                for waiting_thread, waiting_hash in list(self._unmatched_prompts.items()):
+                    if (
+                        waiting_hash == prompt_hash
+                        and len(self._matching_agent_calls(waiting_thread, waiting_hash)) > 1
+                    ):
+                        self._ambiguous_threads.add(waiting_thread)
+                        self._unmatched_prompts.pop(waiting_thread, None)
             return
         if kind in CLOSE_TOOL_TYPES:
             call_id = nonempty_string(
@@ -258,13 +374,19 @@ class StallTracker:
             )
             if call_id is None:
                 return
-            self._close_call((thread_id, call_id), stamp)
+            key = (thread_id, call_id)
+            open_call = self._open.get(key)
+            if open_call is not None and open_call.background_task_id is not None:
+                return
+            self._close_call(key, stamp)
 
     def _close_turn(self, thread_id: str, turn_id: str | None, stamp: float) -> None:
         keys = [
             key
             for key, call in self._open.items()
-            if call.thread_id == thread_id and (turn_id is None or call.turn_id == turn_id)
+            if call.thread_id == thread_id
+            and call.background_task_id is None
+            and (turn_id is None or call.turn_id == turn_id)
         ]
         for key in keys:
             self._close_call(key, stamp)
@@ -336,6 +458,7 @@ class StallTracker:
     def check(self, now: float) -> tuple[tuple[StalledCall, float], ...]:
         if self._paused_at is not None:
             return ()
+        self._resolve_pending_prompts()
         reported: list[tuple[StalledCall, float]] = []
         for call in self._open.values():
             if call.reported_after_seconds is not None:
@@ -355,6 +478,7 @@ class StallTracker:
         return tuple(reported)
 
     def snapshot(self, now: float, *, at_timeout: bool = False) -> tuple[StalledCall, ...]:
+        self._resolve_pending_prompts()
         stamp = self._effective_now(now)
         items: list[tuple[float, str, str, StalledCall]] = []
         for finished in self._finished.values():

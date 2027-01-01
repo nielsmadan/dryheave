@@ -61,7 +61,18 @@ lock and persist attempt/launch identity before constructing a native session.
     target IDs).
   - Actor attribution uses the subagent `agent_name`, `agent_type` and
     `parent_session_id` metadata recorded by the Claude and Codex adapters, falling
-    back to `thread_id` when a name has not been observed.
+    back to `thread_id` when a name has not been observed. For foreground Claude
+    subagents whose `Agent` `tool_result` has not returned yet, the adapter emits
+    the SHA-256 digest of the sidechain's first user text message
+    (`agent_prompt_sha256`), and `StallTracker` matches it against open `Agent`
+    calls' `prompt` in the parent thread: exactly one match supplies
+    `subagent_type` and `name` (else `description`), while zero or multiple
+    matches keep the ID. Nested subagents whose logs only carry the root
+    `sessionId` still keep their ID when no root `Agent` call matches.
+  - A shell command Claude moved to the background (`backgroundTaskId` alongside
+    numeric `timedOutAfterMs`) stays open in `StallTracker` across its
+    `tool_result` and turn completion until its finish notification or `TaskStop`
+    arrives, so it is still reported once if it stands still.
   - Each call is reported at most once during the run (`on_stall`). If it finishes
     later, its record switches to `status: "finished"` with its final
     `duration_seconds`.
@@ -165,10 +176,14 @@ pending completion until later native evidence establishes another terminal
 response. This deliberately conservative contract can stop unsupported Claude
 versions rather than claiming their turns completed.
 
-Background agents also hold completion. Claude 2.1.2xx records a background launch
-as the tool result's `toolUseResult`: `isAsync: true` with `agentId` for Agent,
-`resumedAgentId` for a SendMessage resume, `backgroundTaskId` for Bash, and
-`taskId` with `timeoutMs` for Monitor. A TaskStop result (`task_id` with
+Background agents and shell commands Claude moved to the background also hold
+completion. Claude 2.1.2xx records a background launch as the tool result's
+`toolUseResult`: `isAsync: true` with `agentId` for Agent, `resumedAgentId` for a
+SendMessage resume, `backgroundTaskId` for Bash, and `taskId` with `timeoutMs`
+for Monitor. A Bash result that also carries numeric `timedOutAfterMs` (and
+optionally `backgroundLimitMs`, defaulting to 30 minutes) marks a command Claude
+itself moved to the background; a Bash result with only `backgroundTaskId` was
+started in the background on purpose. A TaskStop result (`task_id` with
 `task_type`) ends that task. When a task finishes during a turn, Claude records a
 `queued_command` attachment whose `commandMode` is `task-notification`. After a turn
 end it instead writes a non-meta user record of `<task-notification>` blocks
@@ -179,21 +194,53 @@ its launching `<tool-use-id>`, and a `<status>`. Only a terminal status
 events carry no status and finish nothing.
 
 A `turn_duration` record's `pendingBackgroundAgentCount` decides whether the turn
-is held: an integer holds it only while greater than zero. Older records without
-the field fall back to the adapter's tracked Agent launches that no notification or
-TaskStop has finished. Background Bash and Monitor tasks never hold a turn, since
-Claude does not wait for them; a dev server that never exits leaves the turn free
-to complete. A new human turn clears every tracked task. Notification records are
-never human acceptance: they and the continuation they start stay in the turn they
-are parented on, so a held turn completes once Claude ends a turn with no agents
-pending, or reaches the driver timeout. Claude 2.1.300 hands a finished subagent's
-report back as an `isMeta` peer message (`origin.kind: "peer"`) that Claude answers
-inside the held turn, and then records the agent's `<task-notification>` with
+is held for background agents: an integer holds it only while greater than zero.
+Older records without the field fall back to the adapter's tracked Agent launches
+that no notification or TaskStop has finished. Moved shell commands hold the turn
+separately (even when `pendingBackgroundAgentCount` is 0), for both the main
+agent and subagents, and a command moved inside a subagent keeps holding the main
+agent's turn after the subagent ends. Each moved command's hold ends on its
+terminal notification, on TaskStop, on a new human turn, or when
+`backgroundLimitMs` expires (30 minutes when missing or non-positive).
+`DriverSession` tracks moved commands across log files and holds a premature main
+`completed` event until no moved commands remain; a continuing
+(non-`queueTranscriptOnly`) root notification drops that parked completion so the
+driver waits for the next `turn_duration`. If the agent's time limit is reached
+while nothing but moved commands hold the turn, `DriverSession` releases the hold
+slightly before the deadline (`min(1 s, 10 * poll_seconds, 0.1 * duration_seconds)`)
+with `completed_at_limit` set so the runner's done check can start while the
+driver, runner and terminal watchdog clocks are still running. Time spent in a
+hold counts as agent time.
+
+When a subagent's moved command finishes after the subagent has stopped, Claude
+2.1.355 writes the command's terminal notification as an `isSidechain`, `isMeta`
+user record in the subagent's own log (starting with a system-notification note
+before `<task-notification>`), while the main log records only `queue-operation`
+entries; the subagent resumes, and the main log later receives a second agent
+`<task-notification>` and `turn_duration`. The adapter reads such sidechain
+notifications without changing the subagent's turn or counting as human input,
+so the moved command closes in `StallTracker`. If the main turn already had a
+parked completion, `DriverSession` does not release it right away: it waits
+for the main agent's next completion, bounded by what remains of that command's
+limit and the agent's time limit. If the subagent's command finishes before the
+main agent completes, nothing is parked and no extra wait starts.
+
+Commands started in the background on purpose (`backgroundTaskId` without
+`timedOutAfterMs`) and Monitor tasks never hold a turn, since Claude does not wait
+for them; a dev server started in the background on purpose leaves the turn free
+to complete. As a known limit, an agent that waits for a command it put in the
+background on purpose is still judged too early. A new human turn clears every
+tracked task. Notification records are never human acceptance: they and the
+continuation they start stay in the turn they are parented on, so a turn held for
+background agents completes once Claude ends a turn with no agents pending, or
+reaches the driver timeout. Claude 2.1.300 hands a finished subagent's report back
+as an `isMeta` peer message (`origin.kind: "peer"`) that Claude answers inside the
+held turn, and then records the agent's `<task-notification>` with
 `queueTranscriptOnly: true`, which Claude never answers, so no further
 `turn_duration` arrives. Such a notification finishes its tasks and, once the agents
-the held turn's `pendingBackgroundAgentCount` reported and every tracked agent are
-finished, completes the held turn itself. A notification with no tracked parent and
-no tracked task belongs to no turn.
+the held turn's `pendingBackgroundAgentCount` reported and every tracked agent and
+moved command are finished, completes the held turn itself. A notification with no
+tracked parent and no tracked task belongs to no turn.
 
 Curated Claude slash commands are typed like other Claude input. Claude 2.1.296
 shows its command menu above the composer, highlighting one `❯ /name` entry, and

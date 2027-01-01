@@ -6,6 +6,7 @@ from pydantic import JsonValue
 from dryheave.drivers.models import NativeEvent
 from dryheave.errors import InputError
 from dryheave.logs.base import mapping, nonempty_string, string, text_content
+from dryheave.serialization import digest
 
 COMMAND_TAG = re.compile(r"<(command-message|command-name|command-args)>(.*?)</\1>", re.DOTALL)
 LOCAL_OUTPUT_TAG = re.compile(r"<local-command-(stdout|stderr)>(.*)</local-command-\1>", re.DOTALL)
@@ -14,6 +15,7 @@ TASK_ID_TAG = re.compile(r"<task-id>(.*?)</task-id>", re.DOTALL)
 TOOL_USE_ID_TAG = re.compile(r"<tool-use-id>(.*?)</tool-use-id>", re.DOTALL)
 STATUS_TAG = re.compile(r"<status>(.*?)</status>", re.DOTALL)
 TERMINAL_STATUSES = frozenset({"completed", "failed", "killed", "stopped"})
+DEFAULT_BACKGROUND_LIMIT_SECONDS = 1800.0
 
 TaskId = NewType("TaskId", str)
 TurnId = NewType("TurnId", str)
@@ -23,11 +25,13 @@ ToolUseId = NewType("ToolUseId", str)
 class BackgroundTask(NamedTuple):
     task: TaskId
     agent: bool
+    limit_seconds: float | None = None
 
 
 class BackgroundOwner(NamedTuple):
     turn: TurnId | None
     agent: bool
+    limit_seconds: float | None = None
 
 
 def command_line(content: JsonValue) -> tuple[str, str] | None:
@@ -64,15 +68,29 @@ def _notified_tasks(text: str, launches: dict[ToolUseId, TaskId]) -> set[TaskId]
     return finished
 
 
+def _number(value: JsonValue) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
 def _launched_task(result: dict[str, JsonValue]) -> BackgroundTask | None:
     agent = string(result.get("resumedAgentId")) or (
         string(result.get("agentId")) if result.get("isAsync") is True else None
     )
-    monitor = string(result.get("taskId")) if "timeoutMs" in result else None
-    other = string(result.get("backgroundTaskId")) or monitor
     if agent is not None:
         return BackgroundTask(TaskId(agent), agent=True)
-    return None if other is None else BackgroundTask(TaskId(other), agent=False)
+    background = string(result.get("backgroundTaskId"))
+    if background is not None:
+        if _number(result.get("timedOutAfterMs")) is not None:
+            raw_limit = _number(result.get("backgroundLimitMs"))
+            limit = (
+                raw_limit / 1000.0
+                if raw_limit is not None and raw_limit > 0
+                else DEFAULT_BACKGROUND_LIMIT_SECONDS
+            )
+            return BackgroundTask(TaskId(background), agent=False, limit_seconds=limit)
+        return BackgroundTask(TaskId(background), agent=False)
+    monitor = string(result.get("taskId")) if "timeoutMs" in result else None
+    return None if monitor is None else BackgroundTask(TaskId(monitor), agent=False)
 
 
 class ClaudeAdapter:
@@ -88,6 +106,7 @@ class ClaudeAdapter:
         self.launches: dict[ToolUseId, TaskId] = {}
         self.agent_calls: dict[ToolUseId, tuple[str | None, str | None]] = {}
         self.named_agents: set[str] = set()
+        self.sidechain_prompted = False
 
     def feed(self, record: dict[str, JsonValue]) -> tuple[NativeEvent, ...]:
         session = string(record.get("sessionId")) or string(record.get("session_id"))
@@ -109,14 +128,20 @@ class ClaudeAdapter:
         )
         events = [metadata] if describes else []
         message = mapping(record.get("message"))
+        prompt_event = self._sidechain_prompt(record, message)
+        if prompt_event is not None:
+            events.append(prompt_event)
         native_id, parent_id = string(record.get("uuid")), string(record.get("parentUuid"))
         parent_turn = self._parent_turn(record, parent_id)
         local_output = self._local_output(record, message)
         notification = self._notification(record, message)
+        sidechain_notification = self._sidechain_notification(record, message)
         if local_output is not None:
             events.extend(self._handle_local_output(record, local_output, native_id, parent_turn))
         elif notification is not None:
             events.extend(self._handle_notification(record, notification, native_id, parent_turn))
+        elif sidechain_notification is not None:
+            events.extend(self._handle_sidechain_notification(record, sidechain_notification))
         elif self._human(record, message):
             events.extend(self._handle_human(record, message, native_id))
         elif message.get("role") in {"assistant", "user"}:
@@ -158,6 +183,19 @@ class ClaudeAdapter:
             self._event("completed", record, turn_id=parent_turn),
         ]
 
+    def _finished_event(
+        self, record: dict[str, JsonValue], task: str, *, transcript_only: bool
+    ) -> NativeEvent:
+        return self._event(
+            "metadata",
+            record,
+            data={
+                "background_task_id": task,
+                "background_task_state": "finished",
+                "transcript_only": transcript_only,
+            },
+        )
+
     def _handle_notification(
         self,
         record: dict[str, JsonValue],
@@ -165,23 +203,49 @@ class ClaudeAdapter:
         native_id: str | None,
         parent_turn: TurnId | None,
     ) -> list[NativeEvent]:
-        owners = self._finish_background_tasks(text)
+        notified = sorted(_notified_tasks(text, self.launches))
+        owners = self._finish_tasks(notified)
         self.turn_id = parent_turn or next(
-            (owner.turn for owner in owners if owner.turn is not None), None
+            (owner.turn for _, owner in owners if owner is not None and owner.turn is not None),
+            None,
         )
         self.pending_completion = None
         if native_id is not None and self.turn_id is not None:
             self.chain[native_id] = self.turn_id
-        if record.get("queueTranscriptOnly") is not True or self.held is None:
-            return []
+        transcript_only = record.get("queueTranscriptOnly") is True
+        events = [
+            self._finished_event(record, str(task), transcript_only=transcript_only)
+            for task, owner in owners
+            if (owner is not None and owner.limit_seconds is not None)
+            or (owner is None and (parent_turn is not None or transcript_only))
+        ]
+        if not transcript_only or self.held is None:
+            return events
         # Claude records this notification without answering it, so no turn_duration follows.
         if self.held_agents is not None:
-            self.held_agents -= sum(owner.agent for owner in owners)
-        if (self.held_agents or 0) > 0 or any(owner.agent for owner in self.background.values()):
-            return []
+            self.held_agents -= sum(owner is not None and owner.agent for _, owner in owners)
+        agents_pending = (self.held_agents or 0) > 0 or self._agents_tracked()
+        commands_pending = self._commands_pending()
+        if agents_pending or commands_pending:
+            events.append(
+                self._event(
+                    "metadata",
+                    record,
+                    turn_id=self.held,
+                    data={
+                        "turn_held": True,
+                        "held_agents": agents_pending,
+                        "held_commands": commands_pending,
+                    },
+                )
+            )
+            return events
         held, self.held, self.held_agents = self.held, None, None
         self.turn_id = held
-        return [self._event("completed", record, turn_id=held, data={"subtype": "notification"})]
+        events.append(
+            self._event("completed", record, turn_id=held, data={"subtype": "notification"})
+        )
+        return events
 
     def _handle_human(
         self, record: dict[str, JsonValue], message: dict[str, JsonValue], native_id: str | None
@@ -236,22 +300,80 @@ class ClaudeAdapter:
         notifies = mapping(record.get("origin")).get("kind") == "task-notification"
         return text if notifies or text.lstrip().startswith("<task-notification>") else None
 
+    @staticmethod
+    def _sidechain_notification(
+        record: dict[str, JsonValue], message: dict[str, JsonValue]
+    ) -> str | None:
+        if message.get("role") != "user" or record.get("isSidechain") is not True:
+            return None
+        text = text_content(message.get("content"))
+        notifies = mapping(record.get("origin")).get("kind") == "task-notification"
+        return (
+            text
+            if notifies
+            or text.lstrip().startswith("<task-notification>")
+            or (record.get("isMeta") is True and "<task-notification>" in text)
+            else None
+        )
+
+    def _handle_sidechain_notification(
+        self, record: dict[str, JsonValue], text: str
+    ) -> list[NativeEvent]:
+        owners = self._finish_tasks(sorted(_notified_tasks(text, self.launches)))
+        return [
+            self._finished_event(record, str(task), transcript_only=True)
+            for task, owner in owners
+            if owner is not None and owner.limit_seconds is not None
+        ]
+
+    def _sidechain_prompt(
+        self, record: dict[str, JsonValue], message: dict[str, JsonValue]
+    ) -> NativeEvent | None:
+        if (
+            self.sidechain_prompted
+            or record.get("isSidechain") is not True
+            or message.get("role") != "user"
+            or record.get("isMeta") is True
+            or record.get("isCompactSummary") is True
+            or record.get("isVisibleInTranscriptOnly") is True
+            or self._sidechain_notification(record, message) is not None
+        ):
+            return None
+        content = message.get("content")
+        is_text = isinstance(content, str) or (
+            isinstance(content, list)
+            and bool(content)
+            and all(mapping(item).get("type") in {"text", "Text", "input_text"} for item in content)
+        )
+        if not is_text:
+            return None
+        self.sidechain_prompted = True
+        prompt = text_content(content)
+        if not prompt:
+            return None
+        return self._event(
+            "metadata", record, data={"agent_prompt_sha256": digest(prompt.encode())}
+        )
+
     def _attachment(self, record: dict[str, JsonValue]) -> list[NativeEvent]:
         attachment = mapping(record.get("attachment"))
         if attachment.get("commandMode") == "task-notification":
             prompt = attachment.get("prompt")
-            self._finish_background_tasks(
-                prompt if isinstance(prompt, str) else text_content(prompt)
+            notified = sorted(
+                _notified_tasks(
+                    prompt if isinstance(prompt, str) else text_content(prompt), self.launches
+                )
             )
+            owners = self._finish_tasks(notified)
+            return [
+                self._finished_event(record, str(task), transcript_only=True)
+                for task, owner in owners
+                if owner is None or owner.limit_seconds is not None
+            ]
         return []
 
-    def _finish_background_tasks(self, text: str) -> list[BackgroundOwner]:
-        owners = []
-        for task in sorted(_notified_tasks(text, self.launches)):
-            owner = self._forget(task)
-            if owner is not None:
-                owners.append(owner)
-        return owners
+    def _finish_tasks(self, tasks: list[TaskId]) -> list[tuple[TaskId, BackgroundOwner | None]]:
+        return [(task, self._forget(task)) for task in tasks]
 
     def _forget(self, task: TaskId) -> BackgroundOwner | None:
         self.launches = {use: known for use, known in self.launches.items() if known != task}
@@ -268,14 +390,33 @@ class ClaudeAdapter:
             if mapping(block).get("type") == "tool_result"
             and (use := string(mapping(block).get("tool_use_id"))) is not None
         ]
+        events: list[NativeEvent] = []
         launched = _launched_task(result)
         if launched is not None:
-            self.background[launched.task] = BackgroundOwner(self.turn_id, agent=launched.agent)
+            self.background[launched.task] = BackgroundOwner(
+                self.turn_id, agent=launched.agent, limit_seconds=launched.limit_seconds
+            )
             self.launches.update(dict.fromkeys(uses, launched.task))
+            if launched.limit_seconds is not None:
+                events.append(
+                    self._event(
+                        "metadata",
+                        record,
+                        data={
+                            "background_task_id": str(launched.task),
+                            "background_task_state": "started",
+                            "background_limit_seconds": launched.limit_seconds,
+                            "tool_use_ids": [str(use) for use in uses],
+                        },
+                    )
+                )
         stopped = string(result.get("task_id"))
         if stopped is not None and "task_type" in result:
-            self._forget(TaskId(stopped))
-        return self._record_agent_name(record, result, uses)
+            owner = self._forget(TaskId(stopped))
+            if owner is None or owner.limit_seconds is not None:
+                events.append(self._finished_event(record, stopped, transcript_only=True))
+        events.extend(self._record_agent_name(record, result, uses))
+        return events
 
     def _record_agent_name(
         self,
@@ -414,15 +555,29 @@ class ClaudeAdapter:
         subtype = record.get("subtype")
         if subtype == "turn_duration" and self.pending_completion is not None:
             reported = record.get("pendingBackgroundAgentCount")
-            if self._agents_pending(reported):
+            agents_pending = self._agents_pending(reported)
+            commands_pending = self._commands_pending()
+            if agents_pending or commands_pending:
                 self.held = self.pending_completion
                 self.held_agents = (
                     reported
                     if isinstance(reported, int) and not isinstance(reported, bool)
                     else None
                 )
+                held_turn = self.pending_completion
                 self.pending_completion = None
-                return []
+                return [
+                    self._event(
+                        "metadata",
+                        record,
+                        turn_id=held_turn,
+                        data={
+                            "turn_held": True,
+                            "held_agents": agents_pending,
+                            "held_commands": commands_pending,
+                        },
+                    )
+                ]
             self.held = self.held_agents = None
             return [
                 self._event(
@@ -457,7 +612,13 @@ class ClaudeAdapter:
     def _agents_pending(self, reported: JsonValue) -> bool:
         if isinstance(reported, int) and not isinstance(reported, bool):
             return reported > 0
+        return self._agents_tracked()
+
+    def _agents_tracked(self) -> bool:
         return any(owner.agent for owner in self.background.values())
+
+    def _commands_pending(self) -> bool:
+        return any(owner.limit_seconds is not None for owner in self.background.values())
 
     def _event(self, kind: str, record: dict[str, JsonValue], **fields: object) -> NativeEvent:
         return NativeEvent.model_validate(

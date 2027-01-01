@@ -146,6 +146,12 @@ class DriverSession:
         self.counted: set[str] = set()
         self.cleanup: CleanupReport | None = None
         self._pre_close_stalls: tuple[StalledCall, ...] | None = None
+        self._moved_commands: dict[str, float] = {}
+        self._continuation_until: float | None = None
+        self._turn_held: tuple[str, bool] | None = None
+        self._held_completion: tuple[NativeEvent, float] | None = None
+        self._released_turn_id: str | None = None
+        self.completed_at_limit = False
 
     def __enter__(self) -> Self:
         return self
@@ -193,17 +199,137 @@ class DriverSession:
 
     def _ingest(self) -> None:
         now = self.clock()
+        self._expire_moved_commands(now)
         for event in self.source.poll():
             if len(self.events) >= self.limits.max_events:
                 raise LimitError("Driver event limit exceeded.")
-            self.events.append(event)
             self.artifacts.record("native-event", event)
             if event.kind == "metadata" or (event.kind == "assistant" and "model" in event.data):
                 self._metadata(event)
             elif event.kind == "usage":
                 self.usage.add(event)
             self.stalls.set_root_session(self.root_session_id)
+            if self._track_hold(event, now):
+                continue
+            self.events.append(event)
             self.stalls.record(event, now)
+
+    def _is_root_event(self, event: NativeEvent) -> bool:
+        root = self.root_session_id
+        return root is not None and event.session_id == root and event.thread_id == root
+
+    def _clear_hold(self, *, clear_commands: bool = False) -> None:
+        self._turn_held = None
+        self._held_completion = None
+        self._released_turn_id = None
+        self._continuation_until = None
+        if clear_commands:
+            self._moved_commands.clear()
+
+    def _release_held(self) -> None:
+        self._continuation_until = None
+        if self._held_completion is not None:
+            (held, held_at), self._held_completion = self._held_completion, None
+            self.events.append(held)
+            self.stalls.record(held, held_at)
+        elif self._turn_held is not None and not self._turn_held[1]:
+            self._released_turn_id = self._turn_held[0]
+            self._turn_held = None
+
+    def _expire_moved_commands(self, now: float) -> None:
+        expired = [task for task, limit in self._moved_commands.items() if now >= limit]
+        for task in expired:
+            self._moved_commands.pop(task, None)
+        waiting_expired = self._continuation_until is not None and now >= self._continuation_until
+        if waiting_expired:
+            self._continuation_until = None
+        if (
+            (expired or waiting_expired)
+            and not self._moved_commands
+            and self._continuation_until is None
+        ):
+            self._release_held()
+
+    def _held_only_by_commands(self) -> bool:
+        return self._held_completion is not None or (
+            self._turn_held is not None and not self._turn_held[1]
+        )
+
+    def _hold_margin(self) -> float:
+        return min(1.0, self.limits.poll_seconds * 10, self.limits.duration_seconds * 0.1)
+
+    def _finish_held_at_limit(self) -> Observation | None:
+        if self.submission is None or not self._held_only_by_commands():
+            return None
+        self._release_held()
+        finished = self.observe_turn()
+        if finished.state not in {"completed", "question"}:
+            return None
+        self.completed_at_limit = True
+        return finished
+
+    def _track_hold_metadata(self, event: NativeEvent, now: float, *, is_root: bool) -> None:
+        state = event.data.get("background_task_state")
+        if state == "started":
+            task_id = string(event.data.get("background_task_id"))
+            raw_limit = event.data.get("background_limit_seconds")
+            if (
+                task_id is not None
+                and isinstance(raw_limit, (int, float))
+                and not isinstance(raw_limit, bool)
+                and raw_limit > 0
+            ):
+                self._moved_commands[task_id] = now + float(raw_limit)
+        elif state == "finished":
+            task_id = string(event.data.get("background_task_id"))
+            removed_limit = self._moved_commands.pop(task_id, None) if task_id is not None else None
+            if removed_limit is None:
+                return
+            transcript_only = event.data.get("transcript_only") is True
+            if is_root:
+                if not transcript_only:
+                    self._clear_hold()
+                elif not self._moved_commands and self._continuation_until is None:
+                    self._release_held()
+            elif self._held_only_by_commands():
+                if removed_limit > now:
+                    self._continuation_until = (
+                        removed_limit
+                        if self._continuation_until is None
+                        else max(self._continuation_until, removed_limit)
+                    )
+                elif not self._moved_commands and self._continuation_until is None:
+                    self._release_held()
+        elif event.data.get("turn_held") is True and is_root and event.turn_id is not None:
+            held_agents = event.data.get("held_agents") is True
+            if not held_agents and not self._moved_commands and self._continuation_until is None:
+                self._turn_held = None
+                self._released_turn_id = event.turn_id
+            else:
+                self._turn_held = (event.turn_id, held_agents)
+                self._released_turn_id = None
+
+    def _track_hold(self, event: NativeEvent, now: float) -> bool:
+        is_root = self._is_root_event(event)
+        if event.kind == "metadata":
+            self._track_hold_metadata(event, now, is_root=is_root)
+            return False
+        if not is_root:
+            return False
+        if event.kind in {"accepted", "aborted"}:
+            self._clear_hold(clear_commands=True)
+        elif event.kind == "completed":
+            if self._moved_commands or (
+                self._continuation_until is not None and event.data.get("subtype") == "notification"
+            ):
+                self._held_completion = (event, now)
+                return True
+            self._clear_hold()
+        elif event.kind in {"assistant", "tool"} or (
+            event.kind == "hook" and event.data.get("preventedContinuation") is True
+        ):
+            self._clear_hold()
+        return False
 
     def _metadata(self, event: NativeEvent) -> None:
         if event.session_id is None:
@@ -278,6 +404,7 @@ class DriverSession:
         self.prompt = normalized
         self.screen_footer = None
         self.delivery_attempted = self.enter_attempted = False
+        self.completed_at_limit = False
         self.artifacts.record("submission-intent", self.submission)
         return self.submission
 
@@ -507,21 +634,38 @@ class DriverSession:
             raise InputError("Screen waits need an active native submission.")
         while True:
             self.polls += 1
-            if self.clock() >= self.deadline or self.polls > self.limits.max_polls:
+            if self.cancelled.is_set():
+                return self._observation("cancelled", "Role cancellation requested.")
+            if self.clock() >= self.deadline:
+                finished = self._finish_held_at_limit()
+                if finished is not None:
+                    return finished
+                return self._observation("timeout", "Driver lifetime or polling limit reached.")
+            if self.polls > self.limits.max_polls:
                 return self._observation("timeout", "Driver lifetime or polling limit reached.")
             self._ingest()
             self._check_stalls()
             screen = self.terminal.state()
             if self.cancelled.is_set() or screen.text != shown or screen.exited is not None:
                 return self._screen_outcome(screen)
+            if (
+                self._held_only_by_commands()
+                and self.clock() >= self.deadline - self._hold_margin()
+            ):
+                finished = self._finish_held_at_limit()
+                if finished is not None:
+                    return finished
             turn = self.observe_turn()
             if turn.state in {"completed", "question", "cancelled"}:
                 return turn
             if self.clock() >= until:
                 return self._observation("unsupported", SCREEN_WAIT_EXPIRED, screen.text)
-            self.cancelled.wait(
-                min(self.limits.poll_seconds, max(0, min(self.deadline, until) - self.clock()))
+            target = (
+                min(until, self.deadline - self._hold_margin())
+                if self._held_only_by_commands()
+                else min(until, self.deadline)
             )
+            self.cancelled.wait(min(self.limits.poll_seconds, max(0, target - self.clock())))
 
     def exit_observation(self, screen: Screen) -> Observation:
         self._ingest()
@@ -734,6 +878,7 @@ class DriverSession:
     def observe_turn(self) -> Observation:
         if self.submission is None:
             return self._observation("working", "No active submission.")
+        self._expire_moved_commands(self.clock())
         root = self.submission.root_session_id or self.root_session_id
         relevant = [
             event
@@ -783,12 +928,16 @@ class DriverSession:
         )
         text = "\n".join(event.text for event in turn if event.kind == "assistant")
         evidence = [accepted_event.sequence]
-        if started is not None and final is not None:
-            evidence.extend((started.sequence, final.sequence))
-            text = final.text or text
+        if started is not None and (
+            final is not None or self._released_turn_id == accepted_event.turn_id
+        ):
+            evidence.append(started.sequence)
+            if final is not None:
+                evidence.append(final.sequence)
+                text = final.text or text
             state = (
                 "cancelled"
-                if final.kind == "aborted"
+                if final is not None and final.kind == "aborted"
                 else "question"
                 if text.rstrip().endswith("?")
                 else "completed"
@@ -831,16 +980,43 @@ class DriverSession:
     def _wait(self, classify: Callable[[Screen], Observation]) -> Observation:
         while True:
             self.polls += 1
-            if self.clock() >= self.deadline or self.polls > self.limits.max_polls:
+            if self.cancelled.is_set():
+                observation = self._observation("cancelled", "Role cancellation requested.")
+                self.artifacts.record("observation", observation)
+                return observation
+            if self.clock() >= self.deadline:
+                finished = self._finish_held_at_limit()
+                if finished is not None:
+                    self.artifacts.record("observation", finished)
+                    return finished
+                return self._observation("timeout", "Driver lifetime or polling limit reached.")
+            if self.polls > self.limits.max_polls:
                 return self._observation("timeout", "Driver lifetime or polling limit reached.")
             self._ingest()
             self._check_stalls()
             screen = self.terminal.state()
-            observation = self._blocked(screen) or classify(screen)
+            blocked = self._blocked(screen)
+            if blocked is not None:
+                self.artifacts.record("observation", blocked)
+                return blocked
+            if (
+                self._held_only_by_commands()
+                and self.clock() >= self.deadline - self._hold_margin()
+            ):
+                finished = self._finish_held_at_limit()
+                if finished is not None:
+                    self.artifacts.record("observation", finished)
+                    return finished
+            observation = classify(screen)
             if observation.state not in {"starting", "working", "accepted", "delivery_uncertain"}:
                 self.artifacts.record("observation", observation)
                 return observation
-            self.cancelled.wait(min(self.limits.poll_seconds, max(0, self.deadline - self.clock())))
+            target = (
+                self.deadline - self._hold_margin()
+                if self._held_only_by_commands()
+                else self.deadline
+            )
+            self.cancelled.wait(min(self.limits.poll_seconds, max(0, target - self.clock())))
 
     def close(self) -> CleanupReport:
         if self.cleanup is not None:
