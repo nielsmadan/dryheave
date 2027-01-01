@@ -462,3 +462,804 @@ def test_agent_metrics_derives_the_1h_split_from_raw_usage_evidence_when_missing
     metrics = agent_metrics(capture, rate_table, requested_model="root-model")
     assert metrics.records[0].usage.cache_write_1h == 40
     assert metrics.known_cost == (60 * 1.0 + 40 * 2.0) / 1e6
+
+
+def _launch(session_id="root", model="root-model"):
+    from dryheave.drivers.models import LaunchObservation
+
+    return LaunchObservation(
+        transport="fixture",
+        transport_version="0",
+        session="s",
+        runtime="r",
+        requested_profile_id="0" * 64,
+        requested_argv=("fixture",),
+        requested_cwd="/fixture",
+        observed_session_id=session_id,
+        observed_model=model,
+    )
+
+
+def _capture(usage, *, launch=None):
+    from dryheave.runner_models import CapturedAttempt
+
+    return CapturedAttempt.model_construct(
+        mode="native",
+        launch=_launch() if launch is None else launch,
+        usage=usage,
+    )
+
+
+def _multi_model_table():
+    return PriceTable(
+        version="fixture-multi-v1",
+        effective_date="2026-01-01",
+        currency="USD",
+        rates=(
+            PriceRate(
+                model="root-model",
+                uncached_input=10.0,
+                cache_read=1.0,
+                cache_write=5.0,
+                output=20.0,
+            ),
+            PriceRate(
+                model="sub-model",
+                uncached_input=2.0,
+                cache_read=0.2,
+                cache_write=1.0,
+                output=4.0,
+            ),
+        ),
+    )
+
+
+def _assert_parts_sum_to_total(metrics):
+    for field in ("uncached_input", "cache_write", "cache_read", "output"):
+        values = [
+            getattr(part.known_tokens, field)
+            for part in metrics.parts
+            if getattr(part.known_tokens, field) is not None
+        ]
+        expected = sum(values) if values else None
+        assert getattr(metrics.known_tokens, field) == expected
+    assert sum(part.record_count for part in metrics.parts) == len(metrics.records)
+    costs = [part.known_cost for part in metrics.parts if part.known_cost is not None]
+    assert metrics.known_cost == (pytest.approx(sum(costs)) if costs else None)
+
+
+def _feed_claude_files(files):
+    from dryheave.drivers.claude import ClaudeAdapter
+    from dryheave.drivers.usage import UsageLedger
+    from dryheave.models import AgentKind
+
+    events = []
+    ledger = UsageLedger(AgentKind.CLAUDE)
+    graph = {}
+    for source, records in files.items():
+        adapter = ClaudeAdapter()
+        for line, record in enumerate(records, 1):
+            for raw_event in adapter.feed(record):
+                event = raw_event.model_copy(update={"source": source, "line": line})
+                events.append(event)
+                if event.kind == "metadata" and event.session_id is not None:
+                    thread = event.thread_id or event.session_id
+                    if event.parent_session_id is not None:
+                        graph[thread] = event.parent_session_id
+                    else:
+                        graph.setdefault(
+                            thread, event.session_id if thread != event.session_id else None
+                        )
+                elif event.kind == "usage":
+                    ledger.add(event)
+    return tuple(events), ledger.snapshot(), graph
+
+
+def _feed_codex_files(files):
+    from dryheave.drivers.codex import CodexAdapter
+    from dryheave.drivers.usage import UsageLedger
+    from dryheave.models import AgentKind
+
+    events = []
+    ledger = UsageLedger(AgentKind.CODEX)
+    graph = {}
+    for source, records in files.items():
+        adapter = CodexAdapter()
+        for line, record in enumerate(records, 1):
+            if adapter.skips_next():
+                adapter.skip()
+                continue
+            for raw_event in adapter.feed(record):
+                event = raw_event.model_copy(update={"source": source, "line": line})
+                events.append(event)
+                if event.kind == "metadata" and event.session_id is not None:
+                    thread = event.thread_id or event.session_id
+                    if event.parent_session_id is not None:
+                        graph[thread] = event.parent_session_id
+                    else:
+                        graph.setdefault(
+                            thread, event.session_id if thread != event.session_id else None
+                        )
+                elif event.kind == "usage":
+                    ledger.add(event)
+    return tuple(events), ledger.snapshot(), graph
+
+
+def test_claude_subagent_sharing_session_id_is_not_priced_as_root_model():
+    sub = NativeUsage(
+        identity="root:sub-1:r-sub",
+        session_id="root",
+        thread_id="sub-1",
+        turn_id=None,
+        root_turn_id=None,
+        response_id="r-sub",
+        source="shared.jsonl",
+        line=2,
+        accounting="response",
+        usage=TokenUsage(
+            uncached_input=100,
+            cache_read=20,
+            cache_write=10,
+            output=5,
+            reasoning=0,
+            provenance="fixture",
+        ),
+        raw={},
+    )
+    root_metadata = NativeEvent(
+        kind="metadata",
+        session_id="root",
+        thread_id="root",
+        source="shared.jsonl",
+        line=1,
+        data={"model": "root-model"},
+    )
+    capture = _capture(
+        UsageObservation(
+            records=(sub,),
+            unattributed=(),
+            session_graph={"root": None, "sub-1": "root"},
+            missing_session_usage=(),
+        )
+    )
+    metrics = agent_metrics(
+        capture, _multi_model_table(), (root_metadata,), requested_model="root-model"
+    )
+    assert metrics.records[0].observed_model is None
+    assert metrics.records[0].requested_model is None
+    assert metrics.records[0].model_basis == "unknown"
+    assert metrics.records[0].cost is None
+    assert metrics.known_cost is None
+    assert (
+        metrics.known_tokens.uncached_input,
+        metrics.known_tokens.cache_write,
+        metrics.known_tokens.cache_read,
+        metrics.known_tokens.output,
+    ) == (100, 10, 20, 5)
+    assert len(metrics.parts) == 1
+    assert metrics.parts[0].kind == "subagent"
+    assert metrics.parts[0].agent_id == "sub-1"
+    assert metrics.parts[0].models == ()
+    assert metrics.parts[0].known_cost is None
+    _assert_parts_sum_to_total(metrics)
+
+
+def test_claude_main_and_two_subagents_split_usage_and_cost():
+    files = {
+        "root.jsonl": [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "sessionId": "root",
+                "cwd": "/fixture",
+                "message": {"role": "user", "content": "Review"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "sessionId": "root",
+                "isSidechain": False,
+                "message": {
+                    "id": "r-main",
+                    "role": "assistant",
+                    "model": "root-model",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "call-a",
+                            "name": "Agent",
+                            "input": {
+                                "name": "reviewer",
+                                "description": "Review diff",
+                                "subagent_type": "code-reviewer",
+                            },
+                        },
+                        {
+                            "type": "tool_use",
+                            "id": "call-b",
+                            "name": "Agent",
+                            "input": {"description": "Check edge cases"},
+                        },
+                    ],
+                    "usage": {
+                        "input_tokens": 100,
+                        "cache_creation_input_tokens": 50,
+                        "cache_read_input_tokens": 200,
+                        "output_tokens": 25,
+                    },
+                },
+            },
+            {
+                "type": "user",
+                "uuid": "tr-a",
+                "parentUuid": "a1",
+                "sessionId": "root",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "call-a", "content": "ok"}],
+                },
+                "toolUseResult": {"status": "async_launched", "isAsync": True, "agentId": "sub-a"},
+            },
+            {
+                "type": "user",
+                "uuid": "tr-b",
+                "parentUuid": "a1",
+                "sessionId": "root",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "call-b", "content": "ok"}],
+                },
+                "toolUseResult": {
+                    "status": "completed",
+                    "agentId": "sub-b",
+                    "agentType": "Explore",
+                },
+            },
+        ],
+        "subagents/sub-a.jsonl": [
+            {
+                "type": "assistant",
+                "uuid": "sa1",
+                "sessionId": "root",
+                "agentId": "sub-a",
+                "isSidechain": True,
+                "cwd": "/fixture",
+                "message": {
+                    "id": "r-sub-a",
+                    "role": "assistant",
+                    "model": "sub-model",
+                    "content": [{"type": "text", "text": "Checking"}],
+                    "usage": {
+                        "input_tokens": 40,
+                        "cache_creation_input_tokens": 10,
+                        "cache_read_input_tokens": 80,
+                        "output_tokens": 15,
+                    },
+                },
+            }
+        ],
+        "subagents/sub-b.jsonl": [
+            {
+                "type": "assistant",
+                "uuid": "sb1",
+                "sessionId": "root",
+                "agentId": "sub-b",
+                "isSidechain": True,
+                "cwd": "/fixture",
+                "message": {
+                    "id": "r-sub-b",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Checking"}],
+                    "usage": {
+                        "input_tokens": 30,
+                        "cache_creation_input_tokens": 5,
+                        "cache_read_input_tokens": 60,
+                        "output_tokens": 10,
+                    },
+                },
+            }
+        ],
+    }
+    events, records, graph = _feed_claude_files(files)
+    capture = _capture(
+        UsageObservation(
+            records=records,
+            unattributed=(),
+            session_graph=graph,
+            missing_session_usage=(),
+        )
+    )
+    metrics = agent_metrics(capture, _multi_model_table(), events, requested_model="root-model")
+    assert [
+        (part.kind, part.agent_id, part.parent_id, part.name, part.agent_type)
+        for part in metrics.parts
+    ] == [
+        ("main", "root", None, None, None),
+        ("subagent", "sub-a", "root", "reviewer", "code-reviewer"),
+        ("subagent", "sub-b", "root", "Check edge cases", "Explore"),
+    ]
+    main, sub_a, sub_b = metrics.parts
+    assert main.models == ("root-model",)
+    assert main.known_cost == pytest.approx((100 * 10 + 50 * 5 + 200 * 1 + 25 * 20) / 1e6)
+    assert sub_a.models == ("sub-model",)
+    assert sub_a.known_cost == pytest.approx((40 * 2 + 10 * 1 + 80 * 0.2 + 15 * 4) / 1e6)
+    assert sub_b.models == ()
+    assert sub_b.known_cost is None
+    assert (
+        sub_b.known_tokens.uncached_input,
+        sub_b.known_tokens.cache_write,
+        sub_b.known_tokens.cache_read,
+        sub_b.known_tokens.output,
+    ) == (30, 5, 60, 10)
+    _assert_parts_sum_to_total(metrics)
+
+
+def test_codex_main_and_two_subagents_split_usage_and_cost():
+    files = {
+        "root.jsonl": [
+            {"type": "session_meta", "payload": {"id": "root", "cwd": "/fixture"}},
+            {"type": "turn_context", "payload": {"model": "root-model", "effort": "low"}},
+            {
+                "type": "token_usage_record",
+                "payload": {
+                    "thread_id": "root",
+                    "session_id": "root",
+                    "response_id": "r-main",
+                    "usage": {
+                        "input_tokens": 300,
+                        "cached_input_tokens": 100,
+                        "cache_write_input_tokens": 20,
+                        "output_tokens": 40,
+                        "reasoning_output_tokens": 0,
+                    },
+                },
+            },
+        ],
+        "sub-1.jsonl": [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": "sub-1",
+                    "parent_thread_id": "root",
+                    "subagent_history_start_ordinal": 2,
+                    "source": {
+                        "subagent": {
+                            "thread_spawn": {
+                                "parent_thread_id": "root",
+                                "agent_nickname": "atlas",
+                                "agent_role": "reviewer",
+                            }
+                        }
+                    },
+                    "cwd": "/fixture",
+                },
+            },
+            {"type": "turn_context", "payload": {"model": "copied-ignored"}},
+            {"type": "turn_context", "payload": {"model": "sub-model", "effort": "low"}},
+            {
+                "type": "token_usage_record",
+                "payload": {
+                    "thread_id": "sub-1",
+                    "session_id": "root",
+                    "response_id": "r-sub-1",
+                    "usage": {
+                        "input_tokens": 120,
+                        "cached_input_tokens": 50,
+                        "cache_write_input_tokens": 10,
+                        "output_tokens": 15,
+                        "reasoning_output_tokens": 0,
+                    },
+                },
+            },
+        ],
+        "sub-2.jsonl": [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": "sub-2",
+                    "source": {
+                        "subagent": {
+                            "thread_spawn": {
+                                "parent_thread_id": "root",
+                                "agent_nickname": "scout",
+                                "agent_type": "explorer",
+                            }
+                        }
+                    },
+                    "cwd": "/fixture",
+                },
+            },
+            {
+                "type": "token_usage_record",
+                "payload": {
+                    "thread_id": "sub-2",
+                    "session_id": "sub-2",
+                    "response_id": "r-sub-2",
+                    "usage": {
+                        "input_tokens": 90,
+                        "cached_input_tokens": 40,
+                        "cache_write_input_tokens": 0,
+                        "output_tokens": 10,
+                        "reasoning_output_tokens": 0,
+                    },
+                },
+            },
+        ],
+    }
+    events, records, graph = _feed_codex_files(files)
+    capture = _capture(
+        UsageObservation(
+            records=records,
+            unattributed=(),
+            session_graph=graph,
+            missing_session_usage=(),
+        )
+    )
+    metrics = agent_metrics(capture, _multi_model_table(), events, requested_model="root-model")
+    assert [
+        (part.kind, part.agent_id, part.parent_id, part.name, part.agent_type)
+        for part in metrics.parts
+    ] == [
+        ("main", "root", None, None, None),
+        ("subagent", "sub-1", "root", "atlas", "reviewer"),
+        ("subagent", "sub-2", "root", "scout", "explorer"),
+    ]
+    main, sub_1, sub_2 = metrics.parts
+    assert main.models == ("root-model",)
+    assert main.known_cost == pytest.approx((180 * 10 + 20 * 5 + 100 * 1 + 40 * 20) / 1e6)
+    assert sub_1.models == ("sub-model",)
+    assert sub_1.known_cost == pytest.approx((60 * 2 + 10 * 1 + 50 * 0.2 + 15 * 4) / 1e6)
+    assert sub_2.models == ()
+    assert sub_2.known_cost is None
+    assert (
+        sub_2.known_tokens.uncached_input,
+        sub_2.known_tokens.cache_write,
+        sub_2.known_tokens.cache_read,
+        sub_2.known_tokens.output,
+    ) == (50, 0, 40, 10)
+    _assert_parts_sum_to_total(metrics)
+
+
+def test_unassigned_and_unknown_tokens_are_kept_separate_from_main():
+    main = native("main", 10, accounting="response", session="root")
+    sub = native("sub-a", 4, accounting="response", session="sub-a")
+    orphan = NativeUsage(
+        identity="orphan:orphan:r-orphan",
+        session_id="orphan",
+        thread_id="orphan",
+        turn_id=None,
+        root_turn_id=None,
+        response_id="r-orphan",
+        source="other.jsonl",
+        line=1,
+        accounting="response",
+        usage=TokenUsage(uncached_input=7, provenance="fixture"),
+        raw={},
+    )
+    missing_thread = NativeUsage(
+        identity="root:None:r-missing",
+        session_id="root",
+        thread_id=None,
+        turn_id=None,
+        root_turn_id=None,
+        response_id="r-missing",
+        source="root.jsonl",
+        line=2,
+        accounting="response",
+        usage=TokenUsage(output=3, provenance="fixture"),
+        raw={},
+    )
+    capture = _capture(
+        UsageObservation(
+            records=(main, sub, missing_thread),
+            unattributed=(orphan,),
+            session_graph={"root": None, "sub-a": "root"},
+            missing_session_usage=(),
+        )
+    )
+    metrics = agent_metrics(capture, _multi_model_table(), requested_model="root-model")
+    assert [part.kind for part in metrics.parts] == ["main", "subagent", "unassigned"]
+    main_part, sub_part, unassigned = metrics.parts
+    assert main_part.known_tokens.uncached_input == 10
+    assert main_part.known_tokens.output == 10
+    assert sub_part.agent_id == "sub-a"
+    assert unassigned.known_tokens.uncached_input == 7
+    assert unassigned.known_tokens.cache_write is None
+    assert unassigned.known_tokens.cache_read is None
+    assert unassigned.known_tokens.output == 3
+    assert unassigned.known_cost is None
+    assert unassigned.record_count == 2
+    _assert_parts_sum_to_total(metrics)
+
+
+def test_single_agent_run_without_subagents_omits_parts_even_with_missing_thread_id():
+    missing_thread = NativeUsage(
+        identity="root:None:r-missing",
+        session_id="root",
+        thread_id=None,
+        turn_id=None,
+        root_turn_id=None,
+        response_id="r-missing",
+        source="root.jsonl",
+        line=2,
+        accounting="response",
+        usage=TokenUsage(output=3, provenance="fixture"),
+        raw={},
+    )
+    capture = _capture(
+        UsageObservation(
+            records=(native("main", 10, accounting="response", session="root"), missing_thread),
+            unattributed=(),
+            session_graph={"root": None},
+            missing_session_usage=(),
+        )
+    )
+    metrics = agent_metrics(capture, _multi_model_table(), requested_model="root-model")
+    assert metrics.parts == ()
+    assert "parts" not in metrics.model_dump(mode="json")
+
+
+def test_two_subagents_with_same_name_and_type_stay_separate():
+    sub_one = native("r-one", 5, accounting="response", session="sub-1")
+    sub_two = native("r-two", 9, accounting="response", session="sub-2")
+    events = (
+        NativeEvent(
+            kind="metadata",
+            session_id="sub-1",
+            thread_id="sub-1",
+            source="native",
+            line=0,
+            data={"model": "sub-model", "agent_name": "reviewer", "agent_type": "code-reviewer"},
+        ),
+        NativeEvent(
+            kind="metadata",
+            session_id="sub-2",
+            thread_id="sub-2",
+            source="native",
+            line=0,
+            data={"model": "sub-model", "agent_name": "reviewer", "agent_type": "code-reviewer"},
+        ),
+    )
+    capture = _capture(
+        UsageObservation(
+            records=(sub_one, sub_two),
+            unattributed=(),
+            session_graph={"root": None, "sub-1": "root", "sub-2": "root"},
+            missing_session_usage=(),
+        )
+    )
+    metrics = agent_metrics(capture, _multi_model_table(), events, requested_model="root-model")
+    assert [
+        (part.agent_id, part.name, part.agent_type, part.known_tokens.uncached_input)
+        for part in metrics.parts
+    ] == [
+        ("sub-1", "reviewer", "code-reviewer", 5),
+        ("sub-2", "reviewer", "code-reviewer", 9),
+    ]
+    _assert_parts_sum_to_total(metrics)
+
+
+def test_tiny_output_subagent_is_retained_and_sums_match_total():
+    def usage_record(thread_id, response_id, counts):
+        uncached, write, read, output = counts
+        return NativeUsage(
+            identity=f"root:{thread_id}:{response_id}",
+            session_id="root",
+            thread_id=thread_id,
+            turn_id=None,
+            root_turn_id=None,
+            response_id=response_id,
+            source=f"{thread_id}.jsonl",
+            line=1,
+            accounting="response",
+            usage=TokenUsage(
+                uncached_input=uncached,
+                cache_write=write,
+                cache_read=read,
+                output=output,
+                reasoning=0,
+                provenance="fixture",
+            ),
+            raw={},
+        )
+
+    records = (
+        usage_record("root", "r-main", (16, 18133, 218461, 2829)),
+        usage_record("sub-c", "r-c", (4, 4417, 7511, 1898)),
+        usage_record("sub-i", "r-i", (4, 4636, 7546, 2056)),
+        usage_record("sub-g", "r-g", (2, 17763, 0, 4)),
+    )
+    events = (
+        NativeEvent(
+            kind="metadata",
+            session_id="root",
+            parent_session_id="root",
+            thread_id="sub-c",
+            source="root.jsonl",
+            line=1,
+            data={"agent_type": "correctness", "agent_name": "Check correctness"},
+        ),
+        NativeEvent(
+            kind="metadata",
+            session_id="root",
+            parent_session_id="root",
+            thread_id="sub-i",
+            source="root.jsonl",
+            line=2,
+            data={"agent_type": "interface", "agent_name": "Check interface"},
+        ),
+        NativeEvent(
+            kind="metadata",
+            session_id="root",
+            parent_session_id="root",
+            thread_id="sub-g",
+            source="root.jsonl",
+            line=3,
+            data={"agent_type": "general-purpose", "agent_name": "Wait for interface review"},
+        ),
+    )
+    capture = _capture(
+        UsageObservation(
+            records=records,
+            unattributed=(),
+            session_graph={"root": None, "sub-c": "root", "sub-i": "root", "sub-g": "root"},
+            missing_session_usage=(),
+        )
+    )
+    metrics = agent_metrics(capture, _multi_model_table(), events, requested_model="root-model")
+    assert [
+        (
+            part.agent_type,
+            part.known_tokens.uncached_input,
+            part.known_tokens.cache_write,
+            part.known_tokens.cache_read,
+            part.known_tokens.output,
+        )
+        for part in metrics.parts
+    ] == [
+        (None, 16, 18133, 218461, 2829),
+        ("correctness", 4, 4417, 7511, 1898),
+        ("interface", 4, 4636, 7546, 2056),
+        ("general-purpose", 2, 17763, 0, 4),
+    ]
+    assert (
+        metrics.known_tokens.uncached_input,
+        metrics.known_tokens.cache_write,
+        metrics.known_tokens.cache_read,
+        metrics.known_tokens.output,
+    ) == (26, 44949, 233518, 6787)
+    _assert_parts_sum_to_total(metrics)
+
+
+def test_nested_claude_subagent_keeps_its_parent_subagent_id():
+    files = {
+        "root.jsonl": [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "sessionId": "root",
+                "cwd": "/fixture",
+                "message": {"role": "user", "content": "Go"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "sessionId": "root",
+                "message": {
+                    "id": "r-main",
+                    "role": "assistant",
+                    "model": "root-model",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "call-1",
+                            "name": "Agent",
+                            "input": {"description": "Outer"},
+                        }
+                    ],
+                    "usage": {
+                        "input_tokens": 10,
+                        "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 0,
+                        "output_tokens": 5,
+                    },
+                },
+            },
+            {
+                "type": "user",
+                "uuid": "tr-1",
+                "parentUuid": "a1",
+                "sessionId": "root",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "call-1", "content": "ok"}],
+                },
+                "toolUseResult": {"status": "async_launched", "isAsync": True, "agentId": "sub-1"},
+            },
+        ],
+        "subagents/sub-1.jsonl": [
+            {
+                "type": "assistant",
+                "uuid": "sa1",
+                "sessionId": "root",
+                "agentId": "sub-1",
+                "isSidechain": True,
+                "cwd": "/fixture",
+                "message": {
+                    "id": "r-sub-1",
+                    "role": "assistant",
+                    "model": "sub-model",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "call-2",
+                            "name": "Agent",
+                            "input": {},
+                        }
+                    ],
+                    "usage": {
+                        "input_tokens": 8,
+                        "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 0,
+                        "output_tokens": 4,
+                    },
+                },
+            },
+            {
+                "type": "user",
+                "uuid": "tr-2",
+                "parentUuid": "sa1",
+                "sessionId": "root",
+                "agentId": "sub-1",
+                "isSidechain": True,
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "call-2", "content": "ok"}],
+                },
+                "toolUseResult": {"status": "async_launched", "isAsync": True, "agentId": "sub-2"},
+            },
+        ],
+        "subagents/sub-2.jsonl": [
+            {
+                "type": "assistant",
+                "uuid": "sb1",
+                "sessionId": "root",
+                "agentId": "sub-2",
+                "isSidechain": True,
+                "cwd": "/fixture",
+                "message": {
+                    "id": "r-sub-2",
+                    "role": "assistant",
+                    "model": "sub-model",
+                    "content": [{"type": "text", "text": "Inner"}],
+                    "usage": {
+                        "input_tokens": 6,
+                        "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 0,
+                        "output_tokens": 3,
+                    },
+                },
+            }
+        ],
+    }
+    events, records, graph = _feed_claude_files(files)
+    assert graph == {"root": None, "sub-1": "root", "sub-2": "sub-1"}
+    stale_capture = _capture(
+        UsageObservation(
+            records=records,
+            unattributed=(),
+            session_graph={"root": None, "sub-1": "root", "sub-2": "root"},
+            missing_session_usage=(),
+        )
+    )
+    metrics = agent_metrics(
+        stale_capture, _multi_model_table(), events, requested_model="root-model"
+    )
+    assert [(part.kind, part.agent_id, part.parent_id) for part in metrics.parts] == [
+        ("main", "root", None),
+        ("subagent", "sub-1", "root"),
+        ("subagent", "sub-2", "sub-1"),
+    ]
+    _assert_parts_sum_to_total(metrics)

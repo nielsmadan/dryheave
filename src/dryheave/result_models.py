@@ -213,6 +213,33 @@ class UsageCharge(StrictModel):
     reason: str
 
 
+AgentPartKind = Literal["main", "subagent", "unassigned"]
+
+
+class AgentPartMetrics(StrictModel):
+    kind: AgentPartKind
+    agent_id: str | None = None
+    parent_id: str | None = None
+    name: str | None = None
+    agent_type: str | None = None
+    models: tuple[str, ...] = ()
+    known_tokens: TokenUsage
+    known_cost: float | None = Field(default=None, ge=0)
+    currency: str | None = None
+    coverage: Literal["complete", "partial", "unknown", "fixture"]
+    record_count: int = Field(default=0, ge=0)
+
+    @model_serializer(mode="wrap")
+    def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        value: dict[str, object] = handler(self)
+        for name in ("agent_id", "parent_id", "name", "agent_type"):
+            if getattr(self, name) is None:
+                value.pop(name, None)
+        if not self.models:
+            value.pop("models", None)
+        return value
+
+
 class RoleMetrics(StrictModel):
     role: Literal["agent", "simulated_user", "judge"]
     records: tuple[UsageCharge, ...]
@@ -221,6 +248,14 @@ class RoleMetrics(StrictModel):
     currency: str | None = None
     coverage: Literal["complete", "partial", "unknown", "fixture"]
     reasons: tuple[str, ...]
+    parts: tuple[AgentPartMetrics, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        value: dict[str, object] = handler(self)
+        if not self.parts:
+            value.pop("parts", None)
+        return value
 
 
 class Grading(StrictModel):

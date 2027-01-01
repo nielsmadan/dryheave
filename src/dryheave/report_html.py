@@ -1052,6 +1052,50 @@ def _feedback_card(result: Grading | None) -> str:
     return _section("Done checks", _definitions(rows) + events)
 
 
+def _agent_parts_card(attempt: AttemptReport) -> str:
+    roles = attempt.roles or (attempt.result.roles if attempt.result else ())
+    agent = next((role for role in roles if role.role == "agent"), None)
+    if agent is None or not any(part.kind == "subagent" for part in agent.parts):
+        return ""
+    rows = [
+        [
+            part.kind,
+            part.agent_id or DASH,
+            part.agent_type or DASH,
+            part.name or DASH,
+            ", ".join(part.models) if part.models else UNKNOWN,
+            _fmt_count(part.known_tokens.uncached_input),
+            _fmt_count(part.known_tokens.cache_write),
+            _fmt_count(part.known_tokens.cache_read),
+            _fmt_count(part.known_tokens.output),
+            UNKNOWN
+            if part.known_cost is None
+            else f"{_money(part.known_cost)}{f' {part.currency}' if part.currency else ''}",
+        ]
+        for part in agent.parts
+    ]
+    return _section(
+        "Agent usage",
+        _table(
+            "Observed agent usage split by main agent, subagent and unassigned records; "
+            "cost is an API-equivalent estimate.",
+            [
+                "Part",
+                "ID",
+                "Type",
+                "Name",
+                "Model",
+                "Uncached input",
+                "Cache write",
+                "Cache read",
+                "Output",
+                "Cost (est.)",
+            ],
+            rows,
+        ),
+    )
+
+
 def _attempts_section(report: RunReport, reasoning: Mapping[str, JudgeReasoningView]) -> str:
     children = [_attempts_table(report.attempts)]
     for attempt in report.attempts:
@@ -1066,6 +1110,7 @@ def _attempts_section(report: RunReport, reasoning: Mapping[str, JudgeReasoningV
                 _criteria_card(attempt.result, reasoning_view),
                 _metrics_card(attempt.result),
                 _feedback_card(attempt.result),
+                _agent_parts_card(attempt),
             ]
         )
         children.append(

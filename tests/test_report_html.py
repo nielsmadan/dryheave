@@ -840,3 +840,97 @@ def test_render_report_html_says_outcomes_and_verdicts_in_the_report_words(
     assert f"{mark} {words}</td>" in html
     assert f"<dt>Outcome</dt><dd>{said}</dd>" in html
     assert f"<td>right-view</td><td>judge</td><td>must</td><td>fail</td><td>{words}</td>" in html
+
+
+def test_render_report_html_shows_agent_usage_only_when_subagents_exist() -> None:
+    from dryheave.result_models import AgentPartMetrics
+
+    without = render_report_html([(_build_report(), None)], {CASE_ID: _case_page()})
+    assert "Agent usage" not in without
+
+    parts = (
+        AgentPartMetrics(
+            kind="main",
+            agent_id="root",
+            models=("root-model",),
+            known_tokens=TokenUsage(
+                uncached_input=100,
+                cache_write=50,
+                cache_read=200,
+                output=25,
+                provenance="fixture",
+            ),
+            known_cost=0.0019,
+            currency="USD",
+            coverage="partial",
+            record_count=1,
+        ),
+        AgentPartMetrics(
+            kind="subagent",
+            agent_id="sub-1",
+            parent_id="root",
+            name="reviewer",
+            agent_type="code-reviewer",
+            models=("sub-model",),
+            known_tokens=TokenUsage(
+                uncached_input=40,
+                cache_write=10,
+                cache_read=80,
+                output=15,
+                provenance="fixture",
+            ),
+            known_cost=0.0002,
+            currency="USD",
+            coverage="partial",
+            record_count=1,
+        ),
+        AgentPartMetrics(
+            kind="subagent",
+            agent_id="sub-2",
+            parent_id="root",
+            name="<unsafe>",
+            known_tokens=TokenUsage(
+                uncached_input=30,
+                cache_write=None,
+                cache_read=60,
+                output=10,
+                provenance="fixture",
+            ),
+            known_cost=None,
+            coverage="partial",
+            record_count=1,
+        ),
+        AgentPartMetrics(
+            kind="unassigned",
+            known_tokens=TokenUsage(uncached_input=7, output=3, provenance="fixture"),
+            known_cost=None,
+            coverage="partial",
+            record_count=1,
+        ),
+    )
+    tokens = TokenUsage(provenance="fixture")
+    agent = _role("agent", tokens).model_copy(update={"parts": parts})
+    grading = _grading(roles=(agent, _role("simulated_user", tokens), _role("judge", tokens)))
+    attempt = _attempt("attempt-1", grading)
+    report = with_derived(
+        RunReport(
+            run_id="a" * 32,
+            created_at=datetime.now(UTC),
+            bench_id="a" * 64,
+            durable_sequence=1,
+            scheduled_trials=1,
+            unstarted_trials=(),
+            input_error=None,
+            attempts=(attempt,),
+            groups=group_metrics((attempt,)),
+        )
+    )
+    html = render_report_html([(report, None)], {CASE_ID: _case_page()})
+    assert "<h2>Agent usage</h2>" in html
+    assert "<th>Part</th><th>ID</th><th>Type</th><th>Name</th>" in html
+    assert "<td>subagent</td><td>sub-1</td><td>code-reviewer</td><td>reviewer</td>" in html
+    assert "<td>sub-model</td><td>40</td><td>10</td><td>80</td><td>15</td>" in html
+    assert "<td>&lt;unsafe&gt;</td>" in html
+    assert "<unsafe>" not in html
+    assert "<td>unassigned</td>" in html
+    assert "<td>30</td><td>unknown</td><td>60</td><td>10</td><td>unknown</td>" in html

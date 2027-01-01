@@ -7,7 +7,7 @@ from dryheave.bench_models import PriceRate, PriceTable, TokenRates
 from dryheave.drivers.models import NativeEvent, NativeUsage
 from dryheave.errors import DryheaveError
 from dryheave.models import TokenUsage
-from dryheave.result_models import RoleMetrics, UsageCharge
+from dryheave.result_models import AgentPartKind, AgentPartMetrics, RoleMetrics, UsageCharge
 from dryheave.role_models import RoleCall, RoleRecipe
 from dryheave.runner_models import CapturedAttempt
 from dryheave.serialization import canonical_json, digest, parse_json
@@ -150,9 +150,9 @@ def _charge(record: UsageCharge, table: PriceTable | None, *, per_request: bool)
     )
 
 
-def summarize_role(
-    role: str, records: tuple[UsageCharge, ...], *, partial: bool, reason: str
-) -> RoleMetrics:
+def _summary_totals(
+    records: tuple[UsageCharge, ...], *, partial: bool
+) -> tuple[TokenUsage, float | None, str | None, str]:
     currencies = {item.currency for item in records if item.cost is not None}
     costs = [item.cost for item in records if item.cost is not None]
     fixture = bool(records) and all(item.model_basis == "scripted" for item in records)
@@ -163,22 +163,192 @@ def summarize_role(
         and item.cost is not None
         for item in records
     )
+    known_cost = sum(costs) if costs and len(currencies) == 1 else None
+    currency = next(iter(currencies)) if len(currencies) == 1 else None
+    coverage = (
+        "fixture"
+        if fixture
+        else "complete"
+        if complete and not partial
+        else "partial"
+        if records
+        else "unknown"
+    )
+    return tokens, known_cost, currency, coverage
+
+
+def summarize_role(
+    role: str,
+    records: tuple[UsageCharge, ...],
+    *,
+    partial: bool,
+    reason: str,
+    parts: tuple[AgentPartMetrics, ...] = (),
+) -> RoleMetrics:
+    tokens, known_cost, currency, coverage = _summary_totals(records, partial=partial)
     return RoleMetrics.model_validate(
         {
             "role": role,
             "records": records,
             "known_tokens": tokens,
-            "known_cost": sum(costs) if costs and len(currencies) == 1 else None,
-            "currency": next(iter(currencies)) if len(currencies) == 1 else None,
-            "coverage": "fixture"
-            if fixture
-            else "complete"
-            if complete and not partial
-            else "partial"
-            if records
-            else "unknown",
+            "known_cost": known_cost,
+            "currency": currency,
+            "coverage": coverage,
             "reasons": (reason,),
+            "parts": parts,
         }
+    )
+
+
+def _known_descendants(root: str | None, session_graph: dict[str, str | None]) -> set[str]:
+    if root is None:
+        return set()
+    known = {root}
+    for _ in session_graph:
+        added = {child for child, parent in session_graph.items() if parent in known}
+        if added <= known:
+            break
+        known.update(added)
+    known.discard(root)
+    return known
+
+
+def _observed_model(record: NativeUsage, events: tuple[NativeEvent, ...]) -> str | None:
+    observed: str | None = None
+    for event in events:
+        if event.kind != "metadata" or event.source != record.source or event.line > record.line:
+            continue
+        same_thread = (record.thread_id is not None and event.thread_id == record.thread_id) or (
+            event.thread_id is None
+            and record.session_id is not None
+            and event.session_id == record.session_id
+            and (record.thread_id is None or record.thread_id == record.session_id)
+        )
+        if not same_thread:
+            continue
+        model = event.data.get("model")
+        if isinstance(model, str):
+            observed = model
+    return observed
+
+
+def _part_key(
+    record: NativeUsage,
+    *,
+    root: str | None,
+    descendants: set[str],
+    attributed_ids: set[str],
+) -> tuple[AgentPartKind, str | None]:
+    if (
+        root is not None
+        and record.session_id == root
+        and record.thread_id == root
+        and record.identity in attributed_ids
+    ):
+        return ("main", root)
+    if (
+        record.thread_id is not None
+        and record.thread_id in descendants
+        and record.identity in attributed_ids
+    ):
+        return ("subagent", record.thread_id)
+    return ("unassigned", None)
+
+
+def _effective_graph(
+    session_graph: dict[str, str | None], events: tuple[NativeEvent, ...]
+) -> dict[str, str | None]:
+    graph = dict(session_graph)
+    for event in events:
+        if (
+            event.kind == "metadata"
+            and event.thread_id is not None
+            and event.parent_session_id is not None
+        ):
+            graph[event.thread_id] = event.parent_session_id
+    return graph
+
+
+def _subagent_labels(
+    events: tuple[NativeEvent, ...],
+) -> dict[str, tuple[str | None, str | None]]:
+    labels: dict[str, tuple[str | None, str | None]] = {}
+    for event in events:
+        if event.kind != "metadata" or event.thread_id is None:
+            continue
+        raw_name = event.data.get("agent_name")
+        raw_type = event.data.get("agent_type")
+        name = raw_name if isinstance(raw_name, str) and raw_name else None
+        agent_type = raw_type if isinstance(raw_type, str) and raw_type else None
+        if name is None and agent_type is None:
+            continue
+        prev_name, prev_type = labels.get(event.thread_id, (None, None))
+        labels[event.thread_id] = (prev_name or name, prev_type or agent_type)
+    return labels
+
+
+def _part_metrics(
+    kind: AgentPartKind,
+    agent_id: str | None,
+    parent_id: str | None,
+    label: tuple[str | None, str | None],
+    charges: tuple[UsageCharge, ...],
+    *,
+    partial: bool,
+) -> AgentPartMetrics:
+    name, agent_type = label
+    tokens, known_cost, currency, coverage = _summary_totals(charges, partial=partial)
+    models = tuple(
+        dict.fromkeys(
+            model
+            for item in charges
+            if (
+                model := item.observed_model
+                or (item.requested_model if item.model_basis == "requested-root" else None)
+            )
+            is not None
+        )
+    )
+    return AgentPartMetrics.model_validate(
+        {
+            "kind": kind,
+            "agent_id": agent_id,
+            "parent_id": parent_id,
+            "name": name,
+            "agent_type": agent_type,
+            "models": models,
+            "known_tokens": tokens,
+            "known_cost": known_cost,
+            "currency": currency,
+            "coverage": coverage,
+            "record_count": len(charges),
+        }
+    )
+
+
+def _agent_parts(
+    grouped: dict[tuple[AgentPartKind, str | None], list[UsageCharge]],
+    session_graph: dict[str, str | None],
+    labels: dict[str, tuple[str | None, str | None]],
+    *,
+    partial: bool,
+) -> tuple[AgentPartMetrics, ...]:
+    if not any(kind == "subagent" for kind, _ in grouped):
+        return ()
+    order = {"main": 0, "subagent": 1, "unassigned": 2}
+    ordered = sorted(grouped.items(), key=lambda item: order[item[0][0]])
+    return tuple(
+        _part_metrics(
+            kind,
+            agent_id,
+            session_graph.get(agent_id) if kind == "subagent" and agent_id is not None else None,
+            labels.get(agent_id, (None, None))
+            if kind == "subagent" and agent_id is not None
+            else (None, None),
+            tuple(charges),
+            partial=partial,
+        )
+        for (kind, agent_id), charges in ordered
     )
 
 
@@ -294,22 +464,15 @@ def agent_metrics(
         )
     records, reset = _native_records(capture)
     charges = []
+    grouped: dict[tuple[AgentPartKind, str | None], list[UsageCharge]] = defaultdict(list)
     root = capture.launch.observed_session_id if capture.launch else None
+    attributed_ids = {record.identity for record in capture.usage.records}
+    descendants = _known_descendants(root, capture.usage.session_graph)
     requested = requested_model
     for record in records:
-        observed = None
-        is_root = root is not None and record.session_id == root
-        for event in events:
-            if (
-                event.kind == "metadata"
-                and record.session_id is not None
-                and event.session_id == record.session_id
-                and event.source == record.source
-                and event.line <= record.line
-            ):
-                model = event.data.get("model")
-                if isinstance(model, str):
-                    observed = model
+        key = _part_key(record, root=root, descendants=descendants, attributed_ids=attributed_ids)
+        is_root = key[0] == "main"
+        observed = _observed_model(record, events)
         if observed is None and is_root and capture.launch:
             observed = capture.launch.observed_model
         usage = (
@@ -323,25 +486,31 @@ def agent_metrics(
             derived = cache_write_1h_from_raw(record.raw)
             if derived is not None and derived <= usage.cache_write:
                 usage = usage.model_copy(update={"cache_write_1h": derived})
-        charges.append(
-            _charge(
-                UsageCharge(
-                    identity=digest(record.identity.encode()),
-                    usage=usage,
-                    observed_model=observed,
-                    requested_model=requested if is_root else None,
-                    model_basis="observed"
-                    if observed
-                    else "requested-root"
-                    if is_root and requested
-                    else "unknown",
-                    raw_evidence_sha256=digest(canonical_json(record)),
-                    reason="Observed native usage; descendant model is unknown unless metadata establishes it.",
-                ),
-                table,
-                per_request=record.accounting == "response",
-            )
+        charge = _charge(
+            UsageCharge(
+                identity=digest(record.identity.encode()),
+                usage=usage,
+                observed_model=observed,
+                requested_model=requested if is_root else None,
+                model_basis="observed"
+                if observed
+                else "requested-root"
+                if is_root and requested
+                else "unknown",
+                raw_evidence_sha256=digest(canonical_json(record)),
+                reason="Observed native usage; descendant model is unknown unless metadata establishes it.",
+            ),
+            table,
+            per_request=record.accounting == "response",
         )
+        charges.append(charge)
+        grouped[key].append(charge)
+    parts = _agent_parts(
+        grouped,
+        _effective_graph(capture.usage.session_graph, events),
+        _subagent_labels(events),
+        partial=True,
+    )
     return summarize_role(
         "agent",
         tuple(charges),
@@ -352,6 +521,7 @@ def agent_metrics(
             if reset
             else ""
         ),
+        parts=parts,
     )
 
 

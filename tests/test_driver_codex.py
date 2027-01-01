@@ -183,3 +183,71 @@ def test_later_session_meta_does_not_start_a_history_skip():
     events = [event for record in records for event in adapter.feed(record)]
     assert [event.kind for event in events] == ["metadata", "metadata", "started"]
     assert adapter.skips_next() is False
+
+
+def test_thread_spawn_reads_agent_nickname_and_role_or_type():
+    adapter = CodexAdapter()
+    role_event = adapter.feed(
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "sub-1",
+                "source": {
+                    "subagent": {
+                        "thread_spawn": {
+                            "parent_thread_id": "root",
+                            "agent_nickname": "atlas",
+                            "agent_role": "reviewer",
+                        }
+                    }
+                },
+            },
+        }
+    )[0]
+    assert role_event.parent_session_id == "root"
+    assert role_event.data["agent_name"] == "atlas"
+    assert role_event.data["agent_type"] == "reviewer"
+
+    type_adapter = CodexAdapter()
+    type_event = type_adapter.feed(
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "sub-2",
+                "parent_thread_id": "root",
+                "source": {
+                    "subagent": {
+                        "thread_spawn": {
+                            "parent_thread_id": "root",
+                            "agent_nickname": "scout",
+                            "agent_type": "explorer",
+                        }
+                    }
+                },
+            },
+        }
+    )[0]
+    assert type_event.parent_session_id == "root"
+    assert type_event.data["agent_name"] == "scout"
+    assert type_event.data["agent_type"] == "explorer"
+
+    whitespace_adapter = CodexAdapter()
+    whitespace_event = whitespace_adapter.feed(
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "sub-3",
+                "source": {
+                    "subagent": {
+                        "thread_spawn": {
+                            "parent_thread_id": "root",
+                            "agent_role": "   ",
+                            "agent_type": "explorer",
+                        }
+                    }
+                },
+            },
+        }
+    )[0]
+    assert whitespace_event.data["agent_type"] == "explorer"
+    assert "agent_name" not in whitespace_event.data
