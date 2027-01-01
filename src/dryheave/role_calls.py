@@ -118,14 +118,66 @@ def simulated_user_projection(
     return request
 
 
-def dialog_projection(
+def menu_as_turn(recipe: RoleRecipe, dialog: DialogPrompt | None) -> bool:
+    return (
+        recipe.kind in {"codex", "claude"}
+        and dialog is not None
+        and dialog.allows_text
+        and not dialog.multi_select
+    )
+
+
+def _menu_text(dialog: DialogPrompt) -> str:
+    options = "\n".join(f"- {option}" for option in dialog.options)
+    return (
+        f"{dialog.question}\n\n{options}\n\nAnswer in your own words, and only with what you know."
+    )
+
+
+def _fit_plain_menu(
     request: SimulatedUserInput,
     dialog: DialogPrompt,
     if_asked: str | None,
     max_input_bytes: int,
 ) -> SimulatedUserInput:
+    menu = DialogueMessage(role="assistant", text=_menu_text(dialog))
+    asked = request.model_copy(update={"dialogue": (*request.dialogue, menu), "if_asked": if_asked})
+    if len(canonical_json(asked)) <= max_input_bytes:
+        return asked
+    for dropped in range(1, len(request.dialogue) + 1):
+        candidate = asked.model_copy(update={"dialogue": (*request.dialogue[dropped:], menu)})
+        if len(canonical_json(candidate)) <= max_input_bytes:
+            return candidate
+    fitted = asked.model_copy(update={"dialogue": (menu,)})
+    low, high = 1, len(dialog.question)
+    while low <= high:
+        mid = (low + high) // 2
+        shortened = dialog.model_copy(
+            update={"question": _truncate_rationale(dialog.question, mid)}
+        )
+        candidate = asked.model_copy(
+            update={"dialogue": (DialogueMessage(role="assistant", text=_menu_text(shortened)),)}
+        )
+        if len(canonical_json(candidate)) <= max_input_bytes:
+            fitted = candidate
+            low = mid + 1
+        else:
+            high = mid - 1
+    return fitted
+
+
+def dialog_projection(
+    request: SimulatedUserInput,
+    dialog: DialogPrompt,
+    if_asked: str | None,
+    max_input_bytes: int,
+    *,
+    plain_menu: bool = False,
+) -> SimulatedUserInput:
     if request.nudges or not request.instruction.startswith(SIMULATED_USER_INSTRUCTION):
         raise InputError("A dialog answer request starts from a plain simulated user request.")
+    if plain_menu:
+        return _fit_plain_menu(request, dialog, if_asked, max_input_bytes)
     asked = request.model_copy(
         update={
             "dialog": dialog,
@@ -232,14 +284,31 @@ def _dialog_text(choices: tuple[str, ...], text: str) -> str:
     return cleaned
 
 
-def dialog_problem(dialog: DialogPrompt, decision: SimulatedUserDecision) -> str | None:
+TEXT_DIALOG_NO_ANSWER = (
+    "the assistant is waiting for an answer to its question, so say in text what you know "
+    "or follow the unknown-answer policy"
+)
+TEXT_DIALOG_EMPTY = f"it returned no answer; {TEXT_DIALOG_NO_ANSWER}"
+TEXT_DIALOG_STOPPED = f"it stopped without answering; {TEXT_DIALOG_NO_ANSWER}"
+
+
+def _option_key(value: str) -> str:
+    return value.strip().removesuffix("(Recommended)").strip()
+
+
+def dialog_problem(
+    dialog: DialogPrompt, decision: SimulatedUserDecision, *, plain_menu: bool = False
+) -> str | None:
     choices, text = decision.choices, _dialog_text(decision.choices, decision.text)
     problems = (
         (
             decision.action == "stop" and decision.stop_kind == "declined",
             "it declined the question",
         ),
-        (decision.action == "stop", "it stopped without choosing"),
+        (
+            decision.action == "stop",
+            TEXT_DIALOG_STOPPED if plain_menu else "it stopped without choosing",
+        ),
         (not choices and not text, "it has neither choices nor text"),
         (len(set(choices)) != len(choices), "it names an option twice"),
         (not set(choices) <= set(dialog.options), "a choice is not an exact option label"),
@@ -261,12 +330,60 @@ def dialog_problem(dialog: DialogPrompt, decision: SimulatedUserDecision) -> str
 
 
 def dialog_selection(
-    dialog: DialogPrompt, decision: SimulatedUserDecision
+    dialog: DialogPrompt, decision: SimulatedUserDecision, *, plain_menu: bool = False
 ) -> DialogSelection | None:
-    if dialog_problem(dialog, decision) is not None:
+    if dialog_problem(dialog, decision, plain_menu=plain_menu) is not None:
         return None
-    return DialogSelection(
-        choices=decision.choices, text=_dialog_text(decision.choices, decision.text) or None
+    text = _dialog_text(decision.choices, decision.text)
+    if plain_menu and not decision.choices and text:
+        target = _option_key(text)
+        matched = tuple(option for option in dialog.options if _option_key(option) == target)
+        if target and len(matched) == 1:
+            return DialogSelection(choices=matched)
+    return DialogSelection(choices=decision.choices, text=text or None)
+
+
+def _schema_error(artifacts: ArtifactWriter) -> bool:
+    try:
+        paths = sorted(artifacts.root.glob("*-error.json"))
+        if not paths:
+            return False
+        error = parse_json(read_bytes(paths[-1], limit=4096))
+    except (OSError, DryheaveError):
+        return False
+    message = error.get("message")
+    return (
+        error.get("code") == "InputError"
+        and isinstance(message, str)
+        and message.startswith("Invalid schema:")
+    )
+
+
+def is_empty_reply(recipe: RoleRecipe, artifacts: ArtifactWriter) -> bool:
+    if not _schema_error(artifacts):
+        return False
+    try:
+        if recipe.kind == "claude":
+            raw = parse_json(
+                claude_payload(
+                    read_bytes(artifacts.root / "stdout.bin", limit=recipe.budget.max_output_bytes)
+                )
+            )
+        elif recipe.kind == "codex":
+            raw = parse_json(
+                read_bytes(artifacts.root / "response.json", limit=recipe.budget.max_output_bytes)
+            )
+        else:
+            return False
+    except (OSError, DryheaveError):
+        return False
+    text = raw.get("text")
+    return (
+        raw.get("action") == "reply"
+        and isinstance(text, str)
+        and not text.strip()
+        and not raw.get("choices")
+        and not raw.get("screen_action")
     )
 
 

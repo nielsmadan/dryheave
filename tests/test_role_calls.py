@@ -12,7 +12,7 @@ from dryheave.cases import load_frozen_case
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.models import DialogSelection
 from dryheave.errors import DryheaveError
-from dryheave.models import CommandSpec
+from dryheave.models import CommandSpec, EnvironmentReference
 from dryheave.role_calls import (
     CallContext,
     _codex_usage,
@@ -21,6 +21,8 @@ from dryheave.role_calls import (
     dialog_projection,
     dialog_selection,
     invoke_role,
+    is_empty_reply,
+    menu_as_turn,
     native_decision,
     role_command,
     screen_answer,
@@ -31,6 +33,7 @@ from dryheave.role_calls import (
 from dryheave.role_models import (
     ANSWERED_MENUS,
     AnsweredMenu,
+    ClaudeRoleRuntime,
     DialogPrompt,
     DialogueMessage,
     NudgedCriterion,
@@ -602,6 +605,210 @@ def test_dialog_projection_asks_for_an_answer_guided_by_the_hint(store, benchmar
     guarded = dialog_projection(policy, AUTH_DIALOG, None, 128 * 1024)
     assert guarded.instruction.startswith(DIALOG_INSTRUCTION)
     assert guarded.instruction.endswith(policy.instruction.removeprefix(plain.instruction))
+
+
+def _single_text_dialog(*options):
+    return DialogPrompt(question="How should we greet?", options=options, allows_text=True)
+
+
+def test_menu_as_turn_selects_only_model_roles_on_single_select_text_dialogs():
+    codex = RoleRecipe(
+        kind="codex",
+        isolation="trusted-native",
+        command=CommandSpec(argv=(sys.executable, "-c", "pass")),
+        version="0.153.4",
+        model="fixture",
+        effort="high",
+    )
+    claude = RoleRecipe(
+        kind="claude",
+        isolation="trusted-native",
+        command=CommandSpec(
+            argv=(sys.executable,),
+            environment=(EnvironmentReference(name="CLAUDE_CODE_OAUTH_TOKEN"),),
+        ),
+        model="claude-sonnet-4-6",
+        effort="low",
+        runtime=ClaudeRoleRuntime(),
+    )
+    command = RoleRecipe(
+        kind="json-command",
+        isolation="trusted-native",
+        command=CommandSpec(argv=(sys.executable, "-c", "pass")),
+    )
+    scripted = RoleRecipe()
+    assert menu_as_turn(codex, AUTH_DIALOG) is True
+    assert menu_as_turn(claude, AUTH_DIALOG) is True
+    assert menu_as_turn(command, AUTH_DIALOG) is False
+    assert menu_as_turn(scripted, AUTH_DIALOG) is False
+    assert menu_as_turn(codex, FEATURE_DIALOG) is False
+    assert menu_as_turn(codex, FEATURE_TEXT_DIALOG) is False
+    assert menu_as_turn(codex, None) is False
+
+
+def test_plain_menu_projection_sends_an_ordinary_turn_with_menu_text(store, benchmark):
+    from dryheave.role_models import SIMULATED_USER_INSTRUCTION
+
+    frozen = load_frozen_case(store, "task")
+    voice = load_frozen_voice(store, frozen.voice_id)
+    dialogue = (DialogueMessage(role="user", text="Add login."),)
+    plain = simulated_user_projection(frozen.case, voice, dialogue, 17)
+    asked = dialog_projection(
+        plain, AUTH_DIALOG, "Prefer what we already use.", 128 * 1024, plain_menu=True
+    )
+    assert asked.instruction == SIMULATED_USER_INSTRUCTION
+    assert asked.dialog is None
+    assert asked.if_asked == "Prefer what we already use."
+    assert asked.dialogue == (
+        *dialogue,
+        DialogueMessage(
+            role="assistant",
+            text=(
+                "Which auth method should we use?\n\n"
+                "- OAuth\n"
+                "- API key\n\n"
+                "Answer in your own words, and only with what you know."
+            ),
+        ),
+    )
+
+
+def test_plain_menu_projection_drops_older_dialogue_before_cutting_the_menu(store, benchmark):
+    request = request_for(store).model_copy(
+        update={
+            "dialogue": (
+                DialogueMessage(role="user", text="Old detail " * 80),
+                DialogueMessage(role="assistant", text="Latest context."),
+            )
+        }
+    )
+    without_oldest = dialog_projection(
+        request.model_copy(update={"dialogue": request.dialogue[1:]}),
+        AUTH_DIALOG,
+        None,
+        128 * 1024,
+        plain_menu=True,
+    )
+    limit = len(canonical_json(without_oldest))
+    fitted = dialog_projection(request, AUTH_DIALOG, None, limit, plain_menu=True)
+    assert len(canonical_json(fitted)) <= limit
+    assert fitted.dialogue == without_oldest.dialogue
+
+
+@pytest.mark.parametrize(
+    ("options", "typed", "expected"),
+    [
+        (
+            ("Comma only", "Exclamation mark"),
+            "Comma only",
+            DialogSelection(choices=("Comma only",)),
+        ),
+        (
+            ("Comma only", "Exclamation mark"),
+            "  Comma only  ",
+            DialogSelection(choices=("Comma only",)),
+        ),
+        (
+            ("Comma only (Recommended)", "Exclamation mark"),
+            "Comma only",
+            DialogSelection(choices=("Comma only (Recommended)",)),
+        ),
+        (
+            ("Comma only", "Exclamation mark"),
+            "Comma only (Recommended)",
+            DialogSelection(choices=("Comma only",)),
+        ),
+        (
+            ("Comma only", "Exclamation mark"),
+            "Comma only (Recommended) (Recommended)",
+            DialogSelection(text="Comma only (Recommended) (Recommended)"),
+        ),
+        (("Comma only", "Exclamation mark"), "comma only", DialogSelection(text="comma only")),
+        (("Comma only", "Exclamation mark"), "Comma only.", DialogSelection(text="Comma only.")),
+        (("Hello, name", "Other"), "Hello name", DialogSelection(text="Hello name")),
+        (
+            ("Comma only", "Comma only (Recommended)"),
+            "Comma only",
+            DialogSelection(text="Comma only"),
+        ),
+        (
+            ("Comma only", "Exclamation mark"),
+            "Use a comma after Hello.",
+            DialogSelection(text="Use a comma after Hello."),
+        ),
+        (
+            ("Comma only", "Exclamation mark"),
+            "(Recommended)",
+            DialogSelection(text="(Recommended)"),
+        ),
+    ],
+    ids=[
+        "exact",
+        "whitespace",
+        "option-recommended",
+        "typed-recommended",
+        "double-recommended",
+        "case-differs",
+        "final-period",
+        "comma-missing",
+        "ambiguous-labels",
+        "free-text",
+        "only-recommended",
+    ],
+)
+def test_plain_menu_text_matches_only_one_exact_option(options, typed, expected):
+    assert (
+        dialog_selection(_single_text_dialog(*options), answer(text=typed), plain_menu=True)
+        == expected
+    )
+
+
+def test_structured_dialog_text_is_not_converted_to_a_choice():
+    assert dialog_selection(AUTH_DIALOG, answer(text="OAuth")) == DialogSelection(text="OAuth")
+    assert dialog_selection(FEATURE_TEXT_DIALOG, answer(text="Lamp")) == DialogSelection(
+        text="Lamp"
+    )
+
+
+def test_plain_menu_stop_uses_ordinary_turn_wording_and_keeps_declined():
+    from dryheave.role_calls import TEXT_DIALOG_STOPPED
+
+    done_stop = SimulatedUserDecision(action="stop", reason="Looks finished.")
+    declined = SimulatedUserDecision(action="stop", stop_kind="declined", reason="No.")
+    assert dialog_problem(AUTH_DIALOG, done_stop, plain_menu=True) == TEXT_DIALOG_STOPPED
+    assert dialog_problem(AUTH_DIALOG, declined, plain_menu=True) == "it declined the question"
+    assert dialog_problem(AUTH_DIALOG, done_stop, plain_menu=False) == "it stopped without choosing"
+
+
+def test_is_empty_reply_matches_only_blank_text_replies(tmp_path):
+    from dryheave.drivers.artifacts import ArtifactWriter
+
+    recipe = RoleRecipe(
+        kind="codex",
+        isolation="trusted-native",
+        command=CommandSpec(argv=(sys.executable, "-c", "pass")),
+        version="0.153.4",
+        model="fixture",
+        effort="high",
+    )
+    blank = ArtifactWriter(tmp_path / "blank", 65536)
+    blank.record("error", {"code": "InputError", "message": "Invalid schema: <root>: value_error"})
+    (blank.root / "response.json").write_text(
+        json.dumps({"action": "reply", "text": "  ", "criterion_ids": [], "reason": "Empty."})
+    )
+    crashed = ArtifactWriter(tmp_path / "crashed", 65536)
+    crashed.record("error", {"code": "InputError", "message": "Role command failed."})
+    (crashed.root / "response.json").write_text(
+        json.dumps({"action": "reply", "text": "  ", "criterion_ids": [], "reason": "Empty."})
+    )
+    slash = ArtifactWriter(tmp_path / "slash", 65536)
+    slash.record("error", {"code": "InputError", "message": "Invalid schema: <root>: value_error"})
+    (slash.root / "response.json").write_text(
+        json.dumps({"action": "reply", "text": "/clear", "criterion_ids": [], "reason": "Bad."})
+    )
+    assert is_empty_reply(recipe, blank) is True
+    assert is_empty_reply(recipe, crashed) is False
+    assert is_empty_reply(recipe, slash) is False
 
 
 def test_dialog_projection_fits_the_question_to_the_input_bound(store, benchmark):
