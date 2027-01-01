@@ -578,7 +578,25 @@ test("topline formatters render compact durations, token counts, costs and turns
 
 test("reportWord says stored verdicts and outcomes in the report words", () => {
   assert.deepEqual(
-    ["met", "unmet", "unclear", "disputed", "pass", "fail", "indeterminate"].map(reportWord),
-    ["met", "not met", "unclear", "conflicting", "pass", "fail", "no verdict"],
+    [
+      "met",
+      "unmet",
+      "unclear",
+      "disputed",
+      "pass",
+      "fail",
+      "indeterminate",
+      "simulated_user_failed",
+    ].map(reportWord),
+    [
+      "met",
+      "not met",
+      "unclear",
+      "conflicting",
+      "pass",
+      "fail",
+      "no verdict",
+      "simulated user failed",
+    ],
   );
 });

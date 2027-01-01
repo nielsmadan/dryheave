@@ -23,13 +23,16 @@ taking its lock, so they work while a run is still going.
 2. Explain each attempt's outcome (`outcome`, with `outcome_reason`). Say them the way the
    reports do: `indeterminate` is "no verdict", `unmet` is "not met", `disputed` is
    "conflicting", `all_met` is "all met", `budget_exhausted` is "budget exhausted",
-   `phase_unreached` is "phase not reached" and `grading_error` is "grading error".
+   `phase_unreached` is "phase not reached", `simulated_user_failed` is "simulated user failed"
+   and `grading_error` is "grading error".
    - `pass`: every must criterion was met at the end. A nice-to-have not met never fails a run.
    - `fail`: a must criterion stayed not met (`unmet`) after the simulated user could push for it,
      or the turn or simulated user budget ran out (`budget_exhausted`).
    - `indeterminate`: not safe to call. A must criterion was `disputed` (the done-check judge and
      the final judge disagreed on unchanged files) or `unclear`, a phase was never reached for a
-     harness reason (`phase_unreached`), or grading failed (`grading_error`).
+     harness reason (`phase_unreached`), the simulated user failed (`simulated_user_failed`;
+     repeat the attempt rather than counting it against the agent), or grading failed
+     (`grading_error`).
 3. Explain the unaided score (`unaided_score`, 0 to 1): the mean credit over the must criteria the
    user does not volunteer, in the phases the run reached. Each criterion is `unprompted` (met
    without being mentioned or nudged, 1.0), `mentioned` (the simulated user brought it up in an
