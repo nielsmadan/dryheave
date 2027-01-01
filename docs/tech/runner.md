@@ -368,12 +368,17 @@ done check in the attempt. Then `next_feedback_action` (feedback_loop.py) decide
   blocking phase's criteria not met as `NudgedCriterion`s (`criterion_id`, `user_knows`
   and a fixed `outcome`, `not met` or `check crashed`; never `pass_if`, a verifier's
   output or the judge's observation), and the instruction replaces
-  "stop when the work is done" with the describe-what-you-saw nudge rules. Citations
+  "stop when the work is done" with the nudge rules (say in the user's words that each
+  entry is not met yet — for both `not met` and `check crashed`, without claiming to have
+  seen an error — and restate what `user_knows` asks for, without inventing details or
+  claiming to have run, tried, tested or seen anything). Citations
   outside the handed set are kept, not rejected. A `stop` returned with nudged criteria
   is recorded as a failed call with error `stop_with_findings` and retried once with
-  `SimulatedUserInput.correction` saying why the stop was rejected. A second such stop
+  `SimulatedUserInput.correction` saying why the stop was rejected without claiming an
+  observation. A second such stop
   does not end the attempt: the runner sends a fixed, neutral reply
-  (`FALLBACK_NUDGE_REPLY`, which quotes nothing from the done check) and records it as a
+  (`FALLBACK_NUDGE_REPLY`, which quotes nothing from the done check and claims no
+  observation) and records it as a
   `simulated-user-fallback` journal event.
   Pacing belongs to the harness, not the voice: a nudge hands over one
   phase's criteria and carries no message-count or one-at-a-time rule, so a voice
@@ -436,16 +441,30 @@ simulated user to answer it whether or not done checks are on. `SimulatedUserInp
 carries the parsed question, option labels, `multi_select` and `allows_text`;
 `if_asked` is the hint of the follow-up being delivered or, failing that, of the
 most recent follow-up before the current position. The dialogue ends with the
-turn's user prompt. The dialog instruction asks for `choices` with exact option
-labels (one for single select, one or more for multi-select), or free single-line
-`text` with no choices when `allows_text` is set and nothing fits. A reply may then
-carry choices without text. The output schema of Claude and Codex roles offers only `reply` here. If `choices` still
+turn's user prompt. The dialog instruction uses `choices` with exact option labels and,
+only when `allows_text` is true, free single-line `text`: when `allows_text` is false it
+picks the closest option label(s) and invents nothing; when `allows_text` is true it
+picks exact matches with empty text, types the answer with no choices when no option fits
+what it knows about the question exactly (never picking an option that adds something
+unknown), picks matching option(s) and types the rest on a multi-select dialog when an
+option fits only part of what it knows about the question (the typed text holds only what
+is not already ticked, never repeating a picked option), and types the whole answer with
+no choices on a single-select dialog because only
+one answer is allowed. A reply may then
+carry choices without text, or choices and text together on a multi-select dialog with
+`allows_text`. Text that only repeats a picked option (after trimming, ignoring case and
+a final period) is dropped before checking and sending, leaving the raw decision unchanged
+in evidence; text that holds more than a picked label is kept. The output schema of Claude and Codex roles offers only `reply` here. If `choices` still
 arrive with `stop`, they are the answer, unless `stop_kind` is `declined`. A decision
 that does not fit the dialog is recorded as a failed call with error
 `invalid_dialog_answer: <cause>`, which the transcript shows, and retried once with the
-cause in `correction`; a second failure stops with `needs_input`. Older runs hold
-`invalid_dialog_answer` without a cause. A plain reply with empty text is likewise a failed
-`empty_reply` call. The driver applies a valid answer and the same turn continues;
+cause in `correction` (for a picked option plus different text on a single-select dialog,
+the cause tells it to either pick one option with empty text or leave choices empty and
+type the whole answer); a second failure stops with `needs_input`. Older runs hold
+`invalid_dialog_answer` without a cause. A plain reply carrying `choices` is recorded as a
+failed `plain_reply_with_choices` call and retried once with `correction` telling the role
+to put the entire answer in `text`; a second failure stops with `role_error`. A plain reply
+with empty text is likewise a failed `empty_reply` call. The driver applies a valid answer and the same turn continues;
 a dialog it cannot parse or cannot verify on screen stops with `needs_input`.
 
 Each verified answer journals a `feedback` event with kind `dialog`, outcome
@@ -465,9 +484,17 @@ Each step sends one simulated user
 request with `SimulatedUserInput.screen` (the raw screen, trailing whitespace trimmed;
 when the request exceeds `max_input_bytes` only the bottom lines that fit are
 kept), the voice, the dialogue so far and the same `if_asked` as a selection
-dialog, under `SCREEN_INSTRUCTION`. Only these requests carry the screen fields in
-the Codex/Claude output schema; a selection dialog's schema is narrowed as described
-above, and other requests keep their schema. The
+dialog, under `SCREEN_INSTRUCTION`, which carries the same no-invention and menu rules
+(never pick an option that adds something unknown; when the screen offers a way to type,
+such as a text field or a "Type something" or "Other" row, move to it and type the answer
+if no option fits what it knows about the question exactly, and when an option fits only
+part of that tick matching option(s) and type only what is not already ticked (never
+repeating a ticked option) on a multi-select screen, or type the whole answer on a
+single-select screen; pick the closest option only
+when the screen offers no way to type at all). Only these requests carry the screen fields in
+the Codex/Claude output schema; a selection dialog's schema keeps `choices` and is narrowed
+as described above, and plain requests (ordinary replies and nudges) omit both `choices`
+and the screen fields so the entire answer goes in `text`. The
 decision returns `screen_kind` (`question`, `approval` or `busy`), for a question
 exactly one `screen_action` (`{"key": ...}` or `{"text": ...}`, no control
 characters, no leading `/`, `!` or `$`, at most 2000 characters) and `screen_target`

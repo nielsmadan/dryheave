@@ -13,7 +13,8 @@ the simulated user, the done-check judge, the final judge and the metrics all sh
 - A criterion belongs to an ordered `[[phase]]`. `must = true` gates pass/fail; a
   nice-to-have (`must = false`) is graded and nudged but never gates. Background
   the simulated user may mention lives in `[user] background` and is never graded.
-- A criterion carries `user_knows` (what the user knows; the simulated user sees it) and
+- A criterion carries `user_knows` (what the user knows; the simulated user sees it;
+  for a must criterion it must contain everything its `pass_if` or verifier requires) and
   either `pass_if` (the precise pass condition; only the done-check judge and the
   final judge see it, so it can be strict without leaking into the conversation) or
   a deterministic `verifier` that replaces the judge for that criterion.
@@ -31,8 +32,10 @@ The runner nudges the earliest phase with a must criterion not met, so a regress
 in an earlier phase is repaired before later work, and a follow-up is delivered
 only once no phase up to its own phase blocks. The simulated user is handed each not-met
 criterion's id, `user_knows` and a fixed category (`not met` or `check crashed`),
-never `pass_if`, a verifier's output or the judge's observation, and describes the
-problem in the user's words. Every nudge is journaled as a `nudge` event with the
+never `pass_if`, a verifier's output or the judge's observation, and says in the user's
+words that it is not met yet (for both `not met` and `check crashed`, without claiming to
+have seen an error) and restates what `user_knows` asks for, without inventing details or
+claiming to have run, tried, tested or seen anything. Every nudge is journaled as a `nudge` event with the
 handed set and whether the agent's terminal accepted the submission. Pacing is the
 harness's job: nothing in a voice asks for one criterion at a time.
 

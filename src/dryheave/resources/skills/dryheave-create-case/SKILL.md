@@ -21,7 +21,7 @@ log folders the user names; never read auth files or credential stores.
 An agent fails a run only when it cannot do the task at all within its budget. Nothing minor fails.
 - `must = true` is for what the user would refuse to accept the work without. Every `must` has
   `user_knows`, so the simulated user can always push for it; a fail means it was still not met after
-  that.
+  that. Everything the criterion's `pass_if` or verifier requires must be stated in its `user_knows`.
 - Grader-only detail (implementation choices, edge cases the user never stated) is never `must`:
   make it a nice-to-have (`must` left false) or an `[after_the_run]` criterion.
 - `pass_if` on a `must` checks the observable outcome, leniently. Implementation detail belongs
@@ -166,6 +166,14 @@ Edge cases the user never stated are nice-to-haves unless the user says they are
 Run `dryheave case check cases/NAME --json`. It checks the folder, the source range, the starting
 snapshot, rubric files and every verifier and metric command without running them. Fix what it
 names; never silence a check just to pass.
+
+Then check every `must = true` criterion for gaps before red/green and approval: list each
+condition in `pass_if` (or every assertion in its verifier under `graders/`) and compare it to that
+criterion's `user_knows`. Because the simulated user never sees `pass_if` or the verifier and
+invents nothing, report every gap (criterion id and missing condition) so the author can add it to
+`user_knows`, drop it from the check, or split it into a nice-to-have / `[after_the_run]` criterion.
+Example: `user_knows = "Use a comma after Hello."` with `pass_if = "Returns 'Hello, Ada' with a
+comma and no trailing period."` leaves `no trailing period` as a gap to settle first.
 
 ### 4. Red/green check
 
