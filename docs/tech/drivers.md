@@ -460,7 +460,10 @@ stays unresolved, because that agent may still run.
 
 At a lifetime or artifact limit, or when process tracking fails, dryheave asks the child to
 end with SIGTERM, so the recording and trace are still finished, and then stops whatever is
-left.
+left. `DriverSession.extend_deadline(seconds)` moves both the driver and terminal deadlines so
+excluded wall time does not shorten the terminal's lifetime; lifetime expiry raises
+`TerminalTimeoutError` so the runner reports `timeout`, distinct from artifact or process
+`LimitError` failures.
 The child's identity is `LaunchObservation.daemon`, the field that held the tui-test
 daemon in earlier runs.
 

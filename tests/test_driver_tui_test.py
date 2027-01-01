@@ -10,7 +10,7 @@ import psutil
 import pytest
 
 from conftest import wait_until
-from dryheave.drivers.base import DeliveryUncertain, TransportError
+from dryheave.drivers.base import DeliveryUncertain, TerminalTimeoutError, TransportError
 from dryheave.drivers.models import DriverLimits, ProcessIdentity
 from dryheave.drivers.terminal_link import Reply
 from dryheave.drivers.terminal_protocol import LAUNCHING_MARKER
@@ -182,16 +182,83 @@ def outgrow(transport):
     (transport.runtime / "recording").write_text("too much")
 
 
-@pytest.mark.parametrize("exceed", [expire, outgrow])
-def test_watchdog_stops_known_processes_without_caller_polling(tmp_path, exceed):
+@pytest.mark.parametrize(
+    ("exceed", "expected_error", "timed_out"),
+    [
+        (expire, "Terminal lifetime limit exceeded.", True),
+        (outgrow, "Terminal artifact or process limit exceeded.", False),
+    ],
+    ids=["lifetime", "artifact"],
+)
+def test_watchdog_stops_known_processes_without_caller_polling(
+    tmp_path, exceed, expected_error, timed_out
+):
     limits = DriverLimits(max_artifact_bytes=5, poll_seconds=0.01, cleanup_seconds=0.1)
     with terminal(tmp_path, limits=limits) as transport:
         exceed(transport)
         transport.watchdog.join(timeout=5)
-        assert transport.watchdog_error == "Terminal artifact or lifetime limit exceeded."
+        assert transport.watchdog_error == expected_error
+        assert transport.watchdog_timed_out is timed_out
         assert transport.owner.stopping.is_set()
         assert transport.link.requests == [("terminate",)]
         assert transport.link.stopped_before_exit == [False]
+        if timed_out:
+            with pytest.raises(TerminalTimeoutError, match="lifetime"):
+                transport.state()
+        else:
+            with pytest.raises(LimitError, match="artifact") as info:
+                transport.state()
+            assert not isinstance(info.value, TerminalTimeoutError)
+
+
+def test_extend_deadline_keeps_terminal_alive_until_extended_limit(tmp_path, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr("dryheave.drivers.tui_test.time.monotonic", lambda: now[0])
+    limits = DriverLimits(duration_seconds=10, poll_seconds=0.01, cleanup_seconds=0.1)
+    with terminal(tmp_path, answered(text="ok", exited=None), limits=limits) as transport:
+        transport.extend_deadline(5.0)
+        now[0] = 112.0
+        assert transport.state().text == "ok"
+        now[0] = 115.0
+        with pytest.raises(TerminalTimeoutError, match="lifetime"):
+            transport.state()
+
+
+@pytest.mark.parametrize("action", ["enter", "press", "paste", "clear_line"])
+def test_watchdog_timeout_during_call_raises_terminal_timeout(tmp_path, action):
+    class TimedOutLink(Link):
+        def request(self, request, *, seconds):
+            transport.watchdog_timed_out = True
+            transport.watchdog_error = "Terminal lifetime limit exceeded."
+            return Reply("ended")
+
+    with terminal(tmp_path) as transport:
+        link = TimedOutLink()
+        link.owner = transport.owner
+        transport.link = link
+        with pytest.raises(TerminalTimeoutError, match="lifetime"):
+            if action == "enter":
+                transport.enter()
+            elif action == "press":
+                transport.press("Enter")
+            elif action == "paste":
+                transport.paste("hello")
+            else:
+                transport.clear_line()
+
+
+def test_artifact_limit_during_enter_is_delivery_uncertain(tmp_path):
+    class ArtifactLimitLink(Link):
+        def request(self, request, *, seconds):
+            transport.watchdog_error = "Terminal artifact or process limit exceeded."
+            return Reply("ended")
+
+    with terminal(tmp_path) as transport:
+        link = ArtifactLimitLink()
+        link.owner = transport.owner
+        transport.link = link
+        with pytest.raises(DeliveryUncertain, match="Enter delivery"):
+            transport.enter()
 
 
 @pytest.mark.parametrize(

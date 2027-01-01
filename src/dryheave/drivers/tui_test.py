@@ -14,7 +14,7 @@ from pydantic import JsonValue
 
 from dryheave.constants import MAX_RUNTIME_PATH_BYTES
 from dryheave.drivers.artifacts import ArtifactWriter
-from dryheave.drivers.base import DeliveryUncertain, TransportError
+from dryheave.drivers.base import DeliveryUncertain, TerminalTimeoutError, TransportError
 from dryheave.drivers.models import (
     CleanupReport,
     DriverLimits,
@@ -72,6 +72,7 @@ class TuiTestTerminal:
         )
         self.calls = 0
         self.owner_pid = os.getpid()
+        self.deadline_lock = threading.Lock()
         self.deadline = time.monotonic() + self.limits.duration_seconds
         self.shared: set[ProcessIdentity] = set()
         self.hung = False
@@ -81,6 +82,7 @@ class TuiTestTerminal:
         self.closed: CleanupReport | None = None
         self.watchdog_stop = threading.Event()
         self.watchdog_error: str | None = None
+        self.watchdog_timed_out = False
         self.watchdog = threading.Thread(target=self._watch, daemon=True)
         self.watchdog.start()
 
@@ -95,15 +97,27 @@ class TuiTestTerminal:
     ) -> None:
         self.close()
 
+    def extend_deadline(self, seconds: float) -> None:
+        if not seconds:
+            return
+        with self.deadline_lock:
+            self.deadline += seconds
+
+    def _deadline(self) -> float:
+        with self.deadline_lock:
+            return self.deadline
+
     def _check(self) -> None:
         if os.getpid() != self.owner_pid:
             raise TransportError("Terminal operations require their original persistent owner.")
         if self.closed is not None:
             raise TransportError("Terminal is closed.")
         if self.watchdog_error is not None:
+            if self.watchdog_timed_out:
+                raise TerminalTimeoutError(self.watchdog_error)
             raise LimitError(self.watchdog_error)
-        if time.monotonic() >= self.deadline:
-            raise LimitError("Terminal lifetime exceeded.")
+        if time.monotonic() >= self._deadline():
+            raise TerminalTimeoutError("Terminal lifetime limit exceeded.")
 
     def _call(self, request: Request, *, allowance: float = 0) -> dict[str, JsonValue]:
         if self.link is None:
@@ -112,7 +126,7 @@ class TuiTestTerminal:
         self.calls += 1
         if self.calls > self.limits.max_polls:
             raise LimitError("Terminal command count exceeded its polling limit.")
-        seconds = min(self.limits.command_seconds + allowance, self.deadline - time.monotonic())
+        seconds = min(self.limits.command_seconds + allowance, self._deadline() - time.monotonic())
         reply = self.link.request(request, seconds=seconds)
         self.artifacts.record(
             "command",
@@ -120,6 +134,12 @@ class TuiTestTerminal:
         )
         if reply.outcome == "answered":
             return reply.data
+        if self.watchdog_error is not None:
+            if self.watchdog_timed_out:
+                raise TerminalTimeoutError(self.watchdog_error)
+            raise LimitError(self.watchdog_error)
+        if self.watchdog_timed_out or time.monotonic() >= self._deadline():
+            raise TerminalTimeoutError("Terminal lifetime limit exceeded.")
         if reply.outcome == "refused":
             raise TransportError(
                 "Terminal rejected the requested operation; see retained command evidence."
@@ -253,6 +273,8 @@ class TuiTestTerminal:
     def clear_line(self) -> None:
         try:
             self._call(Press(key="Ctrl+U"))
+        except TerminalTimeoutError:
+            raise
         except (TransportError, InputError, OSError) as error:
             raise DeliveryUncertain(
                 "Clear-line delivery needs native-log reconciliation."
@@ -261,6 +283,8 @@ class TuiTestTerminal:
     def enter(self) -> None:
         try:
             self._call(Press(key="Enter"))
+        except TerminalTimeoutError:
+            raise
         except (TransportError, InputError, OSError) as error:
             raise DeliveryUncertain("Enter delivery needs native-log reconciliation.") from error
 
@@ -269,6 +293,8 @@ class TuiTestTerminal:
             raise InputError("Terminal key is not an allowed dialog key.")
         try:
             self._call(Press(key=key))
+        except TerminalTimeoutError:
+            raise
         except (TransportError, InputError, OSError) as error:
             raise DeliveryUncertain(
                 "Dialog key delivery needs native-log reconciliation."
@@ -280,8 +306,16 @@ class TuiTestTerminal:
                 exceeded = self._artifact_size() > self.limits.max_artifact_bytes
             except (OSError, LimitError):
                 exceeded = True
-            if exceeded or time.monotonic() >= self.deadline or self.owner.errors:
-                self.watchdog_error = "Terminal artifact or lifetime limit exceeded."
+            timed_out = (
+                not exceeded and not self.owner.errors and time.monotonic() >= self._deadline()
+            )
+            if exceeded or self.owner.errors or timed_out:
+                self.watchdog_timed_out = timed_out
+                self.watchdog_error = (
+                    "Terminal lifetime limit exceeded."
+                    if timed_out
+                    else "Terminal artifact or process limit exceeded."
+                )
                 if self.link is not None:
                     self.link.terminate()
                     self.hung = self.link.wait_exit(within=self.exit_seconds) is None
