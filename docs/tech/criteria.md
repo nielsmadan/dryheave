@@ -33,8 +33,9 @@ in an earlier phase is repaired before later work, and a follow-up is delivered
 only once no phase up to its own phase blocks. The simulated user is handed each not-met
 criterion's id, `user_knows` and a fixed category (`not met` or `check crashed`),
 never `pass_if`, a verifier's output or the judge's observation, and says in the user's
-words that it is not met yet (for both `not met` and `check crashed`, without claiming to
-have seen an error) and restates what `user_knows` asks for, without inventing details or
+words that the result does not match what the user wants yet (for both `not met` and
+`check crashed`, without claiming to have seen an error) and repeats what `user_knows` asks
+for as a wish, never as a finding about the result, without inventing details or
 claiming to have run, tried, tested or seen anything. Every nudge is journaled as a `nudge` event with the
 handed set and whether the agent's terminal accepted the submission. Pacing is the
 harness's job: nothing in a voice asks for one criterion at a time.

@@ -170,12 +170,12 @@ def test_nudges_shrink_to_fit_the_simulated_user_input_bound(store, benchmark):
     dialogue = (DialogueMessage(role="assistant", text="Done."),)
     nudges = (NudgedCriterion(criterion_id="greeting", user_knows="x" * 4000, outcome="not met"),)
     oversized = simulated_user_projection(frozen.case, voice, dialogue, 17, nudges=nudges)
-    assert len(canonical_json(oversized)) > 3000
-    recipe = RoleRecipe(budget=RoleBudget(max_input_bytes=3000))
+    assert len(canonical_json(oversized)) > 4000
+    recipe = RoleRecipe(budget=RoleBudget(max_input_bytes=4000))
     fitted = simulated_user_projection(
         frozen.case, voice, dialogue, 17, recipe=recipe, nudges=nudges
     )
-    assert len(canonical_json(fitted)) <= 3000
+    assert len(canonical_json(fitted)) <= 4000
     assert (fitted.nudges[0].criterion_id, fitted.nudges[0].outcome) == ("greeting", "not met")
     assert fitted.nudges[0].user_knows.startswith("x")
     assert len(fitted.nudges[0].user_knows) < 4000

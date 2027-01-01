@@ -554,7 +554,8 @@ blocker means `nudge`, and no blocker with no pending follow-up means `complete`
 nudge, the simulated user is handed that phase's criteria not met (must and nice-to-have) as
 `criterion_id`, `user_knows` and a fixed category (`not met` or `check crashed`),
 never `pass_if` or the judge's observation, and asked to say in the user's own words
-that it is not met yet and restate what `user_knows` asks for, without inventing details
+that the result does not match what the user wants yet and repeat what `user_knows` asks for as a
+wish (never as a finding about the result), without inventing details
 or claiming to have run, tried, tested or seen anything. The run journals a `nudge` event with the handed set and
 whether the agent's terminal accepted the nudge turn (`accepted: false`
 still credits the criteria as nudged); a fallback reply is journaled the same way
