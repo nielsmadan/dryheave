@@ -3133,6 +3133,257 @@ def test_a_plain_reply_with_choices_is_retried_with_correction(store, benchmark)
     assert retried["correction"] == PLAIN_CHOICES_CORRECTION
 
 
+def codex_dialog_draft(store, draft, script_path, answers):
+    import sys
+
+    from dryheave.bench_models import VariantSpec
+    from dryheave.models import CommandSpec
+    from dryheave.role_models import RoleBudget, RoleRecipe
+
+    state_file = script_path.parent / "state.json"
+    state_file.write_text(json.dumps({"index": 0, "answers": answers}))
+    script_path.write_text(
+        f"""import json, pathlib, sys
+if sys.argv[-1] == "--version":
+    print("codex-cli 0.153.4")
+    raise SystemExit(0)
+req = json.load(sys.stdin)
+state_path = pathlib.Path({str(state_file)!r})
+state = json.loads(state_path.read_text())
+answer = state["answers"][state["index"]]
+state["index"] += 1
+state_path.write_text(json.dumps(state))
+pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dumps(answer))
+print(json.dumps({{"type":"turn.completed","usage":{{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}}}))
+"""
+    )
+    return draft.model_copy(
+        update={
+            "variants": (VariantSpec(name="claude", profile=claude_profile(store)),),
+            "simulated_user": RoleRecipe(
+                kind="codex",
+                isolation="trusted-native",
+                command=CommandSpec(argv=(sys.executable, str(script_path))),
+                version="0.153.4",
+                model="fixture",
+                effort="low",
+                budget=RoleBudget(max_calls=len(answers) + 1),
+            ),
+        }
+    )
+
+
+@pytest.mark.integration
+def test_codex_single_select_text_menu_runs_as_an_ordinary_turn_and_replays(
+    store, benchmark, tmp_path, monkeypatch
+):
+    from dryheave.replay import ReplayOverrides, replay_attempt
+    from dryheave.role_models import SIMULATED_USER_INSTRUCTION
+    from dryheave.transcript import AttemptMaterial, review_lanes
+
+    prompt = benchmark.fixture[0].prompt.strip()
+    answers = [
+        {"action": "reply", "text": "OAuth", "criterion_ids": [], "reason": "Matches option."},
+        {"action": "stop", "text": "", "criterion_ids": [], "reason": "Done.", "stop_kind": "done"},
+    ]
+    draft = codex_dialog_draft(store, benchmark, tmp_path / "codex.py", answers)
+    ui = ClaudeQuestionUI((AUTH,))
+    dialog_fixture(monkeypatch, {prompt: ui})
+    result = run_bench(store, create_bench(store, draft), options=FIRST_SHOT, host=HOST)
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "simulated_user_stop"
+    assert ui.answers == {0: "OAuth"}
+    asked = capture.role_calls[0]
+    blobs = store.read_blobs(result.pending_grading[0])
+    request = json.loads(blobs[f"evidence/simulated-user/{asked.call_id}/000001-request.json"])
+    assert request["instruction"] == SIMULATED_USER_INSTRUCTION
+    assert "dialog" not in request
+    assert request["dialogue"][-1] == {
+        "role": "assistant",
+        "text": (
+            f"{AUTH.question}\n\n"
+            "- OAuth\n"
+            "- API key\n\n"
+            "Answer in your own words, and only with what you know."
+        ),
+    }
+    journal = RunStore(store.root).inspect(result.run_id)
+    lanes = review_lanes(
+        AttemptMaterial(
+            run_id=result.run_id,
+            attempt_id=capture.attempt_id,
+            events=tuple(journal.events),
+            capture=capture,
+        )
+    )
+    dialog_scene = next(item for item in lanes.behind_the_scenes if item.call_id == asked.call_id)
+    assert (dialog_scene.purpose, dialog_scene.text) == ("dialog", "OAuth")
+    replayed_dir = tmp_path / "replay"
+    codex_dialog_draft(store, benchmark, tmp_path / "codex.py", [answers[0]])
+    report = replay_attempt(
+        store,
+        result.run_id,
+        capture.attempt_id,
+        call_id=asked.call_id,
+        overrides=ReplayOverrides(),
+        out=replayed_dir,
+        inherited={},
+    )
+    assert report.calls[0].new.decision.text == "OAuth"
+    sent = json.loads(
+        (replayed_dir / asked.call_id / "simulated-user" / "000001-request.json").read_text()
+    )
+    assert sent == request
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("first_answer", "expected_cause"),
+    [
+        (
+            {
+                "action": "stop",
+                "text": "",
+                "criterion_ids": [],
+                "reason": "Done.",
+                "stop_kind": "done",
+            },
+            (
+                "it stopped without answering; the assistant is waiting for an answer to its "
+                "question, so say in text what you know or follow the unknown-answer policy"
+            ),
+        ),
+        (
+            {
+                "action": "reply",
+                "text": "",
+                "criterion_ids": [],
+                "reason": "Nothing.",
+                "stop_kind": "done",
+            },
+            (
+                "it returned no answer; the assistant is waiting for an answer to its question, "
+                "so say in text what you know or follow the unknown-answer policy"
+            ),
+        ),
+    ],
+    ids=["stop", "empty-text"],
+)
+def test_codex_single_select_text_menu_retries_stop_and_empty_text_with_correction(
+    store, benchmark, tmp_path, monkeypatch, first_answer, expected_cause
+):
+    from dryheave.role_models import CORRECTION_RULE, SIMULATED_USER_INSTRUCTION
+
+    prompt = benchmark.fixture[0].prompt.strip()
+    answers = [
+        first_answer,
+        {
+            "action": "reply",
+            "text": "Use mutual TLS",
+            "criterion_ids": [],
+            "reason": "Answering.",
+        },
+        {"action": "stop", "text": "", "criterion_ids": [], "reason": "Done.", "stop_kind": "done"},
+    ]
+    draft = codex_dialog_draft(store, benchmark, tmp_path / "codex.py", answers)
+    ui = ClaudeQuestionUI((AUTH,))
+    dialog_fixture(monkeypatch, {prompt: ui})
+    result = run_bench(store, create_bench(store, draft), options=FIRST_SHOT, host=HOST)
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "simulated_user_stop"
+    assert ui.answers == {0: "Use mutual TLS"}
+    assert [(call.status, call.error) for call in capture.role_calls[:2]] == [
+        ("failed", f"invalid_dialog_answer: {expected_cause}"),
+        ("completed", None),
+    ]
+    blobs = store.read_blobs(result.pending_grading[0])
+    first_req = json.loads(
+        blobs[f"evidence/simulated-user/{capture.role_calls[0].call_id}/000001-request.json"]
+    )
+    retried_req = json.loads(
+        blobs[f"evidence/simulated-user/{capture.role_calls[1].call_id}/000001-request.json"]
+    )
+    assert first_req["instruction"] == SIMULATED_USER_INSTRUCTION
+    assert "correction" not in first_req
+    assert retried_req["instruction"] == SIMULATED_USER_INSTRUCTION + CORRECTION_RULE
+    assert retried_req["correction"] == f"Your answer to the dialog was rejected: {expected_cause}."
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("bad_answer", "expected_cause"),
+    [
+        (
+            {
+                "action": "stop",
+                "text": "",
+                "criterion_ids": [],
+                "reason": "Done.",
+                "stop_kind": "done",
+            },
+            (
+                "it stopped without answering; the assistant is waiting for an answer to its "
+                "question, so say in text what you know or follow the unknown-answer policy"
+            ),
+        ),
+        (
+            {
+                "action": "reply",
+                "text": "",
+                "criterion_ids": [],
+                "reason": "Nothing.",
+                "stop_kind": "done",
+            },
+            (
+                "it returned no answer; the assistant is waiting for an answer to its question, "
+                "so say in text what you know or follow the unknown-answer policy"
+            ),
+        ),
+    ],
+    ids=["stop", "empty-text"],
+)
+def test_codex_single_select_text_menu_rejected_twice_ends_as_role_error(
+    store, benchmark, tmp_path, monkeypatch, bad_answer, expected_cause
+):
+    prompt = benchmark.fixture[0].prompt.strip()
+    draft = codex_dialog_draft(store, benchmark, tmp_path / "codex.py", [bad_answer, bad_answer])
+    ui = ClaudeQuestionUI((AUTH,))
+    dialog_fixture(monkeypatch, {prompt: ui})
+    result = run_bench(store, create_bench(store, draft), options=FIRST_SHOT, host=HOST)
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "role_error"
+    assert ui.answers == {}
+    assert [(call.status, call.error) for call in capture.role_calls] == [
+        ("failed", f"invalid_dialog_answer: {expected_cause}"),
+        ("failed", f"invalid_dialog_answer: {expected_cause}"),
+    ]
+
+
+@pytest.mark.integration
+def test_codex_single_select_text_menu_declined_ends_as_needs_input(
+    store, benchmark, tmp_path, monkeypatch
+):
+    prompt = benchmark.fixture[0].prompt.strip()
+    declined = {
+        "action": "stop",
+        "text": "",
+        "criterion_ids": [],
+        "reason": "Will not answer.",
+        "stop_kind": "declined",
+    }
+    draft = codex_dialog_draft(store, benchmark, tmp_path / "codex.py", [declined, declined])
+    ui = ClaudeQuestionUI((AUTH,))
+    dialog_fixture(monkeypatch, {prompt: ui})
+    result = run_bench(store, create_bench(store, draft), options=FIRST_SHOT, host=HOST)
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "needs_input"
+    assert ui.answers == {}
+    assert [(call.status, call.error) for call in capture.role_calls] == [
+        ("failed", "invalid_dialog_answer: it declined the question"),
+        ("failed", "invalid_dialog_answer: it declined the question"),
+    ]
+
+
 @pytest.mark.integration
 def test_an_answer_is_not_recorded_until_the_recorded_review_is_sent(store, benchmark, monkeypatch):
     draft = claude_draft(

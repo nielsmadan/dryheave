@@ -314,6 +314,9 @@ SIMULATED_USER_INSTRUCTION = SIMULATED_USER_PREAMBLE + STOP_WHEN_DONE + SIMULATE
 NUDGE_INSTRUCTION = SIMULATED_USER_PREAMBLE + NUDGE_RULES + SIMULATED_USER_PROTOCOL
 DIALOG_INSTRUCTION = SIMULATED_USER_PREAMBLE + DIALOG + DIALOG_PROTOCOL
 SCREEN_INSTRUCTION = SIMULATED_USER_PREAMBLE + SCREEN + SCREEN_PROTOCOL
+CORRECTION_RULE = (
+    " When correction is present it says why your previous answer was rejected; follow it."
+)
 ANSWERED_MENUS = (
     " You already answered the assistant's question menus in answered_menus, oldest first. "
     "after_user_message counts the user messages in dialogue from 1 and names the one the "

@@ -105,18 +105,22 @@ from dryheave.profile_launch import (
 from dryheave.profile_models import LiveConfigManifest
 from dryheave.repositories import materialize_repository
 from dryheave.role_calls import (
+    TEXT_DIALOG_EMPTY,
     CallContext,
     dialog_problem,
     dialog_projection,
     dialog_selection,
     invoke_role,
+    is_empty_reply,
     is_role_limit_error,
+    menu_as_turn,
     screen_answer,
     screen_projection,
     simulated_user_projection,
     with_answered_menus,
 )
 from dryheave.role_models import (
+    CORRECTION_RULE,
     AnsweredMenu,
     DialogPrompt,
     DialogueMessage,
@@ -623,11 +627,12 @@ class TrialExecution:
             screen=None,
         )
         before = {call.call_id for call in self.state.calls}
+        plain_menu = menu_as_turn(self.recipe, dialog.prompt)
         decision = self._simulated_user_turn(inherited, dialog=dialog)
         selection = (
             None
             if decision is None or dialog.prompt is None
-            else dialog_selection(dialog.prompt, decision)
+            else dialog_selection(dialog.prompt, decision, plain_menu=plain_menu)
         )
         if selection is None:
             return None
@@ -1125,15 +1130,24 @@ class TrialExecution:
             recipe=self.recipe,
             nudges=nudges,
         )
+        plain_menu = dialog is not None and menu_as_turn(self.recipe, dialog.prompt)
         if correction is not None:
             request = request.model_copy(update={"correction": correction})
+            if not nudges and (dialog is None or plain_menu):
+                request = request.model_copy(
+                    update={"instruction": request.instruction + CORRECTION_RULE}
+                )
         if dialog is not None and dialog.screen is not None:
             request = screen_projection(
                 request, dialog.screen, dialog.if_asked, self.recipe.budget.max_input_bytes
             )
         elif dialog is not None and dialog.prompt is not None:
             request = dialog_projection(
-                request, dialog.prompt, dialog.if_asked, self.recipe.budget.max_input_bytes
+                request,
+                dialog.prompt,
+                dialog.if_asked,
+                self.recipe.budget.max_input_bytes,
+                plain_menu=plain_menu,
             )
         request = with_answered_menus(
             request, self.answered_menus, self.recipe.budget.max_input_bytes
@@ -1167,7 +1181,11 @@ class TrialExecution:
         finally:
             self._replace_call(call.model_copy(update={"cleanup": context.cleanup}))
         rejection = (
-            self._rejection(call.decision, nudges, dialog) if call.status == "completed" else None
+            self._rejection(call.decision, nudges, dialog, plain_menu=plain_menu)
+            if call.status == "completed"
+            else INVALID_DIALOG_PREFIX + TEXT_DIALOG_EMPTY
+            if plain_menu and call.error == "InputError" and is_empty_reply(self.recipe, artifacts)
+            else None
         )
         if rejection is not None:
             call = call.model_copy(update={"status": "failed", "error": rejection})
@@ -1202,6 +1220,8 @@ class TrialExecution:
         decision: SimulatedUserDecision | None,
         nudges: tuple[NudgedCriterion, ...],
         dialog: DialogAsk | None,
+        *,
+        plain_menu: bool = False,
     ) -> str | None:
         if decision is None:
             return None
@@ -1210,7 +1230,7 @@ class TrialExecution:
         if dialog is not None and dialog.screen is not None:
             return None if screen_answer(decision) else INVALID_SCREEN_ANSWER
         if dialog is not None and dialog.prompt is not None:
-            problem = dialog_problem(dialog.prompt, decision)
+            problem = dialog_problem(dialog.prompt, decision, plain_menu=plain_menu)
             return None if problem is None else INVALID_DIALOG_PREFIX + problem
         if decision.action == "reply" and decision.choices:
             return PLAIN_WITH_CHOICES

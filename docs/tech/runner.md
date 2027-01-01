@@ -443,7 +443,27 @@ simulated user to answer it whether or not done checks are on. `SimulatedUserInp
 carries the parsed question, option labels, `multi_select` and `allows_text`;
 `if_asked` is the hint of the follow-up being delivered or, failing that, of the
 most recent follow-up before the current position. The dialogue ends with the
-turn's user prompt. The dialog instruction uses `choices` with exact option labels and,
+turn's user prompt. For built-in model roles (`codex`, `claude`) answering a single-select
+dialog that allows text, the request is sent as an ordinary turn (`SIMULATED_USER_INSTRUCTION`,
+no `dialog` field, plain schema without `choices`, `if_asked` and `answered_menus` kept),
+with the menu appended as the last assistant message: the question, the options as `- label`,
+and `"Answer in your own words, and only with what you know."`; when over `max_input_bytes`,
+older dialogue is dropped before truncating the question. Scripted and `json-command` roles
+keep the structured `dialog` request, `DIALOG_INSTRUCTION` and `choices`, because a model
+given the structured dialog picks an option even when it adds something the user does not
+know. On the ordinary turn, the simulated user practically always types its answer, also
+when an option fits exactly, and `dialog_selection` turns `text` into a pick only when it
+equals a single option label after trimming outer whitespace and removing one trailing
+literal `(Recommended)` from both (case, period and comma preserved; zero or multiple
+matches send the text as typed without rejecting it). A
+non-declined `stop` or empty text reply on that ordinary turn is rejected as
+`invalid_dialog_answer` and retried once with `correction` (and the correction rule
+appended only when `correction` is present); a second failure ends as `role_error`. A
+deliberate `declined` stop keeps the `"it declined the question"` cause and ends as
+`needs_input`.
+The stored request is what was sent; the transcript still marks the call `purpose="dialog"`,
+and replay re-sends that stored request unchanged. For multi-select dialogs and dialogs
+that take no text, the dialog instruction uses `choices` with exact option labels and,
 only when `allows_text` is true, free single-line `text`: when `allows_text` is false it
 picks the closest option label(s) and invents nothing; when `allows_text` is true it
 picks exact matches with empty text, types the answer with no choices when no option fits
@@ -497,8 +517,9 @@ repeating a ticked option) on a multi-select screen, or type the whole answer on
 single-select screen; pick the closest option only
 when the screen offers no way to type at all). Only these requests carry the screen fields in
 the Codex/Claude output schema; a selection dialog's schema keeps `choices` and is narrowed
-as described above, and plain requests (ordinary replies and nudges) omit both `choices`
-and the screen fields so the entire answer goes in `text`. The
+as described above, and plain requests (ordinary replies, nudges and single-select text menus sent to
+built-in model roles) omit both `choices` and the screen fields so the entire answer goes
+in `text`. The
 decision returns `screen_kind` (`question`, `approval` or `busy`), for a question
 exactly one `screen_action` (`{"key": ...}` or `{"text": ...}`, no control
 characters, no leading `/`, `!` or `$`, at most 2000 characters) and `screen_target`
