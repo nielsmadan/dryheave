@@ -17,16 +17,17 @@ import pytest
 from conftest import HOST
 from dryheave.benches import create_bench
 from dryheave.drivers.artifacts import ArtifactWriter
-from dryheave.drivers.base import TransportError
+from dryheave.drivers.base import TerminalTimeoutError, TransportError
 from dryheave.drivers.fake import FakeEventSource
-from dryheave.drivers.models import ProcessIdentity
+from dryheave.drivers.models import DriverLimits, ProcessIdentity
 from dryheave.drivers.terminal_protocol import Run
 from dryheave.drivers.tui_test import TuiTestTerminal
-from dryheave.errors import InputError
+from dryheave.errors import InputError, LimitError
 from dryheave.fixture_agent import FixtureTerminal
 from dryheave.models import AgentKind
+from dryheave.process_ownership import ProcessOwner
 from dryheave.runner import load_capture, run_bench
-from dryheave.runner_models import RunOptions
+from dryheave.runner_models import RunBudget, RunOptions
 
 
 @pytest.mark.integration
@@ -377,3 +378,129 @@ def test_a_resume_refuses_to_go_on_when_both_were_killed_before_the_agent_was_re
         with pytest.raises(InputError, match="reconciliation before another agent launch"):
             run_bench(store, resume=run_id, host=HOST)
         run.agent.kill()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (TerminalTimeoutError("Terminal lifetime limit exceeded."), ("timeout", None)),
+        (
+            LimitError("Terminal artifact or process limit exceeded."),
+            ("error", "Terminal artifact or process limit exceeded."),
+        ),
+    ],
+    ids=["lifetime", "artifact"],
+)
+def test_terminal_limit_maps_to_expected_stop_reason(
+    store, benchmark, monkeypatch, short_runtime, error, expected
+):
+    class StoppingTerminal(FixtureTerminal):
+        def __init__(self, runtime, *, limits=None):
+            super().__init__((), FakeEventSource([]), AgentKind.CODEX)
+            self.session = "fake-session"
+            self.artifacts = ArtifactWriter(runtime, 1024 * 1024)
+            self.owner = ProcessOwner()
+
+        def state(self):
+            raise error
+
+    monkeypatch.setattr("dryheave.runner_attempt.TuiTestTerminal", StoppingTerminal)
+    result = run_bench(
+        store,
+        create_bench(store, benchmark),
+        options=RunOptions(mode="native", runtime_root=str(short_runtime)),
+        host=HOST,
+    )
+    captured = load_capture(store, result.pending_grading[0])
+    expected_stop, expected_error = expected
+    assert captured.stop_reason == expected_stop
+    if expected_error is None:
+        assert captured.errors == ()
+    else:
+        assert any(expected_error in item for item in captured.errors)
+
+
+def test_done_check_longer_than_remaining_time_keeps_terminal_alive(
+    store, benchmark, monkeypatch, short_runtime
+):
+    now = [100.0]
+    monkeypatch.setattr("dryheave.drivers.tui_test.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("dryheave.drivers.session.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("dryheave.runner_attempt.time.monotonic", lambda: now[0])
+    observed = {}
+
+    class WatchedTerminal(TuiTestTerminal):
+        def __init__(self, runtime, *, limits=None):
+            super().__init__(
+                runtime,
+                limits=(limits or DriverLimits()).model_copy(
+                    update={"duration_seconds": 10.0, "poll_seconds": 0.01, "cleanup_seconds": 0.1}
+                ),
+            )
+            self.fixture = FixtureTerminal(benchmark.fixture, FakeEventSource([]), AgentKind.CODEX)
+            observed["terminal"] = self
+            observed["initial_deadline"] = self.deadline
+
+        def start(self, plan, environment):
+            return self.fixture.start(plan, environment)
+
+        def state(self):
+            self._check()
+            return self.fixture.state()
+
+        def paste(self, text):
+            self._check()
+            self.fixture.paste(text)
+
+        def enter(self):
+            self._check()
+            self.fixture.enter()
+
+        def close(self):
+            self.watchdog_stop.set()
+            self.watchdog.join(timeout=2)
+            return self.fixture.close()
+
+    def fake_check_once(self, done_check_id, inherited, private, judged, deadline):
+        now[0] += 15.0
+        time.sleep(0.05)
+        observed["watchdog_error_during_check"] = observed["terminal"].watchdog_error
+        from dryheave.done_checks import DoneCheckResult
+        from dryheave.judges import DoneCheck
+
+        return (
+            DoneCheckResult(
+                check=DoneCheck(
+                    done_check_id=done_check_id,
+                    turn=self.accepted,
+                    snapshot_digest="0" * 64,
+                    input_digest="0" * 64,
+                    status="completed",
+                    judgments=(),
+                ),
+                calls=(),
+                seconds=15.0,
+            ),
+            0,
+        )
+
+    monkeypatch.setattr("dryheave.runner_attempt.TuiTestTerminal", WatchedTerminal)
+    monkeypatch.setattr("dryheave.runner_attempt.TrialExecution._check_once", fake_check_once)
+    monkeypatch.setattr(
+        "dryheave.runner_attempt.NativeLogSource",
+        lambda *_args, **_kwargs: observed["terminal"].fixture.source,
+    )
+    result = run_bench(
+        store,
+        create_bench(store, benchmark),
+        options=RunOptions(
+            mode="native",
+            runtime_root=str(short_runtime),
+            budget=RunBudget(max_done_checks=1),
+        ),
+        host=HOST,
+    )
+    captured = load_capture(store, result.pending_grading[0])
+    assert captured.stop_reason == "done_check_passed"
+    assert observed["watchdog_error_during_check"] is None
+    assert observed["terminal"].deadline == pytest.approx(observed["initial_deadline"] + 15.0)

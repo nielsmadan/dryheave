@@ -44,6 +44,7 @@ from dryheave.done_checks import (
 )
 from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.auth import RuntimeBindings
+from dryheave.drivers.base import TerminalTimeoutError
 from dryheave.drivers.dialogs import (
     awaits_screen,
     delivered_prompt,
@@ -483,6 +484,8 @@ class TrialExecution:
         except KeyboardInterrupt:
             self.cancelled.set()
             self.update(stop_reason="cancelled")
+        except TerminalTimeoutError:
+            self.update(stop_reason="cancelled" if self.cancelled.is_set() else "timeout")
         except (DryheaveError, OSError, psutil.Error) as error:
             self.errors.append(describe_error(error))
             self.update(stop_reason="cancelled" if self.cancelled.is_set() else "error")
@@ -916,31 +919,38 @@ class TrialExecution:
             },
         )
         started = time.monotonic()
-        deadline = started + max(
-            DONE_CHECK_SECONDS,
-            self.done_check_judge.budget.total_seconds if self.done_check_judge else 0,
+        provisional = float(
+            max(
+                DONE_CHECK_SECONDS,
+                self.done_check_judge.budget.total_seconds if self.done_check_judge else 0,
+            )
         )
+        deadline = started + provisional
+        if self.driver is not None:
+            self.driver.extend_deadline(provisional)
         calls: list[RoleCall] = []
         judged = 0
         seconds = 0.0
         result: DoneCheckResult | None = None
-        for index in range(DONE_CHECK_ATTEMPTS):
-            observed = self._observed_events()
-            attempt, made = self._check_once(
-                done_check_id, inherited, privates[index], judged, deadline
-            )
-            judged += made
-            calls.extend(attempt.calls)
-            seconds += attempt.seconds
-            if self._observed_events() == observed:
-                result = attempt
-                break
+        try:
+            for index in range(DONE_CHECK_ATTEMPTS):
+                observed = self._observed_events()
+                attempt, made = self._check_once(
+                    done_check_id, inherited, privates[index], judged, deadline
+                )
+                judged += made
+                calls.extend(attempt.calls)
+                seconds += attempt.seconds
+                if self._observed_events() == observed:
+                    result = attempt
+                    break
+        finally:
+            self._exclude(time.monotonic() - started, provisional=provisional)
         if result is None:
             result = DoneCheckResult(
                 check=self._unavailable(done_check_id, "events_arrived"), calls=(), seconds=0
             )
         result = result.model_copy(update={"calls": tuple(calls), "seconds": seconds})
-        self._exclude(time.monotonic() - started)
         check = result.check
         self.journal.record(self.state, DONE_CHECK_EVENT, check.model_dump(mode="json"))
         verdicts = {item.criterion_id: item.verdict for item in check.judgments}
@@ -976,11 +986,12 @@ class TrialExecution:
             error=error,
         )
 
-    def _exclude(self, seconds: float) -> None:
-        self.done_check_seconds += seconds
-        self.deadline += seconds
+    def _exclude(self, seconds: float, *, provisional: float = 0.0) -> None:
+        elapsed = max(0.0, seconds)
+        self.done_check_seconds += elapsed
+        self.deadline += elapsed
         if self.driver is not None:
-            self.driver.extend_deadline(seconds)
+            self.driver.extend_deadline(elapsed - provisional)
 
     def _check_once(
         self,

@@ -156,7 +156,8 @@ class DriverSession:
             raise
 
     def extend_deadline(self, seconds: float) -> None:
-        self.deadline += max(0.0, seconds)
+        self.deadline += seconds
+        self.terminal.extend_deadline(seconds)
 
     def _ingest(self) -> None:
         for event in self.source.poll():

@@ -8,7 +8,7 @@ from dryheave.drivers.models import (
     NativeEvent,
     Screen,
 )
-from dryheave.errors import DryheaveError
+from dryheave.errors import DryheaveError, LimitError
 from dryheave.profile_models import LaunchPlan
 
 
@@ -20,6 +20,10 @@ class DeliveryUncertain(TransportError):
     code = "delivery_uncertain"
 
 
+class TerminalTimeoutError(LimitError):
+    code = "terminal_timeout"
+
+
 class Terminal(Protocol):
     def start(self, plan: LaunchPlan, environment: Mapping[str, str]) -> LaunchObservation: ...
     def state(self) -> Screen: ...
@@ -27,6 +31,7 @@ class Terminal(Protocol):
     def enter(self) -> None: ...
     def press(self, key: str) -> None: ...
     def clear_line(self) -> None: ...
+    def extend_deadline(self, seconds: float) -> None: ...
     def close(self) -> CleanupReport: ...
 
 

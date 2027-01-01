@@ -1517,6 +1517,20 @@ def test_dialog_answer_past_the_deadline_stops_as_a_timeout(tmp_path, driver_pla
         assert terminal.keys == ["Down"]
 
 
+def test_extend_deadline_forwards_to_terminal(tmp_path):
+    terminal = FakeTerminal([])
+    session = DriverSession(
+        terminal,
+        FakeEventSource([]),
+        ArtifactWriter(tmp_path / "artifacts", 1024 * 1024),
+        agent=AgentKind.CODEX,
+    )
+    before = session.deadline
+    session.extend_deadline(12.5)
+    assert session.deadline == pytest.approx(before + 12.5)
+    assert terminal.extended == pytest.approx(12.5)
+
+
 def test_questions_are_answered_one_at_a_time_then_the_review_is_submitted(tmp_path, driver_plan):
     ui = ClaudeQuestionUI((AUTH, STORE))
     session, terminal = asking_session(tmp_path, driver_plan, ui)

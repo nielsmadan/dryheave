@@ -392,8 +392,10 @@ arrived meanwhile, the done check reruns once and is then unavailable. The done-
 judge's transcript comes from the driver's native events so far, falling back to the
 dialogue. An unavailable done check stops with `done_check_unavailable`, unless the
 run was cancelled (`cancelled`). Done-check wall time does not count against the
-agent: the agent deadline and the driver deadline move by it and
-`agent_seconds` excludes it. A done check has its own deadline of
+agent: the agent deadline, driver deadline and terminal deadline move by it and
+`agent_seconds` excludes it. Reaching the agent, driver or terminal lifetime limit
+stops the attempt as `timeout`, while artifact or process limits still stop as `error`.
+A done check has its own deadline of
 `max(600 s, done-check judge total_seconds)`.
 
 Simulated user budgets, elapsed time and call indexes count only `role: "simulated_user"`

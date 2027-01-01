@@ -28,6 +28,7 @@ class FakeTerminal:
         self.enters = 0
         self.clears = 0
         self.keys: list[str] = []
+        self.extended = 0.0
         self.closed = False
         self.plan: LaunchPlan | None = None
 
@@ -65,6 +66,9 @@ class FakeTerminal:
 
     def clear_line(self) -> None:
         self.clears += 1
+
+    def extend_deadline(self, seconds: float) -> None:
+        self.extended += seconds
 
     def close(self) -> CleanupReport:
         self.closed = True
