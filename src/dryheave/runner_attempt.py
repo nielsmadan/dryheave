@@ -146,10 +146,11 @@ DONE_CHECK_ATTEMPTS = 2
 DONE_CHECK_SECONDS = 600
 STOP_WITH_FINDINGS = "stop_with_findings"
 STOP_CORRECTION = (
-    "You answered stop, but what nudges lists is still not met. Do not stop: tell the "
-    "assistant, in this user's words, that it is not met yet and restate what nudges asks "
-    "for, without adding wishes or details and without claiming to have run, tried, tested "
-    "or seen anything."
+    "You answered stop, but the result does not match what nudges asks for yet. Do not stop: "
+    "tell the assistant, in this user's words, that it does not match what you want yet and "
+    "say again what nudges asks for, as a wish and never as a finding about the result, "
+    "without adding wishes or details and without claiming to have run, tried, tested or seen "
+    "anything."
 )
 FALLBACK_NUDGE_REPLY = "It still doesn't match what I described."
 FALLBACK_DECISION = SimulatedUserDecision(

@@ -368,10 +368,11 @@ done check in the attempt. Then `next_feedback_action` (feedback_loop.py) decide
   blocking phase's criteria not met as `NudgedCriterion`s (`criterion_id`, `user_knows`
   and a fixed `outcome`, `not met` or `check crashed`; never `pass_if`, a verifier's
   output or the judge's observation), and the instruction replaces
-  "stop when the work is done" with the nudge rules (say in the user's words that each
-  entry is not met yet — for both `not met` and `check crashed`, without claiming to have
-  seen an error — and restate what `user_knows` asks for, without inventing details or
-  claiming to have run, tried, tested or seen anything). Citations
+  "stop when the work is done" with the nudge rules (say in the user's words that the result
+  does not match what the user wants yet — for both `not met` and `check crashed`, without
+  claiming to have seen an error — and repeat what `user_knows` asks for as a wish, never as a
+  finding about the result, without inventing details or claiming to have run, tried, tested or
+  seen anything). Citations
   outside the handed set are kept, not rejected. A `stop` returned with nudged criteria
   is recorded as a failed call with error `stop_with_findings` and retried once with
   `SimulatedUserInput.correction` saying why the stop was rejected without claiming an
