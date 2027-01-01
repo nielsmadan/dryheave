@@ -135,10 +135,13 @@ class ClaudeAdapter:
         parent_turn = self._parent_turn(record, parent_id)
         local_output = self._local_output(record, message)
         notification = self._notification(record, message)
+        sidechain_notification = self._sidechain_notification(record, message)
         if local_output is not None:
             events.extend(self._handle_local_output(record, local_output, native_id, parent_turn))
         elif notification is not None:
             events.extend(self._handle_notification(record, notification, native_id, parent_turn))
+        elif sidechain_notification is not None:
+            events.extend(self._handle_sidechain_notification(record, sidechain_notification))
         elif self._human(record, message):
             events.extend(self._handle_human(record, message, native_id))
         elif message.get("role") in {"assistant", "user"}:
@@ -297,6 +300,32 @@ class ClaudeAdapter:
         notifies = mapping(record.get("origin")).get("kind") == "task-notification"
         return text if notifies or text.lstrip().startswith("<task-notification>") else None
 
+    @staticmethod
+    def _sidechain_notification(
+        record: dict[str, JsonValue], message: dict[str, JsonValue]
+    ) -> str | None:
+        if message.get("role") != "user" or record.get("isSidechain") is not True:
+            return None
+        text = text_content(message.get("content"))
+        notifies = mapping(record.get("origin")).get("kind") == "task-notification"
+        return (
+            text
+            if notifies
+            or text.lstrip().startswith("<task-notification>")
+            or (record.get("isMeta") is True and "<task-notification>" in text)
+            else None
+        )
+
+    def _handle_sidechain_notification(
+        self, record: dict[str, JsonValue], text: str
+    ) -> list[NativeEvent]:
+        owners = self._finish_tasks(sorted(_notified_tasks(text, self.launches)))
+        return [
+            self._finished_event(record, str(task), transcript_only=True)
+            for task, owner in owners
+            if owner is not None and owner.limit_seconds is not None
+        ]
+
     def _sidechain_prompt(
         self, record: dict[str, JsonValue], message: dict[str, JsonValue]
     ) -> NativeEvent | None:
@@ -307,6 +336,7 @@ class ClaudeAdapter:
             or record.get("isMeta") is True
             or record.get("isCompactSummary") is True
             or record.get("isVisibleInTranscriptOnly") is True
+            or self._sidechain_notification(record, message) is not None
         ):
             return None
         content = message.get("content")

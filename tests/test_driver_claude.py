@@ -1100,3 +1100,80 @@ def test_sidechain_emits_prompt_digest_only_for_first_user_text_message():
         }
     )
     assert [event for event in second if "agent_prompt_sha256" in event.data] == []
+
+
+def test_sidechain_terminal_notification_finishes_moved_command_without_touching_turn():
+    adapter = ClaudeAdapter()
+    adapter.feed(
+        {
+            "type": "user",
+            "uuid": "s1",
+            "sessionId": "root",
+            "agentId": "sub-1",
+            "isSidechain": True,
+            "message": {"role": "user", "content": "Run slow test."},
+        }
+    )
+    for record in moved_bash_launch("b-sub", parent="s1", uuid="s-moved"):
+        adapter.feed({**record, "agentId": "sub-1", "isSidechain": True})
+    events = adapter.feed(
+        {
+            "type": "user",
+            "uuid": "s-note",
+            "parentUuid": "s-moved-result",
+            "sessionId": "root",
+            "agentId": "sub-1",
+            "isSidechain": True,
+            "isMeta": True,
+            "origin": {"kind": "task-notification"},
+            "message": {
+                "role": "user",
+                "content": (
+                    "[SYSTEM NOTIFICATION - NOT USER INPUT]\n\n"
+                    "<task-notification>\n"
+                    "<task-id>b-sub</task-id>\n"
+                    "<tool-use-id>use-b-sub</tool-use-id>\n"
+                    "<status>completed</status>\n"
+                    "</task-notification>"
+                ),
+            },
+        }
+    )
+    assert [(event.kind, event.thread_id, event.data) for event in events] == [
+        (
+            "metadata",
+            "sub-1",
+            {
+                "background_task_id": "b-sub",
+                "background_task_state": "finished",
+                "transcript_only": True,
+            },
+        )
+    ]
+    assert adapter.background == {}
+    assert adapter.turn_id is None
+    assert (
+        adapter.feed({"type": "queue-operation", "operation": "enqueue", "sessionId": "root"}) == ()
+    )
+    assert (
+        adapter.feed({"type": "queue-operation", "operation": "remove", "sessionId": "root"}) == ()
+    )
+
+
+def test_sidechain_prompt_mentioning_task_notification_tag_is_still_hashed():
+    from dryheave.serialization import digest
+
+    prompt = "Explain why <task-notification> appears after turn_duration."
+    events = ClaudeAdapter().feed(
+        {
+            "type": "user",
+            "uuid": "s1",
+            "sessionId": "root",
+            "agentId": "sub-1",
+            "isSidechain": True,
+            "message": {"role": "user", "content": prompt},
+        }
+    )
+    assert [event.data for event in events if "agent_prompt_sha256" in event.data] == [
+        {"agent_prompt_sha256": digest(prompt.encode())}
+    ]

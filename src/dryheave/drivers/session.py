@@ -147,6 +147,7 @@ class DriverSession:
         self.cleanup: CleanupReport | None = None
         self._pre_close_stalls: tuple[StalledCall, ...] | None = None
         self._moved_commands: dict[str, float] = {}
+        self._continuation_until: float | None = None
         self._turn_held: tuple[str, bool] | None = None
         self._held_completion: tuple[NativeEvent, float] | None = None
         self._released_turn_id: str | None = None
@@ -221,10 +222,12 @@ class DriverSession:
         self._turn_held = None
         self._held_completion = None
         self._released_turn_id = None
+        self._continuation_until = None
         if clear_commands:
             self._moved_commands.clear()
 
     def _release_held(self) -> None:
+        self._continuation_until = None
         if self._held_completion is not None:
             (held, held_at), self._held_completion = self._held_completion, None
             self.events.append(held)
@@ -235,11 +238,16 @@ class DriverSession:
 
     def _expire_moved_commands(self, now: float) -> None:
         expired = [task for task, limit in self._moved_commands.items() if now >= limit]
-        if not expired:
-            return
         for task in expired:
             self._moved_commands.pop(task, None)
-        if not self._moved_commands:
+        waiting_expired = self._continuation_until is not None and now >= self._continuation_until
+        if waiting_expired:
+            self._continuation_until = None
+        if (
+            (expired or waiting_expired)
+            and not self._moved_commands
+            and self._continuation_until is None
+        ):
             self._release_held()
 
     def _held_only_by_commands(self) -> bool:
@@ -260,56 +268,67 @@ class DriverSession:
         self.completed_at_limit = True
         return finished
 
+    def _track_hold_metadata(self, event: NativeEvent, now: float, *, is_root: bool) -> None:
+        state = event.data.get("background_task_state")
+        if state == "started":
+            task_id = string(event.data.get("background_task_id"))
+            raw_limit = event.data.get("background_limit_seconds")
+            if (
+                task_id is not None
+                and isinstance(raw_limit, (int, float))
+                and not isinstance(raw_limit, bool)
+                and raw_limit > 0
+            ):
+                self._moved_commands[task_id] = now + float(raw_limit)
+        elif state == "finished":
+            task_id = string(event.data.get("background_task_id"))
+            removed_limit = self._moved_commands.pop(task_id, None) if task_id is not None else None
+            if removed_limit is None:
+                return
+            transcript_only = event.data.get("transcript_only") is True
+            if is_root:
+                if not transcript_only:
+                    self._clear_hold()
+                elif not self._moved_commands and self._continuation_until is None:
+                    self._release_held()
+            elif self._held_only_by_commands():
+                if removed_limit > now:
+                    self._continuation_until = (
+                        removed_limit
+                        if self._continuation_until is None
+                        else max(self._continuation_until, removed_limit)
+                    )
+                elif not self._moved_commands and self._continuation_until is None:
+                    self._release_held()
+        elif event.data.get("turn_held") is True and is_root and event.turn_id is not None:
+            held_agents = event.data.get("held_agents") is True
+            if not held_agents and not self._moved_commands and self._continuation_until is None:
+                self._turn_held = None
+                self._released_turn_id = event.turn_id
+            else:
+                self._turn_held = (event.turn_id, held_agents)
+                self._released_turn_id = None
+
     def _track_hold(self, event: NativeEvent, now: float) -> bool:
         is_root = self._is_root_event(event)
         if event.kind == "metadata":
-            if event.data.get("background_task_state") == "started":
-                task_id = string(event.data.get("background_task_id"))
-                raw_limit = event.data.get("background_limit_seconds")
-                if (
-                    task_id is not None
-                    and isinstance(raw_limit, (int, float))
-                    and not isinstance(raw_limit, bool)
-                    and raw_limit > 0
-                ):
-                    self._moved_commands[task_id] = now + float(raw_limit)
-            elif event.data.get("background_task_state") == "finished":
-                task_id = string(event.data.get("background_task_id"))
-                removed = (
-                    self._moved_commands.pop(task_id, None) is not None
-                    if task_id is not None
-                    else False
-                )
-                transcript_only = event.data.get("transcript_only") is True
-                if removed and not transcript_only and is_root:
-                    self._clear_hold()
-                elif removed and not self._moved_commands and (transcript_only or not is_root):
-                    self._release_held()
-            elif event.data.get("turn_held") is True and is_root and event.turn_id is not None:
-                held_agents = event.data.get("held_agents") is True
-                if not held_agents and not self._moved_commands:
-                    self._turn_held = None
-                    self._released_turn_id = event.turn_id
-                else:
-                    self._turn_held = (event.turn_id, held_agents)
-                    self._released_turn_id = None
+            self._track_hold_metadata(event, now, is_root=is_root)
             return False
         if not is_root:
             return False
         if event.kind in {"accepted", "aborted"}:
             self._clear_hold(clear_commands=True)
         elif event.kind == "completed":
-            if self._moved_commands:
+            if self._moved_commands or (
+                self._continuation_until is not None and event.data.get("subtype") == "notification"
+            ):
                 self._held_completion = (event, now)
                 return True
-            self._turn_held = None
-            self._released_turn_id = None
+            self._clear_hold()
         elif event.kind in {"assistant", "tool"} or (
             event.kind == "hook" and event.data.get("preventedContinuation") is True
         ):
-            self._turn_held = None
-            self._held_completion = None
-            self._released_turn_id = None
+            self._clear_hold()
         return False
 
     def _metadata(self, event: NativeEvent) -> None:

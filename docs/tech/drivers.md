@@ -212,6 +212,19 @@ with `completed_at_limit` set so the runner's done check can start while the
 driver, runner and terminal watchdog clocks are still running. Time spent in a
 hold counts as agent time.
 
+When a subagent's moved command finishes after the subagent has stopped, Claude
+2.1.355 writes the command's terminal notification as an `isSidechain`, `isMeta`
+user record in the subagent's own log (starting with a system-notification note
+before `<task-notification>`), while the main log records only `queue-operation`
+entries; the subagent resumes, and the main log later receives a second agent
+`<task-notification>` and `turn_duration`. The adapter reads such sidechain
+notifications without changing the subagent's turn or counting as human input,
+so the moved command closes in `StallTracker`. If the main turn already had a
+parked completion, `DriverSession` does not release it right away: it waits
+for the main agent's next completion, bounded by what remains of that command's
+limit and the agent's time limit. If the subagent's command finishes before the
+main agent completes, nothing is parked and no extra wait starts.
+
 Commands started in the background on purpose (`backgroundTaskId` without
 `timedOutAfterMs`) and Monitor tasks never hold a turn, since Claude does not wait
 for them; a dev server started in the background on purpose leaves the turn free
