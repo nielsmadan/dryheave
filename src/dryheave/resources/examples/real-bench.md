@@ -102,7 +102,8 @@ with `case.toml` and `source.json`, and its grader files go in
 `cases/my-case/graders/`. Review the opening prompt, event range, exact source
 quotes and historical SHA. Never substitute today's HEAD for missing evidence.
 Declare the ordered `[[phase]]` tables and give each `[[phase.criterion]]` a
-`user_knows` (what the simulated user knows) and either a precise `pass_if` (the
+`user_knows` (what the simulated user knows; for must criteria, everything the check
+requires) and either a precise `pass_if` (the
 judge's pass condition) or a `verifier` naming a script under `graders/`; mark the
 ones that can fail the run `must = true`. Every phase needs at least one. Optional
 `[[phase.follow_up]]` prompts are sent after their phase. List criteria with no
@@ -265,8 +266,8 @@ above. The simulated user is a separately authorized role with its own model cal
 }
 ```
 
-The simulated user receives only what each criterion's `user_knows` allows, reviewed voice strings and current
-dialogue. It uses explicit native authentication independently of the agent.
+The simulated user receives only what each criterion's `user_knows` allows, reviewed voice strings,
+`if_asked` when present and current dialogue. It uses explicit native authentication independently of the agent.
 A scripted simulated user is suitable only when its literal matching and divergence
 behavior are intentional. Optional judge configuration belongs in `scoring.judge`;
 it has separate budgets and usage. Grading always prices against a table: an

@@ -281,7 +281,7 @@ assert "--ignore-user-config" in sys.argv
 q = json.load(sys.stdin)
 schema = json.loads(pathlib.Path(sys.argv[sys.argv.index("--output-schema") + 1]).read_text())
 assert schema["properties"]["action"]
-assert set(schema["required"]) == {"action", "text", "criterion_ids", "reason", "stop_kind", "choices"}
+assert set(schema["required"]) == {"action", "text", "criterion_ids", "reason", "stop_kind"}
 assert schema["additionalProperties"] is False
 pathlib.Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dumps({"action":"reply","text":q["criteria"][0]["user_knows"],"criterion_ids":["punctuation"],"reason":"fixture answer"}))
 print(json.dumps({"type":"turn.completed","usage":{"input_tokens":20,"cached_input_tokens":2,"cache_write_input_tokens":0,"output_tokens":10,"reasoning_output_tokens":4}}))
@@ -456,6 +456,12 @@ AUTH_DIALOG = DialogPrompt(
 FEATURE_DIALOG = DialogPrompt(
     question="Which features ship first?", options=("Search", "Export"), multi_select=True
 )
+FEATURE_TEXT_DIALOG = DialogPrompt(
+    question="Which items should we pack?",
+    options=("Lamp", "Rope"),
+    multi_select=True,
+    allows_text=True,
+)
 
 
 def answer(choices=(), text=""):
@@ -469,6 +475,7 @@ def answer(choices=(), text=""):
         (AUTH_DIALOG, answer(text="Use mutual TLS"), DialogSelection(text="Use mutual TLS")),
         (AUTH_DIALOG, answer(("api key",)), None),
         (AUTH_DIALOG, answer(("OAuth", "API key")), None),
+        (AUTH_DIALOG, answer(("OAuth",), text=" oAuth. "), DialogSelection(choices=("OAuth",))),
         (AUTH_DIALOG, answer(("OAuth",), text="Because it is standard."), None),
         (AUTH_DIALOG, answer(text="Use TLS\nand rotate keys"), None),
         (AUTH_DIALOG, SimulatedUserDecision(action="stop", reason="Nothing to add."), None),
@@ -477,8 +484,24 @@ def answer(choices=(), text=""):
             answer(("Search", "Export")),
             DialogSelection(choices=("Search", "Export")),
         ),
+        (FEATURE_DIALOG, answer(("Search",), text="Search."), DialogSelection(choices=("Search",))),
         (FEATURE_DIALOG, answer(("Search", "Search")), None),
         (FEATURE_DIALOG, answer(text="Sharing"), None),
+        (
+            FEATURE_TEXT_DIALOG,
+            answer(("Lamp",), text="Brass whistle"),
+            DialogSelection(choices=("Lamp",), text="Brass whistle"),
+        ),
+        (
+            FEATURE_TEXT_DIALOG,
+            answer(("Lamp",), text="lamp."),
+            DialogSelection(choices=("Lamp",)),
+        ),
+        (
+            FEATURE_TEXT_DIALOG,
+            answer(("Lamp",), text="Lamp, and a brass whistle."),
+            DialogSelection(choices=("Lamp",), text="Lamp, and a brass whistle."),
+        ),
     ],
 )
 def test_dialog_answers_must_use_the_offered_labels(dialog, decision, selection):
@@ -505,6 +528,14 @@ def test_dialog_answers_must_use_the_offered_labels(dialog, decision, selection)
         (FEATURE_DIALOG, answer(text="Sharing"), "the dialog takes no text"),
         (AUTH_DIALOG, answer(text="TLS\nand keys"), "the text has more than one line"),
         (AUTH_DIALOG, answer(("OAuth", "API key")), "the dialog takes exactly one answer"),
+        (
+            AUTH_DIALOG,
+            answer(("OAuth",), text="Because it is standard."),
+            (
+                "the dialog takes exactly one answer; pick one option and leave text empty, "
+                "or leave choices empty and type the whole answer in text"
+            ),
+        ),
         (AUTH_DIALOG, answer(("OAuth",)), None),
     ],
 )
@@ -726,10 +757,15 @@ def test_the_decision_schema_has_screen_fields_only_for_screen_requests():
         "criterion_ids",
         "reason",
         "stop_kind",
-        "choices",
     ]
+    assert "choices" not in plain["properties"]
     assert "$defs" not in plain
+    dialog = decision_schema(screen=False, dialog=True)
+    assert "choices" in dialog["required"]
+    assert "screen_action" not in dialog["properties"]
+    assert "$defs" not in dialog
     screen = decision_schema(screen=True)
+    assert "choices" in screen["required"]
     assert screen["required"][-3:] == ["screen_kind", "screen_action", "screen_target"]
     action = screen["$defs"]["ScreenAction"]
     assert (action["required"], action["additionalProperties"]) == (["key", "text"], False)

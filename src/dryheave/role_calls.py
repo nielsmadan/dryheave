@@ -214,13 +214,26 @@ def decision_schema(*, screen: bool, dialog: bool = False) -> dict[str, JsonValu
     if dialog:
         for name, only in (("action", "reply"), ("stop_kind", "done")):
             properties[name] = {"enum": [only], "type": "string"}
+    else:
+        properties.pop("choices", None)
     schema["required"] = list(properties)
     schema.pop("$defs", None)
     return schema
 
 
+def _dialog_key(value: str) -> str:
+    return value.strip().removesuffix(".").casefold()
+
+
+def _dialog_text(choices: tuple[str, ...], text: str) -> str:
+    cleaned = text.strip()
+    if cleaned and _dialog_key(cleaned) in {_dialog_key(choice) for choice in choices}:
+        return ""
+    return cleaned
+
+
 def dialog_problem(dialog: DialogPrompt, decision: SimulatedUserDecision) -> str | None:
-    choices, text = decision.choices, decision.text.strip()
+    choices, text = decision.choices, _dialog_text(decision.choices, decision.text)
     problems = (
         (
             decision.action == "stop" and decision.stop_kind == "declined",
@@ -233,7 +246,14 @@ def dialog_problem(dialog: DialogPrompt, decision: SimulatedUserDecision) -> str
         (bool(text) and not dialog.allows_text, "the dialog takes no text"),
         ("\n" in text, "the text has more than one line"),
         (
-            not dialog.multi_select and len(choices) + bool(text) > 1,
+            not dialog.multi_select and bool(choices) and bool(text),
+            (
+                "the dialog takes exactly one answer; pick one option and leave text empty, "
+                "or leave choices empty and type the whole answer in text"
+            ),
+        ),
+        (
+            not dialog.multi_select and len(choices) > 1,
             "the dialog takes exactly one answer",
         ),
     )
@@ -245,7 +265,9 @@ def dialog_selection(
 ) -> DialogSelection | None:
     if dialog_problem(dialog, decision) is not None:
         return None
-    return DialogSelection(choices=decision.choices, text=decision.text.strip() or None)
+    return DialogSelection(
+        choices=decision.choices, text=_dialog_text(decision.choices, decision.text) or None
+    )
 
 
 def _truncate_rationale(rationale: str, limit: int) -> str:

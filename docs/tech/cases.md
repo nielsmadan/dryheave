@@ -350,7 +350,8 @@ verifier = { script = "graders/check.py", run = ["python3", "{script}"], pass_ma
 (`must = false`) is graded and nudged in its phase but never gates. Background the
 simulated user may share goes in `[user] background` and is never graded. A criterion
 carries exactly one of `pass_if` and `verifier`. `user_knows` is what the user knows
-and is the only part the simulated user sees; a must criterion needs it. `pass_if` is the
+and is the only part the simulated user sees; a must criterion needs it, and everything
+checked by a must criterion's `pass_if` or verifier must be contained in its `user_knows`. `pass_if` is the
 precise pass condition for the done-check and the judge; it must be substantive
 (placeholders are rejected) and is never shown to the simulated user or the agent.
 `user_volunteers = true` marks a criterion the user would volunteer; it is graded but
@@ -552,8 +553,9 @@ every must criterion of phases up to and including its own is met; otherwise a
 blocker means `nudge`, and no blocker with no pending follow-up means `complete`. To
 nudge, the simulated user is handed that phase's criteria not met (must and nice-to-have) as
 `criterion_id`, `user_knows` and a fixed category (`not met` or `check crashed`),
-never `pass_if` or the judge's observation, and asked to describe the problem in
-the user's own words. The run journals a `nudge` event with the handed set and
+never `pass_if` or the judge's observation, and asked to say in the user's own words
+that it is not met yet and restate what `user_knows` asks for, without inventing details
+or claiming to have run, tried, tested or seen anything. The run journals a `nudge` event with the handed set and
 whether the agent's terminal accepted the nudge turn (`accepted: false`
 still credits the criteria as nudged); a fallback reply is journaled the same way
 with cause `fallback`. After the last follow-up a closing done check always runs.

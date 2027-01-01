@@ -145,10 +145,12 @@ DONE_CHECK_ATTEMPTS = 2
 DONE_CHECK_SECONDS = 600
 STOP_WITH_FINDINGS = "stop_with_findings"
 STOP_CORRECTION = (
-    "You answered stop, but when you tried the result you still saw what nudges lists. "
-    "Do not stop: describe what you saw, in this user's words."
+    "You answered stop, but what nudges lists is still not met. Do not stop: tell the "
+    "assistant, in this user's words, that it is not met yet and restate what nudges asks "
+    "for, without adding wishes or details and without claiming to have run, tried, tested "
+    "or seen anything."
 )
-FALLBACK_NUDGE_REPLY = "I tried it again and it still doesn't work the way I described."
+FALLBACK_NUDGE_REPLY = "It still doesn't match what I described."
 FALLBACK_DECISION = SimulatedUserDecision(
     action="reply",
     text=FALLBACK_NUDGE_REPLY,
@@ -159,7 +161,12 @@ FEEDBACK_EVENT = "feedback"
 INVALID_DIALOG_ANSWER = "invalid_dialog_answer"
 INVALID_DIALOG_PREFIX = f"{INVALID_DIALOG_ANSWER}: "
 INVALID_SCREEN_ANSWER = "invalid_screen_answer"
-RETRIED_REJECTIONS = frozenset({STOP_WITH_FINDINGS, "empty_reply"})
+PLAIN_WITH_CHOICES = "plain_reply_with_choices"
+PLAIN_CHOICES_CORRECTION = (
+    "Your reply included choices, but there is no selection dialog. Put your entire answer "
+    "in text and leave choices empty."
+)
+RETRIED_REJECTIONS = frozenset({STOP_WITH_FINDINGS, "empty_reply", PLAIN_WITH_CHOICES})
 SCREEN_ACTIONS = 8
 SCREEN_WAITS = 4
 SCREEN_STEPS = 32
@@ -175,6 +182,8 @@ def _unanswered(error: str | None) -> bool:
 def _correction(error: str | None) -> str | None:
     if error == STOP_WITH_FINDINGS:
         return STOP_CORRECTION
+    if error == PLAIN_WITH_CHOICES:
+        return PLAIN_CHOICES_CORRECTION
     if error is None or not error.startswith(INVALID_DIALOG_PREFIX):
         return None
     return f"Your answer to the dialog was rejected: {error.removeprefix(INVALID_DIALOG_PREFIX)}."
@@ -1180,6 +1189,8 @@ class TrialExecution:
         if dialog is not None and dialog.prompt is not None:
             problem = dialog_problem(dialog.prompt, decision)
             return None if problem is None else INVALID_DIALOG_PREFIX + problem
+        if decision.action == "reply" and decision.choices:
+            return PLAIN_WITH_CHOICES
         return "empty_reply" if decision.action == "reply" and not decision.text.strip() else None
 
     def _replace_call(self, call: RoleCall) -> None:

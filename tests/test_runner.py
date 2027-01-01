@@ -2965,6 +2965,67 @@ def test_choices_beside_a_stop_answer_a_single_checkbox_question(store, benchmar
 
 
 @pytest.mark.integration
+def test_a_multi_select_dialog_answer_sends_both_choices_and_text(store, benchmark, monkeypatch):
+    from dryheave.role_models import ScriptStep
+
+    items = MenuQuestion("Items", "Which items should we pack?", ("Lamp", "Rope"), multi=True)
+    draft = claude_draft(
+        store,
+        benchmark,
+        ScriptStep(
+            assistant=items.question,
+            decision=dialog_reply("Lamp", text="Brass whistle"),
+        ),
+        *benchmark.simulated_user.script,
+    )
+    ui = SingleBoxesUI((items,))
+    capture, terminal, _ = run_screen(store, draft, monkeypatch, ui)
+    assert capture.stop_reason == "simulated_user_stop"
+    assert ui.answers == ["Lamp, Brass whistle"]
+    assert terminal.typed == ["Brass whistle"]
+    assert screen_events(capture) == [("dialog", "answered", 1)]
+
+
+@pytest.mark.integration
+def test_a_plain_reply_with_choices_is_retried_with_correction(store, benchmark):
+    from dryheave.role_models import ScriptStep
+    from dryheave.runner_attempt import PLAIN_CHOICES_CORRECTION, PLAIN_WITH_CHOICES
+
+    reply = benchmark.simulated_user.script[0].assistant
+    draft = benchmark.model_copy(
+        update={
+            "simulated_user": benchmark.simulated_user.model_copy(
+                update={
+                    "script": (
+                        ScriptStep(
+                            match="contains",
+                            assistant=reply,
+                            decision=dialog_reply("Hello Ada,", text="Period."),
+                        ),
+                        *benchmark.simulated_user.script,
+                    ),
+                    "budget": benchmark.simulated_user.budget.model_copy(update={"max_calls": 4}),
+                }
+            )
+        }
+    )
+    result = run_bench(store, create_bench(store, draft), options=FIRST_SHOT, host=HOST)
+    capture = load_capture(store, result.pending_grading[0])
+    assert capture.stop_reason == "simulated_user_stop"
+    assert [(call.status, call.error) for call in capture.role_calls[:2]] == [
+        ("failed", PLAIN_WITH_CHOICES),
+        ("completed", None),
+    ]
+    retried = json.loads(
+        store.read_blob(
+            result.pending_grading[0],
+            f"evidence/simulated-user/{capture.role_calls[1].call_id}/000001-request.json",
+        )
+    )
+    assert retried["correction"] == PLAIN_CHOICES_CORRECTION
+
+
+@pytest.mark.integration
 def test_an_answer_is_not_recorded_until_the_recorded_review_is_sent(store, benchmark, monkeypatch):
     draft = claude_draft(
         store,
