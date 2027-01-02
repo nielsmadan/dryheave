@@ -18,7 +18,7 @@ rationale in `decisions/`.
 | Change the read-only `dryheave view` website | [tech/viewer.md](tech/viewer.md) |
 | Change the packaged skills, `advanced skills install`/`doctor` or the bundled example | [tech/skills.md](tech/skills.md) |
 | Set up a benchmark workspace, update it, or understand its layout | [user/workspaces.md](user/workspaces.md) |
-| Prepare a native Codex or Claude run | [user/native-setup.md](user/native-setup.md) |
+| Prepare a native Codex, Claude or Pi run | [user/native-setup.md](user/native-setup.md) |
 | Turn session logs into case suggestions, cases and a user voice | [user/logs-to-cases.md](user/logs-to-cases.md) |
 | Verify an installed package, the offline demo or native terminal runs by hand | [tests/qa-cli/README.md](tests/qa-cli/README.md) and its [runs](tests/qa-cli/runs/) (a record written before the v1 naming: its commands use the old names) |
 | See the last browser check of the viewer | [tests/qa-viewer/runs/2026-09-20-task6-browser.md](tests/qa-viewer/runs/2026-09-20-task6-browser.md) |

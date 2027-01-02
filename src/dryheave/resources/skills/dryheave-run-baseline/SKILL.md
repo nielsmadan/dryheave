@@ -20,7 +20,7 @@ agent under test, the simulated user and the judge: say so before starting.
    `cases/NAME` folder edited since its freeze: finish it with the `dryheave-create-case` skill
    first.
 2. Use the agent you are running in as the agent under test: `--agent claude` in Claude Code,
-   `--agent codex` in Codex. `dryheave doctor --json` shows whether each agent is installed and its
+   `--agent codex` in Codex, or `--agent pi --model MODEL[@EFFORT]` in Pi. `dryheave doctor --json` shows whether each agent is installed and its
    credential visible; the simulated user and judges are Claude and need `CLAUDE_CODE_OAUTH_TOKEN`.
    Never read a credential's value.
 3. Settle the roles with the user. The simulated user defaults to `claude-sonnet-4-6@low` and the

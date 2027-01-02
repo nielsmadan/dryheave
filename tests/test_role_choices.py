@@ -28,6 +28,15 @@ def test_variants_take_an_optional_agent_prefix():
     assert parse_variant("sonnet=claude:claude-sonnet-4-6@low") == VariantChoice(
         "sonnet", AgentKind.CLAUDE, RoleChoice("claude-sonnet-4-6", "low"), ()
     )
+    assert parse_variant("local=pi:localstub/stub-local@off") == VariantChoice(
+        "local", AgentKind.PI, RoleChoice("localstub/stub-local", "off"), ()
+    )
+    with pytest.raises(InputError, match="effort 'off'"):
+        parse_variant("luna-off=codex:gpt-5.6-luna@off")
+    with pytest.raises(InputError, match="effort 'ultra'"):
+        parse_variant("local-ultra=pi:localstub/stub-local@ultra")
+    with pytest.raises(InputError, match="MCP server removal applies only to live Claude configs"):
+        parse_variant("local-mcp=pi:localstub/stub-local,-mcp:jina")
 
 
 def test_codex_variants_refuse_mcp_removal():
@@ -60,7 +69,7 @@ def test_an_unknown_agent_prefix_is_refused_rather_than_read_as_a_claude_model(t
     with pytest.raises(InputError) as raised:
         parse_variant(text)
     assert str(raised.value) == (
-        f"Variant {text.split('=')[0]}: unknown agent {agent!r}; AGENT is claude or codex."
+        f"Variant {text.split('=')[0]}: unknown agent {agent!r}; AGENT is claude, codex or pi."
     )
 
 

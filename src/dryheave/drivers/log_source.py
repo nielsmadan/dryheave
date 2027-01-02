@@ -6,6 +6,7 @@ from dryheave.drivers.artifacts import ArtifactWriter
 from dryheave.drivers.claude import ClaudeAdapter
 from dryheave.drivers.codex import CodexAdapter
 from dryheave.drivers.models import DriverLimits, EventCursor, FileCursor, NativeEvent
+from dryheave.drivers.pi import PiAdapter
 from dryheave.errors import InputError, LimitError
 from dryheave.filesystem import directory_fd, regular_fd
 from dryheave.logs.base import ImportLimits, discover
@@ -14,13 +15,13 @@ from dryheave.serialization import digest, parse_json
 
 
 def native_log_root(config_root: Path, agent: AgentKind) -> Path:
-    return config_root / ("sessions" if agent == AgentKind.CODEX else "projects")
+    return config_root / ("sessions" if agent in {AgentKind.CODEX, AgentKind.PI} else "projects")
 
 
 @dataclass
 class _LogFile:
     cursor: FileCursor
-    adapter: CodexAdapter | ClaudeAdapter
+    adapter: CodexAdapter | ClaudeAdapter | PiAdapter
     tail: bytes = b""
     old: bool = False
 
@@ -54,8 +55,12 @@ class NativeLogSource:
                     old=not self.include_existing,
                 )
 
-    def _adapter(self) -> CodexAdapter | ClaudeAdapter:
-        return CodexAdapter() if self.agent == AgentKind.CODEX else ClaudeAdapter()
+    def _adapter(self) -> CodexAdapter | ClaudeAdapter | PiAdapter:
+        if self.agent == AgentKind.CODEX:
+            return CodexAdapter()
+        if self.agent == AgentKind.PI:
+            return PiAdapter()
+        return ClaudeAdapter()
 
     def _paths(self) -> tuple[Path, ...]:
         if not self.root.exists():

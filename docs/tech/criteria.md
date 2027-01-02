@@ -99,7 +99,11 @@ small cases, and holds the default simulated user and judge. Before anything is
 captured, the command names every missing credential: Claude's
 `CLAUDE_CODE_OAUTH_TOKEN` for the simulated user and judges (and a Claude agent
 under test), and Codex's `auth.json` for a Codex one, each checked for presence
-only (`doctor.credential_problem`). A second `baseline` after a finished one starts
+only (`doctor.credential_problem`). Pi runs require an explicit `--model` on
+`baseline` and accept custom/local endpoints via `models.json` or provider
+environment variables; `baseline` and `bench` do not block Pi on missing files,
+and `doctor` reports `visible` only when `models.json` exists (`auth.json` is
+not copied into isolated Pi runs). A second `baseline` after a finished one starts
 a new run; an unfinished one resumes.
 `bench create --budget-from-baseline` records each case's newest passed baseline and, at `bench run`,
 derives that case's budget (`RunOptions.budgets`, ceil(used x 1.5) + 5 per figure, clamped to the field

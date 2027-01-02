@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue
 
 from dryheave.logs.base import (
     HARNESS_EVENT,
@@ -14,8 +14,9 @@ from dryheave.logs.base import (
     source_hash,
     string,
 )
-from dryheave.models import AgentKind, TokenUsage
+from dryheave.models import AgentKind
 from dryheave.serialization import digest
+from dryheave.token_usage import pi_usage
 
 INTERRUPTED = frozenset({"aborted", "error", "length"})
 SETTING_KEYS = {
@@ -24,16 +25,16 @@ SETTING_KEYS = {
 }
 
 
-def _blocks(content: JsonValue | None) -> list[dict[str, JsonValue]]:
+def content_blocks(content: JsonValue | None) -> list[dict[str, JsonValue]]:
     if isinstance(content, str):
         return [{"type": "text", "text": content}]
     return [mapping(item) for item in content] if isinstance(content, list) else []
 
 
-def _texts(content: JsonValue | None) -> str:
+def content_texts(content: JsonValue | None) -> str:
     return "\n".join(
         text
-        for block in _blocks(content)
+        for block in content_blocks(content)
         if block.get("type") == "text" and (text := string(block.get("text")))
     )
 
@@ -62,7 +63,7 @@ def _event(
 def _message_events(line: int, record: dict[str, JsonValue]) -> list[LogEvent]:
     message = mapping(record.get("message"))
     role = string(message.get("role"))
-    blocks = list(enumerate(_blocks(message.get("content"))))
+    blocks = list(enumerate(content_blocks(message.get("content"))))
     if role == "user":
         return [
             _event(line, record, f"-{index}", "user", text)
@@ -76,7 +77,7 @@ def _message_events(line: int, record: dict[str, JsonValue]) -> list[LogEvent]:
                 record,
                 "-0",
                 "user",
-                HARNESS_EVENT.format(_texts(message.get("content"))),
+                HARNESS_EVENT.format(content_texts(message.get("content"))),
                 customType=message.get("customType"),
                 display=message.get("display"),
             )
@@ -117,7 +118,7 @@ def _message_events(line: int, record: dict[str, JsonValue]) -> list[LogEvent]:
                 record,
                 "-0",
                 "tool_result",
-                _texts(message.get("content")),
+                content_texts(message.get("content")),
                 toolCallId=message.get("toolCallId"),
                 toolName=message.get("toolName"),
                 isError=message.get("isError"),
@@ -153,7 +154,7 @@ def _record_events(line: int, record: dict[str, JsonValue]) -> list[LogEvent]:
                 record,
                 "",
                 "user",
-                HARNESS_EVENT.format(_texts(record.get("content"))),
+                HARNESS_EVENT.format(content_texts(record.get("content"))),
                 customType=record.get("customType"),
                 display=record.get("display"),
             )
@@ -173,23 +174,10 @@ def _usage(
     if not raw:
         return None
 
-    def number(key: str) -> int | None:
-        value = raw.get(key)
-        return value if type(value) is int and value >= 0 else None
-
     entry = string(record.get("id"))
     identity = string(message.get("responseId")) or entry
-    try:
-        usage = TokenUsage(
-            uncached_input=number("input"),
-            cache_read=number("cacheRead"),
-            cache_write=number("cacheWrite"),
-            cache_write_1h=number("cacheWrite1h"),
-            output=number("output"),
-            reasoning=number("reasoning"),
-            provenance="pi.usage; reasoning is included in output",
-        )
-    except ValidationError:
+    usage = pi_usage(raw, provenance="pi.usage; reasoning is included in output")
+    if usage is None:
         warnings.append(
             Diagnostic(
                 code="invalid_usage",
@@ -286,7 +274,7 @@ def parse(path: Path, limits: ImportLimits | None = None) -> Session:
                 )
             )
         events.extend(_record_events(line, record))
-        if kind in {"message", "usage"}:
+        if kind in {"message", "usage", "compaction", "branch_summary"}:
             record_usage = _usage(line, record, warnings)
             if record_usage is not None:
                 usage[record_usage.identity] = record_usage

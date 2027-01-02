@@ -9,6 +9,7 @@ from dryheave.commands import CommandRegistry
 from dryheave.errors import InputError
 from dryheave.filesystem import read_bytes
 from dryheave.models import EFFORTS
+from dryheave.pi_policy import PI_EFFORT_TEXT, PI_EFFORTS
 from dryheave.profile_launch import LaunchOptions, materialize_profile, preflight_profile
 from dryheave.profile_models import CaptureSpec, DeriveSpec
 from dryheave.profiles import capture_profile, derive_profile, diff_profiles, load_profile
@@ -113,14 +114,14 @@ def register_profiles(registry: CommandRegistry) -> None:
     )
     commands = parser.add_subparsers(dest="profile_command", required=True)
     create = commands.add_parser(
-        "create", help="Capture selected Codex or Claude inputs with named CLI options."
+        "create", help="Capture selected Codex, Claude or Pi inputs with named CLI options."
     )
     capture_arguments(create)
     registry.handler(create, _create)
     capture = commands.add_parser("capture")
     capture.add_argument("name", nargs="?")
     capture.add_argument("--spec", type=Path, required=True)
-    capture.add_argument("--agent", choices=["codex", "claude"])
+    capture.add_argument("--agent", choices=["codex", "claude", "pi"])
     capture.add_argument("--replace-alias", action="store_true")
     registry.handler(capture, _capture)
     inspect = commands.add_parser("inspect")
@@ -139,9 +140,9 @@ def register_profiles(registry: CommandRegistry) -> None:
     changes = derive.add_mutually_exclusive_group()
     changes.add_argument(
         "--effort",
-        choices=EFFORTS,
-        help="Change effort only, preserving every other frozen input; Claude accepts "
-        f"{CLAUDE_EFFORT_TEXT}.",
+        choices=tuple(dict.fromkeys((*EFFORTS, *PI_EFFORTS))),
+        help=f"Change effort only, preserving every other frozen input; Codex accepts "
+        f"{', '.join(EFFORTS)}; Claude accepts {CLAUDE_EFFORT_TEXT}; Pi accepts {PI_EFFORT_TEXT}.",
     )
     changes.add_argument(
         "--clear-effort",

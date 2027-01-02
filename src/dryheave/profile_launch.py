@@ -13,17 +13,25 @@ from dryheave.codex_policy import (
     argument_bypasses,
     config_bypasses,
 )
-from dryheave.constants import CLAUDE_CREDENTIALS
+from dryheave.constants import CLAUDE_AUTH_VARIABLE, CLAUDE_CREDENTIALS
 from dryheave.errors import InputError, PathError
 from dryheave.filesystem import atomic_write, ensure_directory, read_bytes
 from dryheave.live_config import (
     MAX_JSON_BYTES,
     live_layout,
+    live_skill_paths,
     materialize_live_config,
     snapshot_directory,
 )
 from dryheave.models import AgentKind, CommandSpec, EnvironmentReference
 from dryheave.native_version import parse_version
+from dryheave.pi_policy import (
+    PI_CONTEXT_FILENAMES,
+    PI_DEFAULT_SETTINGS_JSON,
+    PI_DISCOVERY_FLAGS,
+    PI_OFFLINE_VARIABLE,
+    PI_SESSION_DIR_VARIABLE,
+)
 from dryheave.processes import run_command
 from dryheave.profile_models import (
     DiscoveryRoot,
@@ -83,6 +91,9 @@ def _environment(
         names.update({"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"})
     if recipe.agent == AgentKind.CLAUDE and recipe.config_source != "live":
         generated["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+    if recipe.agent == AgentKind.PI:
+        generated[PI_SESSION_DIR_VARIABLE] = str(Path(roots["config"]) / "sessions")
+        generated[PI_OFFLINE_VARIABLE] = "1"
     return generated, tuple(EnvironmentReference(name=name) for name in sorted(names))
 
 
@@ -175,6 +186,110 @@ def _claude_args(profile: FrozenProfile, roots: dict[str, str]) -> tuple[list[st
     return arguments, {"overrides.json": settings}
 
 
+def _pi_context_file(directory: Path) -> Path | None:
+    return next(
+        (
+            path
+            for name in PI_CONTEXT_FILENAMES
+            if (path := directory / name).is_file() and not path.is_symlink()
+        ),
+        None,
+    )
+
+
+def _pi_args(
+    profile: FrozenProfile, roots: dict[str, str], overlays: tuple[OverlayMapping, ...]
+) -> tuple[list[str], dict[str, str]]:
+    recipe = profile.recipe
+    config = Path(roots["config"])
+    project = Path(roots["project"])
+    arguments = [
+        "--agent-dir",
+        str(config),
+        "--session-dir",
+        str(config / "sessions"),
+        *PI_DISCOVERY_FLAGS,
+    ]
+    if recipe.model:
+        arguments.extend(("--model", recipe.model))
+    if recipe.effort:
+        arguments.extend(("--thinking", recipe.effort))
+    skills = sorted(
+        {
+            str(Path(roots[item.selection.target_root]) / Path(item.selection.target))
+            for item in profile.assets
+            if item.selection.kind == "skill"
+        }
+    )
+    for skill in skills:
+        arguments.extend(("--skill", skill))
+    global_instr = next(
+        (
+            name
+            for name in PI_CONTEXT_FILENAMES
+            if any(
+                item.selection.kind == "instruction"
+                and item.selection.target_root == "config"
+                and item.target == name
+                for item in profile.assets
+            )
+        ),
+        None,
+    )
+    if global_instr is not None:
+        arguments.extend(("--append-system-prompt", str(config / global_instr)))
+    overlaid = {
+        overlay.destination for overlay in overlays if overlay.action in {"create", "replace"}
+    }
+    project_instr = next(
+        (
+            path
+            for name in PI_CONTEXT_FILENAMES
+            if str(path := project / name) in overlaid or (path.is_file() and not path.is_symlink())
+        ),
+        None,
+    )
+    if project_instr is not None:
+        arguments.extend(("--append-system-prompt", str(project_instr)))
+    generated: dict[str, str] = {}
+    has_settings = any(
+        item.selection.kind == "config"
+        and item.selection.target_root == "config"
+        and item.target == "settings.json"
+        for item in profile.assets
+    )
+    if recipe.config_source != "live" and not has_settings:
+        generated["config/settings.json"] = PI_DEFAULT_SETTINGS_JSON
+    return arguments, generated
+
+
+def _with_pi_live_assets(
+    plan: LaunchPlan, config_root: Path, disabled_skills: tuple[str, ...]
+) -> LaunchPlan:
+    extra: list[str] = []
+    live_instr = _pi_context_file(config_root)
+    if live_instr is not None:
+        extra.extend(("--append-system-prompt", str(live_instr)))
+    for entry in live_skill_paths(config_root / "skills", disabled_skills):
+        extra.extend(("--skill", str(entry)))
+    prompts_root = config_root / "prompts"
+    if prompts_root.is_dir():
+        extra.extend(("--prompt-template", str(prompts_root)))
+    themes_root = config_root / "themes"
+    if themes_root.is_dir():
+        extra.extend(("--theme", str(themes_root)))
+    argv = list(plan.argv)
+    if extra:
+        insert_at = (
+            argv.index("--append-system-prompt") if "--append-system-prompt" in argv else len(argv)
+        )
+        argv[insert_at:insert_at] = extra
+    generated = dict(plan.generated_files)
+    if not (config_root / "settings.json").exists():
+        generated["config/settings.json"] = PI_DEFAULT_SETTINGS_JSON
+    return plan.model_copy(update={"argv": tuple(argv), "generated_files": generated})
+
+
 def _resolve_executable(executable: str) -> str | None:
     resolved = shutil.which(executable)
     return str(Path(resolved).absolute()) if resolved is not None else None
@@ -254,6 +369,9 @@ def _discovery(profile: FrozenProfile, roots: dict[str, str]) -> list[DiscoveryR
         )
     else:
         plugin_mechanism = "Selected plugin bytes are frozen; activation, fetched components and integration availability require native verification."
+    if recipe.agent == AgentKind.PI:
+        found = _pi_discovery(roots)
+        return _live_discovery(found, recipe.agent) if recipe.config_source == "live" else found
     found = [
         DiscoveryRoot(
             kind="config",
@@ -327,11 +445,15 @@ def _discovery(profile: FrozenProfile, roots: dict[str, str]) -> list[DiscoveryR
 
 
 def _live_discovery(found: list[DiscoveryRoot], agent: AgentKind) -> list[DiscoveryRoot]:
-    generated = (
-        "; workspace trust is a session override."
-        if agent == AgentKind.CODEX
-        else ", with generated workspace trust and MCP removals."
-    )
+    if agent == AgentKind.CODEX:
+        generated = "; workspace trust is a session override."
+    elif agent == AgentKind.PI:
+        generated = (
+            "; snapshotted instructions, skills, prompts and themes load explicitly; "
+            "project trust, extensions, MCP and ambient context-file discovery are disabled."
+        )
+    else:
+        generated = ", with generated workspace trust and MCP removals."
     mechanism = (
         "Per-attempt copy of the run's snapshot of the operator's live "
         f"{live_layout(agent).label} config{generated}"
@@ -341,6 +463,60 @@ def _live_discovery(found: list[DiscoveryRoot], agent: AgentKind) -> list[Discov
         if root.status == "frozen"
         else root
         for root in found
+    ]
+
+
+def _pi_discovery(roots: dict[str, str]) -> list[DiscoveryRoot]:
+    home, project, config = (Path(roots[name]) for name in ("home", "project", "config"))
+    return [
+        DiscoveryRoot(
+            kind="config",
+            path=str(config),
+            status="frozen",
+            mechanism="Fresh native config root containing only selected bytes and generated overrides.",
+        ),
+        DiscoveryRoot(
+            kind="config",
+            path=str(config / "sessions"),
+            status="frozen",
+            mechanism="Pi --session-dir writes sessions under the attempt's owned config directory.",
+        ),
+        DiscoveryRoot(
+            kind="instruction",
+            path=str(config / "AGENTS.md"),
+            status="frozen",
+            mechanism="Separate global instruction layer passed explicitly via --append-system-prompt.",
+        ),
+        DiscoveryRoot(
+            kind="instruction",
+            path=str(project),
+            status="historical",
+            mechanism="Frozen workspace root instruction file passed via --append-system-prompt; recorded overlays determine collisions.",
+        ),
+        DiscoveryRoot(
+            kind="instruction",
+            path=str(project.parent),
+            status="disabled",
+            mechanism="Pi --no-context-files disables ancestor and home AGENTS.md/CLAUDE.md discovery; only the frozen workspace root instruction file and selected global instruction file are passed via --append-system-prompt.",
+        ),
+        DiscoveryRoot(
+            kind="skill",
+            path=str(config / "skills"),
+            status="frozen",
+            mechanism="Fresh native user skill root populated only from explicit selected bytes or filtered live snapshot skills.",
+        ),
+        DiscoveryRoot(
+            kind="skill",
+            path=str(home / ".pi/agent/skills"),
+            status="disabled",
+            mechanism="Pi --agent-dir and --no-skills disable ambient user skill discovery; only explicit --skill paths load.",
+        ),
+        DiscoveryRoot(
+            kind="plugin",
+            path=str(home / ".pi/agent/extensions"),
+            status="disabled",
+            mechanism="Pi --no-extensions, --no-mcp and --no-approve disable user and project extensions and MCP servers.",
+        ),
     ]
 
 
@@ -410,7 +586,11 @@ def _live_issues(profile: FrozenProfile, roots: dict[str, str]) -> list[ProfileI
     issues = [
         _issue(
             "live-config",
-            f"Agent runs with a snapshot of the operator's live {label} config and inherited environment; its hooks, plugins and MCP servers act on the host.",
+            "Agent runs with a snapshot of the operator's live Pi config and inherited environment; "
+            "instructions, skills, prompts and themes load explicitly while extensions, MCP servers "
+            "and project trust stay disabled."
+            if profile.recipe.agent == AgentKind.PI
+            else f"Agent runs with a snapshot of the operator's live {label} config and inherited environment; its hooks, plugins and MCP servers act on the host.",
         )
     ]
     if profile.recipe.live_codex and _codex_skill_rules(profile, roots):
@@ -518,7 +698,9 @@ def _launch_issues(
             ),
             _issue(
                 "operator-skills",
-                "Known Dryheave skill names are disabled through Codex skills.config or Claude skillOverrides; Claude plugin skills are unaffected, and other operator names require discovery review.",
+                "Pi runs with --no-skills, so ambient and Dryheave operator skills are disabled unless explicitly passed via --skill."
+                if profile.recipe.agent == AgentKind.PI
+                else "Known Dryheave skill names are disabled through Codex skills.config or Claude skillOverrides; Claude plugin skills are unaffected, and other operator names require discovery review.",
             ),
             _issue(
                 "permissions-unverified",
@@ -595,9 +777,12 @@ def preflight_profile(
         if profile.recipe.launcher
         else (resolution.resolved or profile.recipe.executable,)
     )
+    overlays = _overlays(profile, roots)
     generated_files: dict[str, str]
     if profile.recipe.agent == AgentKind.CODEX:
         arguments, generated_files = _codex_args(profile, roots), {}
+    elif profile.recipe.agent == AgentKind.PI:
+        arguments, generated_files = _pi_args(profile, roots, overlays)
     else:
         arguments, generated_files = _claude_args(profile, roots)
     if strict and issues:
@@ -617,7 +802,7 @@ def preflight_profile(
         environment_references=references,
         runtime_files=profile.recipe.runtime_files,
         generated_files=generated_files,
-        overlays=_overlays(profile, roots),
+        overlays=overlays,
         discovery_roots=tuple(discovery),
         issues=tuple(issues),
         environment_policy="inherited"
@@ -693,6 +878,8 @@ def materialize_profile(
                 profile.recipe,
                 _codex_config(root / "config" / live_layout(profile.recipe.agent).settings),
             )
+        elif profile.recipe.agent == AgentKind.PI:
+            plan = _with_pi_live_assets(plan, root / "config", profile.recipe.disabled_skill_names)
     for overlay in plan.overlays:
         if overlay.action in {"preserve", "identical"}:
             continue
@@ -722,7 +909,13 @@ def launch_environment(plan: LaunchPlan, inherited: Mapping[str, str]) -> dict[s
         raise InputError(
             "Required runtime environment references are unavailable: " + ", ".join(missing)
         )
-    excluded = NESTED_SESSION | (CLAUDE_CREDENTIALS if plan.agent == AgentKind.CODEX else set())
+    excluded = NESTED_SESSION | (
+        CLAUDE_CREDENTIALS
+        if plan.agent == AgentKind.CODEX
+        else {CLAUDE_AUTH_VARIABLE}
+        if plan.agent == AgentKind.PI
+        else set()
+    )
     values = (
         {name: value for name, value in inherited.items() if name not in excluded}
         if plan.environment_policy == "inherited"

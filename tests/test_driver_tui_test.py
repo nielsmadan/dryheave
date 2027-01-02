@@ -79,6 +79,18 @@ def test_a_codex_prompt_is_one_bracketed_paste(tmp_path):
         assert transport.link.requests == [("type", "\x1b[200~-literal\nsecond\x1b[201~")]
 
 
+@pytest.mark.parametrize("agent", [AgentKind.CODEX, AgentKind.PI])
+def test_clear_line_sends_ctrl_u_for_codex_and_pi(tmp_path, agent):
+    transport = TuiTestTerminal(tmp_path / "terminal")
+    transport.agent = agent
+    link = Link()
+    link.owner = transport.owner
+    transport.link = link
+    with transport:
+        transport.clear_line()
+        assert link.requests == [("press", "Ctrl+U")]
+
+
 def test_exit_code_zero_is_an_exit(tmp_path):
     with terminal(tmp_path, answered(text="Done", exited=0)) as transport:
         screen = transport.state()

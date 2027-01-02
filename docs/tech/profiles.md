@@ -1,6 +1,6 @@
 # Frozen profiles and native launch preparation
 
-Profiles capture explicitly selected Codex or Claude inputs and prepare a native
+Profiles capture explicitly selected Codex, Claude or Pi inputs and prepare a native
 TUI launch. They do not start an agent, bind authentication, run a role or
 install skills. The dependency graph is `models → profile_models/profile_security
 → profile_capture → profiles → profile_launch → profile_cli`; CLI composition
@@ -33,12 +33,23 @@ files does not imply the agent can start successfully.
 
 ## Capture specification
 
-`advanced profile create NAME --agent codex|claude --model MODEL` provides selected-file
+`advanced profile create NAME --agent codex|claude|pi --model MODEL` provides selected-file
 capture without a JSON spec. Codex defaults to 0.154.0 (0.162.1 is also
 accepted; `codex_policy.CODEX_PROFILE_VERSIONS` lists both), Terra low and an
 explicit disabled-plugin/bundled-skill policy. Claude requires an explicit model, pins
 2.1.278, uses settings.json/CLAUDE.md targets and adds only the named OAuth token
-reference. New Claude recipes reject Codex flags, alternate billing references,
+reference. Pi requires an explicit model, uses `selected-1.12.0` (`pi_discovery`,
+omitted from serialized recipes when `None`, allowing only `--verbose` native
+arguments and no launcher), accepts `--effort` from `off` through `max` (Codex
+and unflagged Pi profiles still validate effort per agent), accepts `--models`
+for a selected `models.json` targeting local or custom endpoints, forbids
+`resource` assets targeting `models.json`/`settings.json`/`keybindings.json`,
+and rejects plugin, workspace-trust and Codex auth-file flags. Pi `models.json`
+allows only `$VAR` or `${VAR}` runtime environment references in
+`providers.*.apiKey` and credential-named `headers` entries (allowing an optional
+`Bearer ` prefix in headers); `!command` is rejected in every header entry and
+`apiKey`, and literal values, URL passwords, query-string secrets and token
+material are rejected. New Claude recipes reject Codex flags, alternate billing references,
 print/bare/bypass native arguments and unsupported effort. Only `--verbose` is
 accepted through its native-argument helper. Selected native config still needs
 permission and managed-discovery review.
@@ -232,7 +243,8 @@ and launcher executables are recorded as absolute paths so they remain valid
 after changing to the launch workspace.
 
 Native `HOME` is preserved by default for browser/device/developer tooling.
-A fresh `CODEX_HOME` or `CLAUDE_CONFIG_DIR` is always generated. The launch
+A fresh `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `PI_CODING_AGENT_DIR` (with
+`PI_CODING_AGENT_SESSION_DIR` and `PI_OFFLINE=1` for Pi) is always generated. The launch
 environment inherits only explicit reference names plus `PATH`, terminal/locale
 basics, native HOME and native XDG root references. Missing explicit references
 fail by name only. `TMPDIR` is private to the runtime directory. Optional isolated
@@ -241,8 +253,14 @@ HOME also generates private XDG roots and reports the changed tool/auth behavior
 the supplied mapping. Treat its returned values as sensitive process input.
 A live-config profile's plan instead uses the `inherited` environment policy:
 the agent gets the operator's environment minus Claude's nested-session
-markers, with the generated roots and variables on top, and a Codex plan also
-drops `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`.
+markers, with the generated roots and variables on top; Codex plans also drop
+`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, while
+Pi plans drop `CLAUDE_CODE_OAUTH_TOKEN` so provider keys such as
+`ANTHROPIC_API_KEY` remain reachable when configured. Live Pi snapshots include
+`SYSTEM.md` and `APPEND_SYSTEM.md` (note that passing `--append-system-prompt`
+for `AGENTS.md`/`CLAUDE.md` overrides `APPEND_SYSTEM.md`), load snapshotted
+skills (excluding `disabled_skill_names`), prompts and themes explicitly, and
+inherit `cacheWarming` when a live `settings.json` is present.
 
 ## Fidelity and supported discovery controls
 

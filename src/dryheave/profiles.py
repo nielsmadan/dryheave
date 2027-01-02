@@ -3,6 +3,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
+from dryheave.codex_policy import validate_codex_effort
 from dryheave.errors import InputError, IntegrityError
 from dryheave.models import AgentKind, ObjectKind
 from dryheave.profile_capture import SelectedReader, validate_target
@@ -16,6 +17,7 @@ from dryheave.profile_models import (
 )
 from dryheave.profile_security import (
     inspect_config,
+    inspect_pi_models_config,
     reject_codex_config_secrets,
     reject_secret_bytes,
     reject_secret_fields,
@@ -44,6 +46,13 @@ def _recipe_issues(recipe: NativeRecipe) -> list[ProfileIssue]:
                 message="Plugins and startup plugin sync are disabled; bundled skills are disabled. Selected config still loads; inherited HOME skills, project and system/cloud sources remain unverified."
                 if recipe.codex_discovery == "disabled-plugins"
                 else "Selected plugin bytes are frozen, but Codex 0.154.0 cannot freeze only selected plugin discovery: configured local plugins, catalog sync and upgrades may change runtime inputs. Bundled skills are disabled; inherited HOME and project/system sources remain unverified.",
+            )
+        )
+    if recipe.pi_discovery is not None:
+        issues.append(
+            ProfileIssue(
+                code="pi-discovery-policy",
+                message="Pi runs with owned agent and session directories, offline mode, disabled extensions/skills/context-file discovery and --no-approve; only explicit workspace/profile instruction files and selected skills load. Host tools and network access remain unverified.",
             )
         )
     if recipe.launcher:
@@ -105,7 +114,13 @@ def profile_issues(profile: FrozenProfile, files: dict[str, bytes]) -> tuple[Pro
         )
         content = files[asset.blob]
         location = f"selected asset {asset.blob}"
-        if asset.selection.kind != "config":
+        if (
+            profile.recipe.agent == AgentKind.PI
+            and PurePosixPath(asset.target).name == "models.json"
+        ):
+            config = inspect_pi_models_config(content, asset.target, location=location)
+            issues.extend(_config_issues(config, asset.blob))
+        elif asset.selection.kind != "config":
             reject_secret_bytes(content, location=location)
         else:
             config = inspect_config(content, asset.target, location=location)
@@ -249,6 +264,11 @@ def derive_profile(
     reject_secret_fields(changes, location="profile recipe changes")
     recipe_data = parent.recipe.model_dump(mode="json") | changes
     recipe = parse_model(json.dumps(recipe_data).encode(), NativeRecipe)
+    if parent.recipe.agent == AgentKind.CODEX and "effort" in changes:
+        try:
+            validate_codex_effort(recipe.effort)
+        except ValueError as error:
+            raise InputError(f"{error}.") from error
     assets = {item.blob: item for item in parent.assets}
     files = store.read_blobs(parent_id)
     added_files: dict[str, bytes] = {}

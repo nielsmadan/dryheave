@@ -53,6 +53,7 @@ def test_runtime_doctor_cli_returns_diagnostics_without_initializing_store(
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "reference-only")
     monkeypatch.delenv("CODEX_AUTH_FILE", raising=False)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi-home"))
     assert main(["--store", str(tmp_path / "store"), "doctor", "--agent", "codex", "--json"]) == 0
     response = json.loads(capsys.readouterr().out)
     assert response["data"]["ready"] is False
@@ -60,6 +61,7 @@ def test_runtime_doctor_cli_returns_diagnostics_without_initializing_store(
     assert [(item["agent"], item["credential"]) for item in response["data"]["agents"]] == [
         ("claude", "visible"),
         ("codex", "not-visible"),
+        ("pi", "not-visible"),
     ]
     assert list(tmp_path.iterdir()) == []
 

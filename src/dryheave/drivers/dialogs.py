@@ -27,6 +27,29 @@ MENU_ROW = re.compile(r"\s+(?:[/\u2026]\S|No commands match \")")
 MENU_NO_MATCH = re.compile(r'\s+No commands match "')
 MENU_GAP_LINES = 3
 DETACHED_HIGHLIGHT = re.compile(r"\s+\u276f (/[\w.:-]+)(?:\s{2,}|$)")
+PI_SCROLL_RULE = re.compile(r"^\u2500+\s*\u2191\s*(\d+)\s+more\s*\u2500+$")
+PI_BUSY_RULE = re.compile(r"^\u2500+\s*[^\s\u2500].*\u2500$")
+PI_STATUS_LINE = re.compile(r"(?:(?:\d+(?:\.\d+)?)%|\?)/\d+(?:\.\d+)?[kKmMbB]?\b")
+PI_NO_MODELS = "Warning: No models available. Use /login to log into a provider"
+PI_PRETURN_ERRORS = (
+    "Error: No API key found for ",
+    "Error: Authentication failed",
+    "Error: No model selected.",
+    "Error: Failed to resolve ",
+)
+PI_PASTE_LINES = re.compile(r"\[paste #\d+ \+(\d+) lines\]")
+PI_PASTE_CHARS = re.compile(r"\[paste #\d+ (\d+) chars\]")
+PI_PASTE_MAX_LINES = 10
+PI_PASTE_MAX_CHARS = 1000
+PI_TRUST_TITLE = "Trust project folder?"
+PI_SELECT_FOOTER = re.compile(
+    r"\u2191\u2193 navigate\s+enter select(?:\s+escape/ctrl\+c cancel)?", re.IGNORECASE
+)
+PI_CANCEL_FOOTER = re.compile(r"escape/ctrl\+c cancel", re.IGNORECASE)
+PI_MENU_ROW = re.compile(r"^(?:\u2192 |  )\S")
+PI_RULE_MIN = 20
+PI_MENU_MAX_ROWS = 10
+PI_MIN_EDITOR_LINES = 4
 
 
 @dataclass(frozen=True)
@@ -165,7 +188,140 @@ class BodyLine:
     focused: bool = False
 
 
+def _pi_is_rule(line: str) -> bool:
+    stripped = line.strip()
+    return len(stripped) >= PI_RULE_MIN and RULE.fullmatch(stripped) is not None
+
+
+def _pi_bottom_rule(lines: list[str], status: int) -> int | None:
+    for index in range(status - 1, -1, -1):
+        if _pi_is_rule(lines[index]):
+            return index
+        if status - index - 1 > PI_MENU_MAX_ROWS + 1:
+            return None
+        if index < status - 1 and lines[index].strip() and PI_MENU_ROW.match(lines[index]) is None:
+            return None
+    return None
+
+
+@dataclass(frozen=True)
+class PiEditor:
+    top: int
+    bottom: int
+    status: int
+    scrolled: bool
+
+
+def _pi_editor(lines: list[str]) -> PiEditor | None:
+    non_empty = [index for index, line in enumerate(lines) if line.strip()]
+    if len(non_empty) < PI_MIN_EDITOR_LINES:
+        return None
+    status = non_empty[-1]
+    if PI_STATUS_LINE.search(lines[status]) is None:
+        return None
+    bottom = _pi_bottom_rule(lines, status)
+    if bottom is None:
+        return None
+    for index in range(bottom - 1, -1, -1):
+        stripped = lines[index].strip()
+        if _pi_is_rule(stripped):
+            return PiEditor(index, bottom, status, scrolled=False)
+        if PI_SCROLL_RULE.fullmatch(stripped) is not None:
+            return PiEditor(index, bottom, status, scrolled=True)
+        if PI_BUSY_RULE.fullmatch(stripped) is not None:
+            return None
+    return None
+
+
+def pi_busy(screen: Screen) -> bool:
+    lines = screen.text.splitlines()
+    non_empty = [index for index, line in enumerate(lines) if line.strip()]
+    if len(non_empty) < PI_MIN_EDITOR_LINES:
+        return False
+    status = non_empty[-1]
+    if PI_STATUS_LINE.search(lines[status]) is None:
+        return False
+    bottom = _pi_bottom_rule(lines, status)
+    if bottom is None:
+        return False
+    for index in range(bottom - 1, -1, -1):
+        stripped = lines[index].strip()
+        if _pi_is_rule(stripped) or PI_SCROLL_RULE.fullmatch(stripped) is not None:
+            return False
+        if PI_BUSY_RULE.fullmatch(stripped) is not None:
+            return True
+    return False
+
+
+def pi_preturn_error_lines(screen: Screen) -> tuple[str, ...]:
+    raw_lines = screen.text.splitlines()
+    editor = _pi_editor(raw_lines)
+    if editor is None:
+        return ()
+    return tuple(
+        stripped
+        for line in raw_lines[: editor.top]
+        if (stripped := line.strip()) and stripped.startswith(PI_PRETURN_ERRORS)
+    )
+
+
+def pi_preturn_error(screen: Screen, *, prior: tuple[str, ...] = ()) -> Observation | None:
+    raw_lines = screen.text.splitlines()
+    editor = _pi_editor(raw_lines)
+    if editor is None:
+        return None
+    content = "\n".join(line.rstrip() for line in raw_lines[editor.top + 1 : editor.bottom]).strip()
+    if content:
+        return None
+    matching = tuple(
+        stripped
+        for line in raw_lines[: editor.top]
+        if (stripped := line.strip()) and stripped.startswith(PI_PRETURN_ERRORS)
+    )
+    if not matching or len(matching) <= len(prior):
+        return None
+    matched = matching[-1]
+    return Observation(state="error", reason=f"Pi turn failed: {matched}", text=matched)
+
+
+def _pi_dialog(screen: Screen) -> Observation | None:
+    text = screen.text
+    raw_lines = text.splitlines()
+    lines = [stripped for line in raw_lines if (stripped := line.strip())]
+    if not lines:
+        return None
+    if PI_NO_MODELS in text:
+        editor = _pi_editor(raw_lines)
+        if editor is None or "no-model" in raw_lines[editor.status]:
+            return Observation(
+                state="unsupported",
+                reason="Pi has no available model or credentials.",
+                text=text,
+            )
+    content_lines = [line for line in lines if not _pi_is_rule(line)]
+    if not content_lines:
+        return None
+    footer_line = content_lines[-1]
+    has_select = PI_SELECT_FOOTER.search(footer_line) is not None
+    if PI_TRUST_TITLE in content_lines and has_select:
+        return Observation(
+            state="approval",
+            reason="Native approval or trust dialog requires explicit operator policy.",
+            text=text,
+        )
+    has_cancel = PI_CANCEL_FOOTER.search(footer_line) is not None and any(
+        line.startswith("\u2192 ") for line in content_lines[:-1]
+    )
+    if not (has_select or has_cancel):
+        return None
+    if _pi_editor(raw_lines) is not None:
+        return None
+    return unrecognized(text)
+
+
 def dialog(agent: AgentKind, screen: Screen) -> Observation | None:
+    if agent == AgentKind.PI:
+        return _pi_dialog(screen)
     found = _known_dialog(agent, screen)
     if found is None and agent == AgentKind.CLAUDE and _claude_menu(screen.text) is not None:
         return unrecognized(screen.text)
@@ -330,6 +486,8 @@ def awaits_screen(observation: Observation) -> bool:
 
 def composer_ready(agent: AgentKind, screen: Screen) -> bool:
     lines = screen.text.splitlines()
+    if agent == AgentKind.PI:
+        return _pi_editor(lines) is not None
     position = composer_row(agent, lines)
     if position is None:
         return False
@@ -867,13 +1025,22 @@ def delivered_prompt(agent: AgentKind, prompt: str) -> str:
 
 
 def submittable(agent: AgentKind, screen: Screen, text: str) -> bool:
-    return composer_matches(agent, screen, text) and (
-        agent != AgentKind.CLAUDE or not text.startswith("/") or command_ready(screen, text)
-    )
+    if not composer_matches(agent, screen, text):
+        return False
+    if agent == AgentKind.CLAUDE and text.startswith("/"):
+        return command_ready(screen, text)
+    return True
+
+
+def _pi_editor_value(lines: list[str], editor: PiEditor) -> str:
+    return "\n".join(line.rstrip() for line in lines[editor.top + 1 : editor.bottom]).strip()
 
 
 def composer(agent: AgentKind, screen: Screen) -> str | None:
     lines = screen.text.splitlines()
+    if agent == AgentKind.PI:
+        editor = _pi_editor(lines)
+        return None if editor is None else _pi_editor_value(lines, editor)
     position = composer_row(agent, lines)
     if position is None:
         return None
@@ -907,8 +1074,27 @@ def composer(agent: AgentKind, screen: Screen) -> str | None:
     return "\n".join(content).strip()
 
 
+def _pi_paste_matches(value: str, text: str) -> bool:
+    expanded = text.strip().replace("\t", "    ")
+    line_count = len(expanded.split("\n"))
+    if line_count > PI_PASTE_MAX_LINES:
+        match = PI_PASTE_LINES.fullmatch(value)
+        return match is not None and int(match[1]) == line_count
+    char_count = len(expanded.encode("utf-16-le")) // 2
+    if char_count > PI_PASTE_MAX_CHARS:
+        match = PI_PASTE_CHARS.fullmatch(value)
+        return match is not None and int(match[1]) == char_count
+    return False
+
+
 def composer_matches(agent: AgentKind, screen: Screen, text: str) -> bool:
-    value = composer(agent, screen)
+    pi_editor: PiEditor | None = None
+    if agent == AgentKind.PI:
+        raw_lines = screen.text.splitlines()
+        pi_editor = _pi_editor(raw_lines)
+        value: str | None = None if pi_editor is None else _pi_editor_value(raw_lines, pi_editor)
+    else:
+        value = composer(agent, screen)
     if value is None:
         return False
     if len(text) > CODEX_LARGE_PASTE_THRESHOLD and agent == AgentKind.CODEX:
@@ -916,12 +1102,16 @@ def composer_matches(agent: AgentKind, screen: Screen, text: str) -> bool:
             re.fullmatch(rf"\[Pasted Content {len(text)} chars\](?: \+\d+ lines)?", value)
             is not None
         )
-    if value == text.strip() or value.split() == text.split():
+    if (
+        (agent == AgentKind.PI and _pi_paste_matches(value, text))
+        or value == text.strip()
+        or value.split() == text.split()
+    ):
         return True
     pasted = re.fullmatch(r"\[Pasted text #\d+ \+(\d+) lines\]", value)
     if agent == AgentKind.CLAUDE and pasted is not None:
         return int(pasted[1]) == text.strip().count("\n")
-    width = screen.cols - 3
+    width = screen.cols - 1 if agent == AgentKind.PI else screen.cols - 3
     if width <= 0:
         return False
     word_wrapped = []
@@ -940,4 +1130,12 @@ def composer_matches(agent: AgentKind, screen: Screen, text: str) -> bool:
         hard_wrapped.extend(
             [line[start : start + width] for start in range(0, len(line), width)] or [""]
         )
-    return value in {"\n".join(word_wrapped).strip(), "\n".join(hard_wrapped).strip()}
+    candidates = ("\n".join(word_wrapped).strip(), "\n".join(hard_wrapped).strip())
+    if value in candidates:
+        return True
+    if pi_editor is not None and pi_editor.scrolled:
+        visible = [line.rstrip() for line in value.splitlines()]
+        return bool(visible) and any(
+            candidate.splitlines()[-len(visible) :] == visible for candidate in candidates
+        )
+    return False

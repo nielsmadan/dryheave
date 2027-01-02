@@ -28,7 +28,12 @@ def record(kind="session_meta", **payload):
 
 
 @pytest.mark.parametrize(
-    "agent,directory", [(AgentKind.CODEX, "sessions"), (AgentKind.CLAUDE, "projects")]
+    "agent,directory",
+    [
+        (AgentKind.CODEX, "sessions"),
+        (AgentKind.CLAUDE, "projects"),
+        (AgentKind.PI, "sessions"),
+    ],
 )
 def test_native_roots_exclude_plugin_files_and_unrelated_jsonl(tmp_path, agent, directory):
     config = tmp_path / "config"
@@ -41,11 +46,12 @@ def test_native_roots_exclude_plugin_files_and_unrelated_jsonl(tmp_path, agent, 
     reader = NativeLogSource(root, agent, ArtifactWriter(tmp_path / "evidence", 100000))
     assert reader.poll() == ()
     root.mkdir()
-    content = (
-        record(id="root", cwd="/fixture")
-        if agent == AgentKind.CODEX
-        else b'{"type":"user","sessionId":"root","cwd":"/fixture","uuid":"u","message":{"content":"hello"}}\n'
-    )
+    if agent == AgentKind.CODEX:
+        content = record(id="root", cwd="/fixture")
+    elif agent == AgentKind.PI:
+        content = b'{"type":"session","version":3,"id":"root","cwd":"/fixture"}\n'
+    else:
+        content = b'{"type":"user","sessionId":"root","cwd":"/fixture","uuid":"u","message":{"content":"hello"}}\n'
     (root / "root.jsonl").write_bytes(content)
     events = reader.poll()
     assert events[0].session_id == "root"

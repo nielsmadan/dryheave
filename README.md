@@ -16,7 +16,10 @@ TUI integration is unverified. Codex 0.154.0 has completed a live clarification
 exchange at Terra low and high effort. Both agents then requested design
 approval and stopped without editing; successful live task completion remains
 unverified. Codex 0.162.1 bench agents have fixture coverage only: no launch
-check or trial has run against a real Codex 0.162.1 yet. See
+check or trial has run against a real Codex 0.162.1 yet. Pi 1.12.0 runs as an
+agent under test against a localhost stub server with isolated agent/session
+directories; runs against real hosted or local model servers remain unverified.
+See
 [native setup and limits](docs/user/native-setup.md) and the
 [dated QA records](docs/tests/qa-cli/).
 
@@ -172,7 +175,7 @@ judge are Claude) and Codex authentication for
    dryheave case freeze cases/my-case --json
    ```
 
-5. Baseline on a model sized to the case. `baseline my-case --agent claude|codex` sizes
+5. Baseline on a model sized to the case. `baseline my-case --agent claude|codex|pi` sizes
    the case as small, medium or large and prints one reason line per signal: the source
    session's genuine user messages and active minutes (gaps capped at 10 minutes) are
    the main signals, and the highest tier either reaches wins; when both are unknown
@@ -181,7 +184,7 @@ judge are Claude) and Codex authentication for
    the tier's model from the packaged table
    (`src/dryheave/resources/baseline/tiers.json`: Claude Haiku 5.5, Sonnet 5.5 low or
    high; Codex gpt-5.6-luna low, gpt-5.6-terra low or high); `--model MODEL[@EFFORT]`
-   overrides it. It checks every credential the run needs (agent under test,
+   overrides it and is required for `--agent pi`. It checks every credential the run needs (agent under test,
    simulated user, judge) and names each one missing before any launch check, then
    runs one variant named `baseline` with one repetition, follow-ups on and the
    default budget (60 turns, 40 simulated user replies, 20 done checks), and grades
@@ -266,8 +269,10 @@ Follow the packaged [real bench guide](src/dryheave/resources/examples/real-benc
    `codebase-consistency`, `test-quality`) score quality without gating and can be
    overridden by id or dropped via `skip_defaults`. See
    [case contracts](docs/tech/cases.md).
-2. `advanced profile create NAME --agent codex|claude --model MODEL` freezes selected
+2. `advanced profile create NAME --agent codex|claude|pi --model MODEL` freezes selected
    inputs without a JSON spec; legacy `advanced profile capture` remains supported.
+   For Pi, `--models` selects a `models.json` for local or custom endpoints using
+   `$VAR` or `${VAR}` runtime references (never literal keys or `!command`).
    Both freeze explicitly selected native config, instruction,
    skill and plugin bytes. `advanced profile derive/diff` records one model, skill or
    label change while historical inputs remain immutable.
@@ -324,7 +329,7 @@ run started, it refuses and lists what changed unless `--new-run` is passed. The
 bench includes the built-in price table, so after an update that changes that table an
 unfinished run is refused as changed even though the file is the same; `--new-run`
 starts a fresh run, and the earlier run stays reportable. Its JSON result's `live_config` maps each agent
-with a live snapshot in the run, `claude` and `codex`, to the manifest recorded
+with a live snapshot in the run (`claude`, `codex` or `pi`) to the manifest recorded
 in the run journal's first `live-config` event for that agent (`source`,
 `entries`, `files`, `bytes`, `tree_sha256`, `settings_sha256`,
 `instructions_sha256`, `skills`, `enabled_plugins`, `mcp_servers`,
@@ -333,8 +338,8 @@ agent, so no value carries an `agent` key. A Claude manifest also carries
 `state_sha256`, except in runs recorded before that field existed.
 
 A variant is `NAME=[AGENT:]MODEL[@EFFORT][,-mcp:SERVER...]` with `AGENT` either
-`claude` (the default) or `codex`, so `luna-high=codex:gpt-5.6-luna@high` runs
-Codex beside Claude variants on the same case.
+`claude` (the default), `codex` or `pi`, so `luna-high=codex:gpt-5.6-luna@high` runs
+Codex and `local=pi:provider/model@low` runs Pi beside Claude variants on the same case.
 Any other letters-only prefix, such as `codx:` or `Codex:`, is refused as a
 mistyped agent; a prefix with digits, dots or dashes is read as part of a Claude
 model name instead, since a model ID such as a Bedrock
@@ -442,10 +447,11 @@ already read the store are outside this boundary. See [viewer](docs/tech/viewer.
 
 `doctor` checks availability and the installed tui-test package without downloading,
 launching agents, inspecting config or making model calls. `data.agents` reports
-Claude and Codex: installed (found on `PATH`) and whether a credential is visible
-(`CLAUDE_CODE_OAUTH_TOKEN` is set; Codex's `auth.json` exists), checked for
-presence only, never read; a missing one says "credential not visible to this
-process". Inspect `data.ready` and each diagnostic; a successful diagnostic command
+Claude, Codex and Pi: installed (found on `PATH`) and whether a credential is visible
+(`CLAUDE_CODE_OAUTH_TOKEN` is set; Codex's `auth.json` exists; Pi's `models.json`
+exists — `auth.json` is not copied into isolated Pi runs and provider env vars
+are not enumerated), checked for presence only, never read; a missing one says
+"credential not visible to this process". Inspect `data.ready` and each diagnostic; a successful diagnostic command
 can still report missing tools. Preflight adds exact profile argv, native roots and fidelity issues.
 
 ## Optional operator skills

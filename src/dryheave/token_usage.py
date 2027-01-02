@@ -48,3 +48,22 @@ def codex_usage(
         )
     except ValidationError:
         return None
+
+
+def pi_usage(raw: dict[str, JsonValue], *, provenance: str) -> TokenUsage | None:
+    def number(key: str) -> int | None:
+        value = raw.get(key)
+        return value if type(value) is int and value >= 0 else None
+
+    try:
+        return TokenUsage(
+            uncached_input=number("input"),
+            cache_read=number("cacheRead"),
+            cache_write=number("cacheWrite"),
+            cache_write_1h=number("cacheWrite1h"),
+            output=number("output"),
+            reasoning=number("reasoning"),
+            provenance=provenance,
+        )
+    except ValidationError:
+        return None

@@ -69,12 +69,12 @@ def register_operators(registry: CommandRegistry) -> None:
             registry.handler(command, _manage)
     doctor = registry.add(
         "doctor",
-        help_text="Check runtime tools, and whether Claude and Codex are installed with a "
+        help_text="Check runtime tools, and whether Claude, Codex and Pi are installed with a "
         "visible credential, without model calls or state discovery.",
         audiences=("user",),
     )
     doctor.add_argument("--tui-test", help=TUI_TEST_UNUSED_HELP)
-    doctor.add_argument("--agent", choices=["codex", "claude"])
+    doctor.add_argument("--agent", choices=["codex", "claude", "pi"])
     doctor.add_argument("--runtime-root", type=Path)
     registry.handler(doctor, _doctor)
     example = registry.add(

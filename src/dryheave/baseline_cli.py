@@ -24,7 +24,8 @@ from dryheave.cases import load_frozen_case
 from dryheave.commands import CommandRegistry
 from dryheave.errors import InputError
 from dryheave.host import HostContext
-from dryheave.models import AgentKind
+from dryheave.models import EFFORTS, AgentKind
+from dryheave.pi_policy import PI_EFFORTS
 from dryheave.role_choices import VARIANT_AGENTS, parse_role, parse_variant
 from dryheave.runner_models import RunBudget
 from dryheave.storage import ObjectStore
@@ -40,7 +41,7 @@ def _checked_model(text: str, agent: AgentKind) -> str:
             "Variant changes (',-mcp:SERVER') and agent prefixes ('codex:') are not accepted; "
             "choose the agent with --agent."
         )
-    choice = parse_role(stripped)
+    choice = parse_role(stripped, efforts=PI_EFFORTS if agent == AgentKind.PI else EFFORTS)
     return stripped if choice.effort is None else f"{choice.model}@{choice.effort}"
 
 
@@ -56,12 +57,21 @@ def _baseline(args: argparse.Namespace, store: ObjectStore) -> dict[str, JsonVal
     measured = case_complexity(store, case_id, frozen, table)
     for line in measured.reasons(table):
         _progress(line)
-    suggested = suggested_model(table, agent, measured.tier)
-    model = _checked_model(args.model, agent) if args.model else suggested
-    _progress(
-        f"suggested model for a {measured.tier} case on {agent.value}: {suggested}"
-        + (f"; using {model} from --model" if args.model else "")
-    )
+    if agent == AgentKind.PI:
+        if not args.model:
+            raise InputError(
+                "Baseline with --agent pi requires an explicit --model MODEL[@EFFORT]."
+            )
+        suggested: str | None = None
+        model = _checked_model(args.model, agent)
+        _progress(f"using {model} from --model on pi")
+    else:
+        suggested = suggested_model(table, agent, measured.tier)
+        model = _checked_model(args.model, agent) if args.model else suggested
+        _progress(
+            f"suggested model for a {measured.tier} case on {agent.value}: {suggested}"
+            + (f"; using {model} from --model" if args.model else "")
+        )
     variant = parse_variant(f"{BASELINE_VARIANT}={agent.value}:{model}")
     simulated_user = parse_role(args.simulated_user)
     judge = parse_role(args.judge)
@@ -113,14 +123,14 @@ def register_baseline(registry: CommandRegistry) -> None:
     parser.add_argument("case", metavar="CASE", help="Frozen case name: its cases/NAME folder.")
     parser.add_argument(
         "--agent",
-        choices=[AgentKind.CLAUDE.value, AgentKind.CODEX.value],
+        choices=[AgentKind.CLAUDE.value, AgentKind.CODEX.value, AgentKind.PI.value],
         required=True,
         help="The agent under test: the one the skill runs in.",
     )
     parser.add_argument(
         "--model",
         metavar="MODEL[@EFFORT]",
-        help="Override the model suggested for the case's tier.",
+        help="Override the model suggested for the case's tier (required for --agent pi).",
     )
     parser.add_argument(
         "--judge",

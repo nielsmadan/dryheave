@@ -117,13 +117,24 @@ def _tier(
     return rate, ""
 
 
-def _charge(record: UsageCharge, table: PriceTable | None, *, per_request: bool) -> UsageCharge:
+def _charge(
+    record: UsageCharge,
+    table: PriceTable | None,
+    *,
+    per_request: bool,
+    provider: str | None = None,
+) -> UsageCharge:
     model = record.observed_model or (
         record.requested_model if record.model_basis == "requested-root" else None
     )
     if record.cost is not None or table is None or model is None or record.usage is None:
         return record
-    rate = next((rate for rate in table.rates if rate.model == model), None)
+    lookup = (
+        f"{provider}/{model}"
+        if provider is not None and record.observed_model is not None
+        else model
+    )
+    rate = next((rate for rate in table.rates if rate.model == lookup), None)
     if rate is None or any(getattr(record.usage, name) is None for name in BILLABLE_FIELDS):
         return record
     tier, tier_reason = _tier(rate, record.usage, per_request=per_request)
@@ -213,8 +224,11 @@ def _known_descendants(root: str | None, session_graph: dict[str, str | None]) -
     return known
 
 
-def _observed_model(record: NativeUsage, events: tuple[NativeEvent, ...]) -> str | None:
+def _observed_model_and_provider(
+    record: NativeUsage, events: tuple[NativeEvent, ...]
+) -> tuple[str | None, str | None]:
     observed: str | None = None
+    provider: str | None = None
     for event in events:
         if event.kind != "metadata" or event.source != record.source or event.line > record.line:
             continue
@@ -229,7 +243,10 @@ def _observed_model(record: NativeUsage, events: tuple[NativeEvent, ...]) -> str
         model = event.data.get("model")
         if isinstance(model, str):
             observed = model
-    return observed
+        item_provider = event.data.get("provider")
+        if isinstance(item_provider, str):
+            provider = item_provider
+    return observed, provider
 
 
 def _part_key(
@@ -472,7 +489,7 @@ def agent_metrics(
     for record in records:
         key = _part_key(record, root=root, descendants=descendants, attributed_ids=attributed_ids)
         is_root = key[0] == "main"
-        observed = _observed_model(record, events)
+        observed, provider = _observed_model_and_provider(record, events)
         if observed is None and is_root and capture.launch:
             observed = capture.launch.observed_model
         usage = (
@@ -502,6 +519,7 @@ def agent_metrics(
             ),
             table,
             per_request=record.accounting == "response",
+            provider=provider,
         )
         charges.append(charge)
         grouped[key].append(charge)
