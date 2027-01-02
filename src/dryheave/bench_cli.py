@@ -115,7 +115,7 @@ def progress_to(command: str) -> Progress:
 _progress = progress_to("bench")
 
 
-EXECUTABLES = {AgentKind.CLAUDE: "claude", AgentKind.CODEX: "codex"}
+EXECUTABLES = {AgentKind.CLAUDE: "claude", AgentKind.CODEX: "codex", AgentKind.PI: "pi"}
 
 
 @dataclass(frozen=True)
@@ -611,8 +611,9 @@ def _register_create(benches: CommandGroup) -> None:
         action="append",
         required=True,
         metavar="NAME=[AGENT:]MODEL[@EFFORT][,-mcp:SERVER]",
-        help="Repeat per variant; AGENT is claude (default) or codex. Each starts from the same "
-        "snapshot of that agent's live config; -mcp:SERVER is Claude-only.",
+        help="Repeat per variant; AGENT is claude (default), codex or pi. Each starts from the same "
+        "snapshot of that agent's live config (Pi loads instructions, skills, prompts and themes; "
+        "extensions, MCP servers and project trust stay disabled); -mcp:SERVER is Claude-only.",
     )
     parser.add_argument(
         "--simulated-user",

@@ -411,7 +411,74 @@ def validate_arguments(arguments: tuple[str, ...]) -> None:
         reject_secret_bytes(argument.encode(), location=f"argv entry {index}")
 
 
-def inspect_config(content: bytes, target: str, *, location: str) -> dict[str, object]:
+PI_ENV_REFERENCE = re.compile(r"^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$")
+PI_HEADER_ENV_REFERENCE = re.compile(
+    r"^(?:Bearer\s+)?\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$",
+    re.IGNORECASE,
+)
+
+
+def _pi_env_reference(value: object, *, header: bool = False) -> bool:
+    pattern = PI_HEADER_ENV_REFERENCE if header else PI_ENV_REFERENCE
+    return isinstance(value, str) and pattern.fullmatch(value.strip()) is not None
+
+
+PI_PROVIDER_DEPTH = 2
+
+
+def _pi_models_field_error(path: tuple[str, ...], key: str, item: object) -> str | None:
+    child = (*path, key)
+    if key == "apiKey" and isinstance(item, str) and item.lstrip().startswith("!"):
+        return "command field " + ".".join(child)
+    if len(path) == PI_PROVIDER_DEPTH and path[0] == "providers" and key == "apiKey":
+        return None if _pi_env_reference(item) else "literal or command field " + ".".join(child)
+    if path[-1:] == ("headers",):
+        if isinstance(item, str) and item.lstrip().startswith("!"):
+            return "command field " + ".".join(child)
+        if TOKEN_HEADER.search(key) is not None or _credential_field(key):
+            return None if _pi_env_reference(item, header=True) else "field " + ".".join(child)
+    if _credential_field(key) and not _env_reference(key) and _literal(item):
+        return "field " + ".".join(child)
+    return _pi_models_credential(item, child)
+
+
+def _pi_models_credential(value: object, path: tuple[str, ...] = ()) -> str | None:
+    if isinstance(value, str):
+        if _url_password(value):
+            return "URL password in field " + ".".join(path) if path else "URL password"
+        return _string_credential(value, path)
+    if isinstance(value, Mapping):
+        return next(
+            (
+                found
+                for raw_key, item in value.items()
+                if (found := _pi_models_field_error(path, str(raw_key), item)) is not None
+            ),
+            None,
+        )
+    if isinstance(value, list | tuple):
+        return next(
+            (found for item in value if (found := _pi_models_credential(item, path)) is not None),
+            None,
+        )
+    return None
+
+
+def credential_in_pi_models(content: bytes, value: object) -> str | None:
+    return _material_outside_keys(content, value) or _pi_models_credential(value)
+
+
+def reject_pi_models_secrets(content: bytes, value: object, *, location: str) -> None:
+    _refuse(credential_in_pi_models(content, value), location)
+
+
+def inspect_pi_models_config(content: bytes, target: str, *, location: str) -> dict[str, object]:
+    return inspect_config(content, target, location=location, pi_models=True)
+
+
+def inspect_config(
+    content: bytes, target: str, *, location: str, pi_models: bool = False
+) -> dict[str, object]:
     try:
         if target.endswith(".toml"):
             parsed: dict[str, object] = tomllib.loads(content.decode())
@@ -419,10 +486,15 @@ def inspect_config(content: bytes, target: str, *, location: str) -> dict[str, o
             parsed = dict(parse_json(content))
         else:
             raise InputError("Configuration assets require a JSON or TOML target.")
-    except (UnicodeError, tomllib.TOMLDecodeError) as error:
+    except (InputError, UnicodeError, tomllib.TOMLDecodeError) as error:
+        if isinstance(error, InputError) and not target.endswith(".json"):
+            raise
         reject_secret_bytes(content, location=location)
         raise InputError(f"Invalid config syntax in selected asset {target}.") from error
-    reject_config_secrets(content, parsed, location=location)
+    if pi_models:
+        reject_pi_models_secrets(content, parsed, location=location)
+    else:
+        reject_config_secrets(content, parsed, location=location)
     reject_trust_fields(parsed)
     return parsed
 

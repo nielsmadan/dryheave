@@ -119,11 +119,39 @@ def test_a_bench_budget_cannot_stand_in_for_a_run_budget():
         ({"variants": (VARIANT, VARIANT)}, "variant names must be distinct"),
         ({"cases": ({"case": "task", "baseline": "pending"},)}, "baseline"),
         ({"variants": (VARIANT | {"agent": "gemini"},)}, "agent"),
+        ({"variants": (VARIANT | {"effort": "off"},)}, "effort 'off'"),
+        (
+            {
+                "variants": (
+                    {
+                        "name": "local",
+                        "agent": "pi",
+                        "model": "localstub/stub-local",
+                        "effort": "ultra",
+                    },
+                )
+            },
+            "Pi effort",
+        ),
     ],
 )
 def test_invalid_bench_contents_are_refused(changes, message):
     with pytest.raises(InputError, match=message):
         _bench(**changes)
+
+
+def test_pi_bench_variant_accepts_off_effort():
+    bench = _bench(
+        variants=(
+            {
+                "name": "local",
+                "agent": "pi",
+                "model": "localstub/stub-local",
+                "effort": "off",
+            },
+        )
+    )
+    assert bench.variants[0].effort == "off"
 
 
 def test_bench_file_paths_need_a_filename_safe_name(tmp_path):

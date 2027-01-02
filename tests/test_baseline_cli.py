@@ -198,3 +198,35 @@ def test_baseline_refuses_a_case_folder_edited_since_its_freeze(
     with pytest.raises(InputError, match="cases/task changed since it was frozen; freeze task"):
         baseline_cli._baseline(_args(bench_workspace, "--agent", "claude"), store)
     assert launched["executed"] == []
+
+
+def test_baseline_pi_requires_explicit_model_and_records_no_suggestion(
+    store, benchmark, bench_workspace, launched, monkeypatch, capsys
+):
+    pi_home = bench_workspace.root.parent / "pi-home"
+    pi_home.mkdir()
+    (pi_home / "models.json").write_text("{}")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(pi_home))
+    with pytest.raises(InputError, match="--agent pi requires an explicit --model"):
+        baseline_cli._baseline(_args(bench_workspace, "--agent", "pi"), store)
+    result = baseline_cli._baseline(
+        _args(
+            bench_workspace,
+            "--agent",
+            "pi",
+            "--model",
+            "localstub/stub-local@off",
+            "--check-only",
+        ),
+        store,
+    )
+    assert launched["executed"] == []
+    assert result["suggested_model"] is None
+    assert result["model"] == "localstub/stub-local@off"
+    _, recipe = _variant_recipe(store, result["bench_id"])
+    assert (recipe.agent.value, recipe.model, recipe.effort) == (
+        "pi",
+        "localstub/stub-local",
+        "off",
+    )
+    assert "using localstub/stub-local@off from --model on pi" in capsys.readouterr().err

@@ -6,12 +6,20 @@ from pydantic import ValidationError
 from dryheave.codex_policy import CODEX_SANDBOX_ARGUMENTS
 from dryheave.constants import CLAUDE_AUTH_VARIABLE
 from dryheave.errors import InputError
-from dryheave.models import ROLE, AgentKind, CommandSpec, EnvironmentReference, role_problem
+from dryheave.models import (
+    EFFORTS,
+    ROLE,
+    AgentKind,
+    CommandSpec,
+    EnvironmentReference,
+    role_problem,
+)
+from dryheave.pi_policy import PI_EFFORTS
 from dryheave.profile_models import NativeRecipe, codex_auth_reference
 from dryheave.role_models import ClaudeRoleRuntime, RoleBudget, RoleRecipe
 from dryheave.skill_names import ALL_SKILL_NAMES
 
-VARIANT_AGENTS = {"claude": AgentKind.CLAUDE, "codex": AgentKind.CODEX}
+VARIANT_AGENTS = {"claude": AgentKind.CLAUDE, "codex": AgentKind.CODEX, "pi": AgentKind.PI}
 AGENT_PREFIX = re.compile(r"[A-Za-z]+")
 VARIANT = re.compile(r"^([a-zA-Z0-9][a-zA-Z0-9_.-]{0,127})=([^,]+)((?:,[^,]+)*)$")
 SIMULATED_USER_CALL_SECONDS = 180
@@ -37,8 +45,8 @@ class VariantChoice:
     removed_mcp_servers: tuple[str, ...]
 
 
-def parse_role(text: str) -> RoleChoice:
-    problem = role_problem(text)
+def parse_role(text: str, *, efforts: tuple[str, ...] = EFFORTS) -> RoleChoice:
+    problem = role_problem(text, efforts)
     match = ROLE.fullmatch(text.strip())
     if problem is not None or match is None:
         raise InputError(f"Role {text!r}: {problem}.")
@@ -54,9 +62,9 @@ def parse_variant(text: str) -> VariantChoice:
     if sep and prefix in VARIANT_AGENTS:
         agent, model = VARIANT_AGENTS[prefix], rest
     elif sep and AGENT_PREFIX.fullmatch(prefix):
-        raise InputError(
-            f"Variant {name}: unknown agent {prefix!r}; AGENT is {' or '.join(VARIANT_AGENTS)}."
-        )
+        names = list(VARIANT_AGENTS)
+        expected = ", ".join(names[:-1]) + " or " + names[-1]
+        raise InputError(f"Variant {name}: unknown agent {prefix!r}; AGENT is {expected}.")
     else:
         agent, model = AgentKind.CLAUDE, match[2]
     removed = []
@@ -67,7 +75,10 @@ def parse_variant(text: str) -> VariantChoice:
         removed.append(value)
     return checked_variant(
         VariantChoice(
-            name=name, agent=agent, role=parse_role(model), removed_mcp_servers=tuple(removed)
+            name=name,
+            agent=agent,
+            role=parse_role(model, efforts=PI_EFFORTS if agent == AgentKind.PI else EFFORTS),
+            removed_mcp_servers=tuple(removed),
         )
     )
 
@@ -86,6 +97,7 @@ def _recipe_refusal(error: ValidationError) -> str:
 
 def variant_recipe(choice: VariantChoice, executable: str) -> NativeRecipe:
     codex = choice.agent == AgentKind.CODEX
+    claude = choice.agent == AgentKind.CLAUDE
     return NativeRecipe(
         agent=choice.agent,
         executable=executable,
@@ -97,7 +109,7 @@ def variant_recipe(choice: VariantChoice, executable: str) -> NativeRecipe:
         removed_mcp_servers=choice.removed_mcp_servers,
         arguments=CODEX_SANDBOX_ARGUMENTS if codex else (),
         runtime_files=(codex_auth_reference(),) if codex else (),
-        environment=() if codex else (EnvironmentReference(name=CLAUDE_AUTH_VARIABLE),),
+        environment=(EnvironmentReference(name=CLAUDE_AUTH_VARIABLE),) if claude else (),
     )
 
 

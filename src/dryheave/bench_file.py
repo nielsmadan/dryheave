@@ -15,7 +15,8 @@ from dryheave.baseline_tiers import tier_table
 from dryheave.bench_models import MAX_TRIALS
 from dryheave.errors import ConflictError, InputError, NotFoundError
 from dryheave.filesystem import atomic_write, read_bytes
-from dryheave.models import Effort, Name, RunId, StrictModel, checked_name, role_problem
+from dryheave.models import EFFORTS, Effort, Name, RunId, StrictModel, checked_name, role_problem
+from dryheave.pi_policy import validate_pi_effort
 from dryheave.runner_models import BudgetFigures, RunBudget
 from dryheave.serialization import parse_json
 
@@ -38,10 +39,18 @@ RoleText = Annotated[str, AfterValidator(_role)]
 
 class BenchVariant(StrictModel):
     name: Name
-    agent: Literal["claude", "codex"]
+    agent: Literal["claude", "codex", "pi"]
     model: str = Field(min_length=1)
-    effort: Effort | None = None
+    effort: Effort | Literal["off"] | None = None
     removed_mcp_servers: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def agent_effort(self) -> Self:
+        if self.agent == "pi":
+            validate_pi_effort(self.effort)
+        elif self.effort is not None and self.effort not in EFFORTS:
+            raise ValueError(f"effort {self.effort!r} is not one of {', '.join(EFFORTS)}")
+        return self
 
 
 class BenchCase(StrictModel):

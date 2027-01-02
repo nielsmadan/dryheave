@@ -28,6 +28,7 @@ from dryheave.models import (
     RelativePath,
     StrictModel,
 )
+from dryheave.pi_policy import PI_RESERVED_ENVIRONMENT, validate_pi_effort
 from dryheave.skill_names import ALL_SKILL_NAMES
 
 Text = Annotated[
@@ -110,6 +111,7 @@ class NativeRecipe(StrictModel):
     runtime_files: tuple[RuntimeFileReference, ...] = ()
     codex_discovery: Literal["disabled-plugins", "selected-plugins"] | None = None
     claude_discovery: Literal["selected-2.1.278"] | None = None
+    pi_discovery: Literal["selected-1.12.0"] | None = None
     config_source: Literal["selected", "live"] = "selected"
     removed_mcp_servers: tuple[Text, ...] = ()
 
@@ -120,7 +122,7 @@ class NativeRecipe(StrictModel):
     @model_serializer(mode="wrap")
     def serialized(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         value: dict[str, object] = handler(self)
-        for name in ("codex_discovery", "claude_discovery"):
+        for name in ("codex_discovery", "claude_discovery", "pi_discovery"):
             if getattr(self, name) is None:
                 value.pop(name, None)
         if self.config_source == "selected":
@@ -131,14 +133,18 @@ class NativeRecipe(StrictModel):
 
     @model_validator(mode="after")
     def agent_contract(self) -> Self:
-        if self.agent not in {AgentKind.CLAUDE, AgentKind.CODEX}:
-            raise ValueError("Native recipes run only Claude and Codex agents")
+        if self.agent not in {AgentKind.CLAUDE, AgentKind.CODEX, AgentKind.PI}:
+            raise ValueError("Native recipes run only Claude, Codex and Pi agents")
         return self
 
     @model_validator(mode="after")
     def live_contract(self) -> Self:
         if self.config_source == "live":
-            if self.claude_discovery is not None or self.codex_discovery is not None:
+            if (
+                self.claude_discovery is not None
+                or self.codex_discovery is not None
+                or self.pi_discovery is not None
+            ):
                 raise ValueError("Live config snapshots exclude selected discovery policies")
             if self.agent == AgentKind.CODEX:
                 validate_codex_effort(self.effort)
@@ -146,8 +152,14 @@ class NativeRecipe(StrictModel):
                     raise ValueError("MCP server removal applies only to live Claude configs")
             elif self.agent == AgentKind.CLAUDE:
                 validate_effort(self.model, self.effort)
+            elif self.agent == AgentKind.PI:
+                validate_pi_effort(self.effort)
+                if self.removed_mcp_servers:
+                    raise ValueError("MCP server removal applies only to live Claude configs")
             else:
-                raise ValueError("Live config snapshots are supported only for Claude and Codex")
+                raise ValueError(
+                    "Live config snapshots are supported only for Claude, Codex and Pi"
+                )
         elif self.removed_mcp_servers:
             raise ValueError("MCP server removal applies only to live config snapshots")
         if len(set(self.removed_mcp_servers)) != len(self.removed_mcp_servers):
@@ -172,12 +184,21 @@ class NativeRecipe(StrictModel):
                 raise ValueError(
                     "Claude selected policy requires the OAuth token reference without alternate provider or API-billing references"
                 )
-        if self.codex_discovery is not None and (
-            self.agent != AgentKind.CODEX or self.version not in CODEX_PROFILE_VERSIONS
-        ):
-            raise ValueError(
-                "explicit Codex discovery policy requires version " + CODEX_PROFILE_VERSION_TEXT
-            )
+        if self.codex_discovery is not None:
+            if self.agent != AgentKind.CODEX or self.version not in CODEX_PROFILE_VERSIONS:
+                raise ValueError(
+                    "explicit Codex discovery policy requires version " + CODEX_PROFILE_VERSION_TEXT
+                )
+            validate_codex_effort(self.effort)
+        if self.agent == AgentKind.PI:
+            validate_pi_effort(self.effort)
+        if self.pi_discovery is not None:
+            if self.agent != AgentKind.PI:
+                raise ValueError("Explicit Pi discovery policy requires the Pi agent")
+            if self.launcher or any(argument != "--verbose" for argument in self.arguments):
+                raise ValueError(
+                    "Pi selected policy supports only --verbose native arguments; agents must use the native TUI without extension or discovery overrides"
+                )
         if (
             self.agent != AgentKind.CODEX
             and self.config_source != "live"
@@ -195,6 +216,7 @@ class NativeRecipe(StrictModel):
             "XDG_STATE_HOME",
             "TMPDIR",
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            *PI_RESERVED_ENVIRONMENT,
         }
         if len(set(names)) != len(names) or set(names) & reserved:
             raise ValueError("environment names must be unique and cannot override owned roots")

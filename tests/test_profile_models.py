@@ -132,10 +132,19 @@ def test_recipe_names_a_live_codex_agent(agent, config_source, live_codex):
     assert recipe.live_codex is live_codex
 
 
-@pytest.mark.parametrize("agent", [AgentKind.DROID, AgentKind.PI, AgentKind.OPENCODE])
+@pytest.mark.parametrize("agent", [AgentKind.DROID, AgentKind.OPENCODE])
 def test_recipe_rejects_agents_that_only_supply_logs(agent):
-    with pytest.raises(ValidationError, match="only Claude and Codex agents"):
+    with pytest.raises(ValidationError, match="only Claude, Codex and Pi agents"):
         NativeRecipe(agent=agent, executable="native")
+
+
+def test_pi_discovery_serializes_only_when_set():
+    plain = NativeRecipe(agent=AgentKind.PI, executable="pi")
+    assert "pi_discovery" not in json.loads(canonical_json(plain))
+    codex = NativeRecipe(agent=AgentKind.CODEX, executable="codex")
+    assert "pi_discovery" not in json.loads(canonical_json(codex))
+    pi = NativeRecipe(agent=AgentKind.PI, executable="pi", pi_discovery="selected-1.12.0")
+    assert json.loads(canonical_json(pi))["pi_discovery"] == "selected-1.12.0"
 
 
 def test_runtime_file_reference_serializes_its_default_source_only_when_set():

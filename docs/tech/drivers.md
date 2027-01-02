@@ -17,7 +17,9 @@ lock and persist attempt/launch identity before constructing a native session.
   new files by device/inode, byte offset, line and event sequence. `poll()` returns
   new native events; `cursor()` is a persisted submission boundary. Codex logs
   normally appear beneath the owned `CODEX_HOME/sessions`; Claude logs beneath
-  the owned `CLAUDE_CONFIG_DIR/projects`. Supply only the owned native log root.
+  the owned `CLAUDE_CONFIG_DIR/projects`; Pi logs directly beneath the owned
+  `PI_CODING_AGENT_SESSION_DIR` (created at startup). Supply only the owned
+  native log root.
   Parent history copied into a forked Codex subagent rollout (records before
   `subagent_history_start_ordinal`) is retained as raw evidence and still counts
   toward the byte limit, but it is not parsed and does not count toward the
@@ -46,8 +48,9 @@ lock and persist attempt/launch identity before constructing a native session.
   test command that writes no new native log event is reported too, which is why
   the feature only reports and never ends, nudges or changes an attempt.
   - Matching uses explicit tool call IDs only: Claude `tool_use.id` with
-    `tool_result.tool_use_id`, and Codex `function_call`/`custom_tool_call`
-    `call_id` with `function_call_output`/`custom_tool_call_output` `call_id`.
+    `tool_result.tool_use_id`, Codex `function_call`/`custom_tool_call`
+    `call_id` with `function_call_output`/`custom_tool_call_output` `call_id`,
+    and Pi `toolCall.id` with `toolResult.toolCallId`.
     Calls without an ID are ignored rather than guessed. An `aborted` event
     (closing that turn when `turn_id` is set, else the thread) or a `completed`
     event with a matching `turn_id` closes open calls.
@@ -134,7 +137,9 @@ Each `type` command may take `command_seconds` plus 0.05 seconds per typed
 character, bounded by the terminal lifetime; key presses keep `command_seconds`.
 A `type` or Shift+Enter that loses its acknowledgement has submitted nothing, so
 the driver reads the composer instead of failing: an exact match continues to
-Enter; anything else is cleared with Ctrl+U, pressed until the composer reads
+Enter; anything else is cleared with Ctrl+U (Pi deletes to column 0 and joins
+lines on subsequent presses at column 0; Ctrl+C is avoided because two presses
+within 500 ms exit Pi), pressed until the composer reads
 empty (Claude 2.1.296 kills one wrapped row, then its newline, per press), and
 the whole prompt is retyped once. A composer that still does not match, or does
 not clear, stops as `partial_input` without Enter. Screen reads that lose their
@@ -384,6 +389,36 @@ through `Terminal.press`, which accepts only `Up`, `Down`, `Space`, `Enter` and
 the digits `1`-`9`, and sends them as tui-test key presses (verified against
 0.1.2: a digit name sends that one byte); Escape is never sent.
 
+Pi 1.12.0 is verified live against a localhost OpenAI-compatible SSE stub server
+with an owned agent directory, session directory and minimal environment.
+`drivers.pi.PiAdapter` parses `session`, `model_change`, `thinking_level_change`,
+`message` (`user`, `assistant`, `toolResult`, `bashExecution`), `usage`,
+`compaction` and `branch_summary` records. `session` emits `session_version`
+rather than `cli_version` because Pi's JSONL header stores the session format
+version. `stopReason: "stop"` completes the turn, `"aborted"` and `"length"`
+emit `aborted`, and `"error"` emits `turn_error` metadata. With Pi's default
+auto-retry enabled, an error turn retries before returning to an idle composer;
+`DriverSession` waits for `CLOSED_POLLS` consecutive idle empty-composer
+non-busy polls after `turn_error` before reporting `error` (so a retry clears
+it). Pi renders the composer between two horizontal rules (`─`), wraps at
+`screen.cols - 1`, collapses bracketed pastes over 10 lines or 1,000 characters
+to `[paste #N +L lines]` / `[paste #N C chars]` (with tabs expanded to four
+spaces), scrolls shorter multi-line pastes under a `── ↑ N more ──` top rule,
+renders `?/<window>` after compaction until the next response, and shows a
+folder-trust prompt (`Trust project folder?` with a trailing rule line) that
+stops as `approval`. The no-models warning banner is reported as `unsupported`
+only when no model is available (`no-model` in the status line or no active
+editor); pre-turn auth/config error banners (`Error: No API key found for `,
+`Error: Authentication failed`, `Error: No model selected.`,
+`Error: Failed to resolve `) stop as `error` when waiting for acceptance;
+unknown dialogs stop as `unsupported` (`needs_input`). Slash-command follow-ups
+are not yet enabled for Pi (requires non-bracketed typing, `/skill:name`
+mapping and expanded `<skill>` acceptance matching). Pricing matches Pi
+observations by `provider/model` when metadata includes `provider`, so a custom
+or proxy provider sharing a bare listed model name stays unpriced (`unknown`
+cost). Unverified live: real hosted/local model servers, subscription/OAuth
+`auth.json` binding and custom extension dialogs.
+
 Usage keeps response/session/thread/root-turn identity, raw categories and source
 provenance. Responses deduplicate by identity; cumulative records are marked
 superseded only when response records exist for that same thread. Cumulative
@@ -411,7 +446,7 @@ screen)` is true only when all of these hold:
   - Codex (`request_user_input`, wording from the 0.162.1 binary): a
     `Question N/M` header line, and in the last two visible lines a footer with a
     `<key> to submit answer` or `<key> to submit all` hint.
-  - Droid: no question tool is known, so a Droid screen never qualifies.
+  - Pi and Droid: no question tool is known, so their screens never qualify.
 - `permission_like(text)` finds no permission or mode wording.
 
 Any other unrecognised screen, including every permission, mode, approval, trust

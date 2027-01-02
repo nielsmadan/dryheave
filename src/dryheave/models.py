@@ -111,12 +111,12 @@ EFFORTS: tuple[str, ...] = get_args(Effort)
 ROLE = re.compile(r"^([^@,\s]+)(?:@([a-z]+))?$")
 
 
-def role_problem(text: str) -> str | None:
+def role_problem(text: str, efforts: tuple[str, ...] = EFFORTS) -> str | None:
     match = ROLE.fullmatch(text.strip())
     if match is None:
         return f"expected MODEL or MODEL@EFFORT, got {text!r}"
-    if match[2] is not None and match[2] not in EFFORTS:
-        return f"effort {match[2]!r} is not one of {', '.join(EFFORTS)}"
+    if match[2] is not None and match[2] not in efforts:
+        return f"effort {match[2]!r} is not one of {', '.join(efforts)}"
     return None
 
 

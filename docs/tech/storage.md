@@ -317,8 +317,8 @@ signatures. Immutable input checks and native cheat check remain separate concer
 ### Live config snapshots
 
 A run with a live-config profile keeps one snapshot per agent beside its journal:
-`runs/<run-id>/live-config/` for Claude and `runs/<run-id>/live-config-codex/` for
-Codex. A `bench run` launch check writes the same layout under `failed-launches/<id>/`. Each
+`runs/<run-id>/live-config/` for Claude, `runs/<run-id>/live-config-codex/` for
+Codex and `runs/<run-id>/live-config-pi/` for Pi. A `bench run` launch check writes the same layout under `failed-launches/<id>/`. Each
 snapshot holds the copied entries, a `manifest.json` (`LiveConfigManifest`) and,
 for Claude only, `state.json` with the shareable part of `.claude.json`. The
 snapshot is staged as a `.partial` sibling and renamed into place once complete;
@@ -326,8 +326,8 @@ nothing rewrites it afterwards, including `manifest.json`.
 
 When a run first takes a snapshot, it appends a run-level `live-config` event
 whose data is the manifest's own serialization, the same form as `manifest.json`:
-a Codex manifest carries `"agent": "codex"`, a Claude manifest omits `agent`, and
-both omit `state_sha256` when it is unset. A manifest without `agent` parses as
+a Codex manifest carries `"agent": "codex"`, a Pi manifest carries `"agent": "pi"`,
+a Claude manifest omits `agent`, and all omit `state_sha256` when it is unset. A manifest without `agent` parses as
 Claude.
 The fields are `schema_version: 1`, `source`, `entries`, `files`, `bytes`,
 `tree_sha256`, `settings_sha256`, `instructions_sha256`, `skills`,

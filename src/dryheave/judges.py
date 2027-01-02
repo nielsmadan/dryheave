@@ -210,7 +210,7 @@ def _relative(text: str, roots: tuple[str, ...]) -> str:
 def _action(event: NativeEvent, roots: tuple[str, ...]) -> str | None:
     data = event.data
     kind = string(data.get("type")) or ""
-    if kind == "tool_result" or kind.endswith("_output"):
+    if kind in {"tool_result", "toolResult"} or kind.endswith("_output"):
         return None
     name = (
         string(data.get("name"))

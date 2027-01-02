@@ -14,17 +14,19 @@ from dryheave.codex_policy import CODEX_HOME_DIRECTORY, CODEX_HOME_VARIABLE
 from dryheave.errors import InputError, SnapshotChangedError
 from dryheave.filesystem import atomic_write, configured_directory, ensure_directory, read_bytes
 from dryheave.models import AgentKind, JournalEvent
+from dryheave.pi_policy import PI_CONTEXT_FILENAMES, PI_HOME_DIRECTORY, PI_HOME_VARIABLE
 from dryheave.profile_models import LiveConfigManifest, NativeRecipe
 from dryheave.profile_security import (
     SENSITIVE_PARTS,
     credential_file,
     reject_live_config_secrets,
+    reject_pi_models_secrets,
     reject_prose_secrets,
     reject_secret_bytes,
     secret_location,
     sensitive_path,
 )
-from dryheave.serialization import canonical_json, digest, parse_model
+from dryheave.serialization import canonical_json, digest, parse_json, parse_model
 from dryheave.tree_copy import TreeLimits, TreePolicy, copy_tree
 
 CLAUDE_ENTRIES = (
@@ -40,6 +42,31 @@ CLAUDE_ENTRIES = (
 )
 CODEX_ENTRIES = ("config.toml", "AGENTS.md", "skills", "rules", "prompts", "hooks", "hooks.json")
 CODEX_PROSE = frozenset({"AGENTS.md", "skills", "prompts"})
+PI_ENTRIES = (
+    "settings.json",
+    "models.json",
+    "keybindings.json",
+    "SYSTEM.md",
+    "APPEND_SYSTEM.md",
+    "AGENTS.override.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "skills",
+    "prompts",
+    "themes",
+)
+PI_PROSE = frozenset(
+    {
+        "SYSTEM.md",
+        "APPEND_SYSTEM.md",
+        "AGENTS.override.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "skills",
+        "prompts",
+    }
+)
+PI_STRUCTURED = frozenset({"settings.json", "models.json", "keybindings.json"})
 REBASED_PLUGIN_FILES = ("plugins/installed_plugins.json", "plugins/known_marketplaces.json")
 LIVE_CONFIG_DIRECTORY = "live-config"
 STATE_FILE = "state.json"
@@ -98,13 +125,14 @@ class LiveLayout(NamedTuple):
     post_copy: Callable[[Path, LiveConfigManifest], None] | None
 
 
-def _parse_json(content: bytes, path: Path) -> dict[str, JsonValue]:
+def _parse_json(content: bytes, path: Path, *, label: str = "Claude") -> dict[str, JsonValue]:
     try:
-        value = json.loads(content)
-    except (ValueError, UnicodeDecodeError) as error:
-        raise InputError(f"Live Claude config file is not valid JSON: {path}") from error
-    if not isinstance(value, dict):
-        raise InputError(f"Live Claude config file is not a JSON object: {path}")
+        value = parse_json(content)
+    except InputError as error:
+        message = str(error)
+        if message == "Expected a JSON object.":
+            raise InputError(f"Live {label} config file is not a JSON object: {path}") from error
+        raise InputError(f"Live {label} config file is not valid JSON: {path}") from error
     return value
 
 
@@ -153,25 +181,32 @@ def _screen_codex(relative: str, content: bytes) -> object:
     return None
 
 
-def _admit_codex(relative: str, directory: bool) -> bool:
-    name = relative.rpartition("/")[2]
-    if name.lower() == ".git" or (_prose(relative) and name in SKIPPED_DEPENDENCIES):
-        return False
-    if _prose(relative) and credential_file(name):
-        if directory:
+def _admit_prose_tree(prose_roots: frozenset[str]) -> Callable[[str, bool], bool]:
+    def _admit(relative: str, directory: bool) -> bool:
+        name = relative.rpartition("/")[2]
+        in_prose = relative.split("/", maxsplit=1)[0] in prose_roots
+        if name.lower() == ".git" or (in_prose and name in SKIPPED_DEPENDENCIES):
+            return False
+        if in_prose and credential_file(name):
+            if directory:
+                raise InputError(
+                    f"Live config directory {relative} is named like a credential file; "
+                    "refusing to snapshot it."
+                )
             raise InputError(
-                f"Live config directory {relative} is named like a credential file; "
-                "refusing to snapshot it."
+                f"Live config path {relative} is a credential file; refusing to snapshot it."
             )
-        raise InputError(
-            f"Live config path {relative} is a credential file; refusing to snapshot it."
-        )
-    if not _prose(relative) and sensitive_path(relative):
-        raise InputError(
-            f"Live config path {relative} is a credential, history, cache or trust "
-            "path; refusing to snapshot it."
-        )
-    return True
+        if not in_prose and sensitive_path(relative):
+            raise InputError(
+                f"Live config path {relative} is a credential, history, cache or trust "
+                "path; refusing to snapshot it."
+            )
+        return True
+
+    return _admit
+
+
+_admit_codex = _admit_prose_tree(CODEX_PROSE)
 
 
 def _codex_link_target(relative: str, real: str) -> None:
@@ -203,15 +238,15 @@ def _claude_details(snapshot: Path, _parsed: Mapping[str, object]) -> LiveDetail
     )
 
 
-def _skill_name(directory: Path) -> str:
+def _skill_name(directory: Path, filename: str = SKILL_FILE) -> str:
     try:
-        with (directory / SKILL_FILE).open("rb") as stream:
+        with (directory / filename).open("rb") as stream:
             header = stream.read(SKILL_HEADER_BYTES).decode(errors="replace")
     except OSError:
-        return directory.name
+        return Path(filename).stem if filename != SKILL_FILE else directory.name
     lines = header.splitlines()
     if not lines or lines[0].strip() != "---":
-        return directory.name
+        return Path(filename).stem if filename != SKILL_FILE else directory.name
     frontmatter = next(
         (lines[1:index] for index in range(1, len(lines)) if lines[index].strip() == "---"), []
     )
@@ -223,7 +258,27 @@ def _skill_name(directory: Path) -> str:
         ),
         "",
     )
-    return named or directory.name
+    return named or (Path(filename).stem if filename != SKILL_FILE else directory.name)
+
+
+def live_skill_paths(skills_root: Path, disabled: Iterable[str]) -> list[Path]:
+    if not skills_root.is_dir():
+        return []
+    blocked = set(disabled)
+    directories = [
+        directory
+        for directory in _skill_directories(skills_root)
+        if _skill_name(directory) not in blocked
+    ]
+    markdown_files = [
+        entry
+        for entry in sorted(skills_root.iterdir())
+        if not entry.name.startswith(".")
+        and entry.is_file()
+        and entry.suffix == ".md"
+        and _skill_name(skills_root, entry.name) not in blocked
+    ]
+    return [*directories, *markdown_files]
 
 
 def _skill_directories(root: Path) -> list[Path]:
@@ -318,6 +373,40 @@ def _move_hook_trust(config_root: Path, manifest: LiveConfigManifest) -> None:
     )
 
 
+def _pi_prose(relative: str) -> bool:
+    return relative.split("/", maxsplit=1)[0] in PI_PROSE
+
+
+def _screen_pi(relative: str, content: bytes) -> object:
+    location = f"live Pi config file {relative}"
+    if relative in PI_STRUCTURED:
+        value = _parse_json(content, Path(relative), label="Pi")
+        if relative == "models.json":
+            reject_pi_models_secrets(content, value, location=location)
+        else:
+            reject_live_config_secrets(content, value, location=location)
+        return value
+    if _pi_prose(relative):
+        reject_prose_secrets(content, location=location)
+    else:
+        reject_secret_bytes(content, location=location)
+    return None
+
+
+_admit_pi = _admit_prose_tree(PI_PROSE)
+
+
+def _pi_details(snapshot: Path, _parsed: Mapping[str, object]) -> LiveDetails:
+    skills = snapshot / "skills"
+    directories = _skill_directories(skills)
+    return LiveDetails(
+        skills=tuple(sorted({_skill_name(directory) for directory in directories})),
+        enabled_plugins=(),
+        mcp_servers=(),
+        hook_events=(),
+    )
+
+
 _LAYOUTS: Mapping[AgentKind, LiveLayout] = MappingProxyType(
     {
         layout.agent: layout
@@ -356,6 +445,26 @@ _LAYOUTS: Mapping[AgentKind, LiveLayout] = MappingProxyType(
                 ),
                 details=_codex_details,
                 post_copy=_move_hook_trust,
+            ),
+            LiveLayout(
+                agent=AgentKind.PI,
+                label="Pi",
+                variable=PI_HOME_VARIABLE,
+                directory=PI_HOME_DIRECTORY,
+                snapshot=f"{LIVE_CONFIG_DIRECTORY}-pi",
+                entries=PI_ENTRIES,
+                settings="settings.json",
+                instructions="AGENTS.md",
+                state_file=None,
+                rebased=(),
+                policy=TreePolicy(
+                    dereference=True,
+                    screen=_screen_pi,
+                    admit=_admit_pi,
+                    link_target=_codex_link_target,
+                ),
+                details=_pi_details,
+                post_copy=None,
             ),
         )
     }
@@ -443,7 +552,14 @@ def _stage(
         bytes=tree.bytes,
         tree_sha256=_tree_sha256(tree.records),
         settings_sha256=tree.records.get(layout.settings),
-        instructions_sha256=tree.records.get(layout.instructions),
+        instructions_sha256=(
+            next(
+                (tree.records[name] for name in PI_CONTEXT_FILENAMES if name in tree.records),
+                None,
+            )
+            if layout.agent == AgentKind.PI
+            else tree.records.get(layout.instructions)
+        ),
         state_sha256=None if state is None else digest(state),
         **layout.details(staged, tree.parsed)._asdict(),
     )

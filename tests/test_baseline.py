@@ -234,6 +234,16 @@ def test_missing_credentials_name_every_role_that_needs_them(tmp_path):
     (tmp_path / "auth.json").write_text("")
     visible = {"CLAUDE_CODE_OAUTH_TOKEN": "reference-only", "CODEX_HOME": str(tmp_path)}
     assert missing_credentials(AgentKind.CODEX, visible) == ()
+    assert (
+        missing_credentials(
+            AgentKind.PI,
+            {
+                "CLAUDE_CODE_OAUTH_TOKEN": "reference-only",
+                "PI_CODING_AGENT_DIR": str(tmp_path / "empty"),
+            },
+        )
+        == ()
+    )
 
 
 def test_the_scan_finds_the_newest_passed_baseline_run_per_case(store, graded_benchmark):

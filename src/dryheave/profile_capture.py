@@ -6,6 +6,7 @@ from pathlib import Path
 from dryheave.errors import InputError, LimitError, PathError
 from dryheave.filesystem import directory_names, read_bytes
 from dryheave.models import AgentKind
+from dryheave.pi_policy import PI_CONFIG_FILENAMES, PI_CONTEXT_FILENAMES
 from dryheave.profile_models import AssetSelection, CaptureSpec, FrozenAsset
 from dryheave.profile_security import reject_sensitive_path
 from dryheave.serialization import digest
@@ -13,6 +14,10 @@ from dryheave.serialization import digest
 
 def validate_target(agent: AgentKind, selection: AssetSelection) -> None:
     target = selection.target
+    if agent == AgentKind.PI:
+        _validate_pi_target(selection)
+        reject_sensitive_path(target)
+        return
     native = ".codex" if agent == AgentKind.CODEX else ".claude"
     other = ".claude" if agent == AgentKind.CODEX else ".codex"
     instruction = "AGENTS" if agent == AgentKind.CODEX else "CLAUDE"
@@ -50,6 +55,37 @@ def validate_target(agent: AgentKind, selection: AssetSelection) -> None:
     if selection.kind == "plugin" and not target.startswith("plugins/"):
         raise InputError("Plugin resources must use an explicit plugins/name target.")
     reject_sensitive_path(target)
+
+
+def _validate_pi_target(selection: AssetSelection) -> None:
+    target = selection.target
+    parts = Path(target).parts
+    name = Path(target).name
+    if ".claude" in parts or ".codex" in parts:
+        raise InputError("Cross-agent configuration or instruction translation is unsupported.")
+    if selection.target_root == "home":
+        raise InputError("Home targets are not supported for Pi profiles.")
+    if selection.kind == "config":
+        if name not in PI_CONFIG_FILENAMES or (
+            selection.layer == "project" and not target.startswith(".pi/")
+        ):
+            raise InputError("Config target must use this agent's native settings path.")
+        if selection.layer == "global" and "/" in target:
+            raise InputError("Global settings must remain at the native config root.")
+    if selection.kind == "instruction" and name not in PI_CONTEXT_FILENAMES:
+        raise InputError("Instruction targets must use this agent's native instruction filename.")
+    if selection.kind == "skill":
+        prefixes = (
+            ("skills/",)
+            if selection.target_root == "config"
+            else (".pi/skills/", ".agents/skills/")
+        )
+        if not target.startswith(prefixes):
+            raise InputError("Skill targets must use a supported native skill directory.")
+    if selection.kind == "resource" and name in PI_CONFIG_FILENAMES:
+        raise InputError("Pi config files must be selected with kind 'config'.")
+    if selection.kind == "plugin":
+        raise InputError("Pi profiles do not support plugin assets; extensions are disabled.")
 
 
 class SelectedReader:

@@ -2,7 +2,7 @@
 
 Dryheave supports Python 3.13+ on macOS and Linux. Git must be on PATH. Native
 Windows execution is outside v1 support. Install an explicit
-Codex or Claude executable independently and retain its exact version in the
+Codex, Claude or Pi executable independently and retain its exact version in the
 profile recipe. A shell function needs an explicit argv launcher; resolving a
 same-named binary from PATH does not execute that function.
 
@@ -33,11 +33,12 @@ print(smoke_transport(pathlib.Path(sys.argv[1])).model_dump_json(indent=2))' .ca
 The folder must be new, and its absolute path at most 70 bytes.
 
 Doctor checks the running Python/platform, locates Git and an optional agent, and
-reads the version of the installed tui-test package. It does not check selected configuration. `data.agents` reports Claude and Codex:
+reads the version of the installed tui-test package. It does not check selected configuration. `data.agents` reports Claude, Codex and Pi:
 `installed` (found on `PATH`) and `credential` (`visible` when `CLAUDE_CODE_OAUTH_TOKEN`
-is set, or when Codex's `auth.json` exists; presence only, no value or file content is
-read; otherwise `not-visible` with an action saying "credential not visible to this
-process"). `data.ready` means the runtime availability checks passed; it does not
+is set, when Codex's `auth.json` exists, or when Pi's `models.json` exists (auth.json
+is not copied into isolated Pi runs); presence only, no value or file content is read;
+otherwise `not-visible` with
+an action saying "credential not visible to this process"). `data.ready` means the runtime availability checks passed; it does not
 include `data.agents`, and agent versions remain unverified.
 `data.checks` contains actions for missing/mismatched tools; for tui-test the
 action is to reinstall dryheave with its dependencies. The tui-test check also
@@ -72,7 +73,8 @@ UI, permission, auth and trust dialogs can stop as `needs_input`. The simulated 
 cannot approve them. Do not resend a prompt after ambiguous native delivery.
 
 Normal HOME is preserved by default for browser/device/native tool configuration.
-Captured inputs use a fresh CODEX_HOME or CLAUDE_CONFIG_DIR. Additional home,
+Captured inputs use a fresh `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or
+`PI_CODING_AGENT_DIR` (and `PI_CODING_AGENT_SESSION_DIR` for Pi). Additional home,
 ancestor, plugin, managed and system sources may still affect a run; selected
 source skill copies are disabled when frozen elsewhere, but complete discovery
 is not established. Strict profile mode currently refuses unresolved native
@@ -157,8 +159,24 @@ failed red/green-checked hidden checks. Successful live task completion remains
 unverified. The [Terra QA record](../tests/qa-cli/runs/2026-09-10-terra.md) preserves
 these observations and the two earlier scanner failures in that run.
 
-Native log discovery uses only the owned `sessions` directory for Codex and
-`projects` directory for Claude, including recovery. Plugins, caches and bundled
+Native log discovery uses only the owned `sessions` directory for Codex and Pi and
+`projects` directory for Claude, including recovery.
+
+Pi 1.12.0 runs as an agent under test with `--agent-dir`, `--session-dir`, `--offline`
+(`PI_OFFLINE=1`), `--no-extensions`, `--no-skills`, `--no-prompt-templates`, `--no-themes`,
+`--no-mcp`, `--no-context-files`, `--no-approve` and `--tui-mode regular`. Selected
+and live Pi skills (excluding Dryheave operator skills), live prompts and live themes
+are passed back explicitly via `--skill`, `--prompt-template` and `--theme`. Only the
+frozen workspace root instruction file and any selected or live global instruction file
+are passed via `--append-system-prompt` (global before project), so parent or user-home
+`AGENTS.md`/`CLAUDE.md` files do not load; live `SYSTEM.md` and `APPEND_SYSTEM.md` are
+snapshotted and screened, though `--append-system-prompt` suppresses `APPEND_SYSTEM.md`
+when an instruction file is passed. What stays unverified for Pi: runs against real
+hosted or local model servers, subscription/OAuth login via `auth.json` (not copied or
+bound into isolated runs), custom extension dialogs, slash-command follow-ups (currently
+refused for Pi), and uppercase `AGENTS.MD` / `CLAUDE.MD` filenames in live-config
+snapshots (omitted so case-insensitive filesystems never collide). Plugins, caches and
+bundled
 skills outside those directories do not consume the bounded log-entry budget.
 Fresh Codex configuration roots can still acquire plugins automatically; review
 the actual skill/configuration discovery when designing controlled comparisons.

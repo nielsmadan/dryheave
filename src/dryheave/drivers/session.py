@@ -22,6 +22,9 @@ from dryheave.drivers.dialogs import (
     menu_asks,
     menu_unsent,
     permission_like,
+    pi_busy,
+    pi_preturn_error,
+    pi_preturn_error_lines,
     question_dialog,
     screen_lines,
     submittable,
@@ -146,6 +149,10 @@ class DriverSession:
         self.counted: set[str] = set()
         self.cleanup: CleanupReport | None = None
         self._pre_close_stalls: tuple[StalledCall, ...] | None = None
+        self._pi_error_polls = 0
+        self._pi_failed_sequence: int | None = None
+        self._pi_prior_errors: tuple[str, ...] = ()
+        self._pi_preturn_polls = 0
         self._moved_commands: dict[str, float] = {}
         self._continuation_until: float | None = None
         self._turn_held: tuple[str, bool] | None = None
@@ -405,6 +412,10 @@ class DriverSession:
         self.screen_footer = None
         self.delivery_attempted = self.enter_attempted = False
         self.completed_at_limit = False
+        self._pi_error_polls = 0
+        self._pi_failed_sequence = None
+        self._pi_prior_errors = ()
+        self._pi_preturn_polls = 0
         self.artifacts.record("submission-intent", self.submission)
         return self.submission
 
@@ -432,6 +443,8 @@ class DriverSession:
                     "Composer already contains text; delivery stopped.",
                     screen.text,
                 )
+            if self.agent == AgentKind.PI:
+                self._pi_prior_errors = pi_preturn_error_lines(screen)
             verification = self._type_prompt(
                 submission, self.prompt, had_existing_text=bool(current)
             )
@@ -869,11 +882,99 @@ class DriverSession:
         if self.submission is None:
             raise InputError("No submission to reconcile.")
         if wait:
-            return self._wait(lambda _screen: self.observe_turn())
+            return self._wait(self._observe_poll)
         self._ingest()
         self._check_stalls()
-        blocked = self._blocked(self.terminal.state())
-        return blocked or self.observe_turn()
+        screen = self.terminal.state()
+        blocked = self._blocked(screen)
+        return blocked or self._observe_poll(screen)
+
+    def _observe_poll(self, screen: Screen) -> Observation:
+        if self.agent == AgentKind.PI:
+            self._advance_pi_error(screen)
+        observation = self.observe_turn()
+        if self.agent == AgentKind.PI and observation.state == "delivery_uncertain":
+            failed = pi_preturn_error(screen, prior=self._pi_prior_errors)
+            if failed is not None:
+                self._pi_preturn_polls += 1
+                if self._pi_preturn_polls >= CLOSED_POLLS:
+                    return failed.model_copy(
+                        update={
+                            "submission_id": self.submission.submission_id
+                            if self.submission
+                            else None,
+                            "session_id": self.root_session_id,
+                        }
+                    )
+            else:
+                self._pi_preturn_polls = 0
+        else:
+            self._pi_preturn_polls = 0
+        return observation
+
+    def _pi_turn_events(self) -> tuple[NativeEvent, list[NativeEvent]] | None:
+        if self.submission is None:
+            return None
+        root = self.submission.root_session_id or self.root_session_id
+        relevant = [
+            event
+            for event in self.events
+            if root is not None
+            and event.sequence > self.submission.cursor.sequence
+            and event.session_id == root
+            and event.thread_id == root
+        ]
+        accepted = [
+            event
+            for event in relevant
+            if event.kind == "accepted"
+            and normalize_input(event.text) == self.prompt
+            and event.turn_id is not None
+        ]
+        identities = {(event.turn_id, event.native_id or event.turn_id) for event in accepted}
+        if len(identities) != 1:
+            return None
+        accepted_event = accepted[0]
+        turn = [event for event in relevant if event.turn_id == accepted_event.turn_id]
+        return accepted_event, turn
+
+    def _latest_pi_error(
+        self, accepted_sequence: int, turn: list[NativeEvent]
+    ) -> NativeEvent | None:
+        errors = [
+            event
+            for event in turn
+            if event.kind == "metadata"
+            and event.data.get("turn_error") is True
+            and event.sequence > accepted_sequence
+        ]
+        if not errors:
+            return None
+        latest = errors[-1]
+        if any(
+            event.kind in {"assistant", "tool", "completed", "aborted"}
+            and event.sequence > latest.sequence
+            for event in turn
+        ):
+            return None
+        return latest
+
+    def _advance_pi_error(self, screen: Screen) -> None:
+        found = self._pi_turn_events()
+        if found is None:
+            self._pi_error_polls = 0
+            self._pi_failed_sequence = None
+            return
+        accepted_event, turn = found
+        latest = self._latest_pi_error(accepted_event.sequence, turn)
+        if latest is None or composer(AgentKind.PI, screen) != "" or pi_busy(screen):
+            self._pi_error_polls = 0
+            if latest is None:
+                self._pi_failed_sequence = None
+            return
+        self._pi_error_polls += 1
+        if self._pi_error_polls >= CLOSED_POLLS:
+            self._pi_failed_sequence = latest.sequence
 
     def observe_turn(self) -> Observation:
         if self.submission is None:
@@ -943,6 +1044,14 @@ class DriverSession:
                 else "completed"
             )
             reason = "Matching native root turn lifecycle observed."
+        elif started is not None and self.agent == AgentKind.PI:
+            latest = self._latest_pi_error(accepted_event.sequence, turn)
+            if latest is not None and self._pi_failed_sequence == latest.sequence:
+                detail = string(latest.data.get("error_message")) or "provider error"
+                state = "error"
+                reason = f"Pi turn failed: {detail}"
+                text = detail
+                evidence.extend((started.sequence, latest.sequence))
         return Observation.model_validate(
             {
                 "state": state,

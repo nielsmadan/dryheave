@@ -3,7 +3,7 @@ from pydantic import JsonValue, ValidationError
 from dryheave.drivers.models import NativeEvent, NativeUsage
 from dryheave.logs.base import mapping, string
 from dryheave.models import AgentKind, TokenUsage
-from dryheave.token_usage import codex_usage
+from dryheave.token_usage import codex_usage, pi_usage
 
 
 def usage_record(agent: AgentKind, event: NativeEvent) -> NativeUsage:
@@ -33,10 +33,12 @@ def usage_record(agent: AgentKind, event: NativeEvent) -> NativeUsage:
         else None
     )
     try:
-        usage = (
-            codex_usage(raw, protocol="native-log", provenance=provenance)
-            if agent == AgentKind.CODEX
-            else TokenUsage(
+        if agent == AgentKind.CODEX:
+            usage = codex_usage(raw, protocol="native-log", provenance=provenance)
+        elif agent == AgentKind.PI:
+            usage = pi_usage(raw, provenance=provenance)
+        else:
+            usage = TokenUsage(
                 uncached_input=number("input_tokens"),
                 cache_read=number("cache_read_input_tokens"),
                 cache_write=cache_write,
@@ -45,7 +47,6 @@ def usage_record(agent: AgentKind, event: NativeEvent) -> NativeUsage:
                 reasoning=thinking if type(thinking) is int else None,
                 provenance=provenance,
             )
-        )
     except ValidationError:
         usage = None
     identity = f"{event.session_id}:{event.thread_id}:{response or f'{event.source}:{event.line}'}"

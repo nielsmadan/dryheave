@@ -12,8 +12,10 @@ from dryheave.profile_security import redact_text, relative_paths
 from dryheave.serialization import digest, parse_json
 
 STALL_SECONDS = 600.0
-OPEN_TOOL_TYPES = frozenset({"tool_use", "function_call", "custom_tool_call"})
-CLOSE_TOOL_TYPES = frozenset({"tool_result", "function_call_output", "custom_tool_call_output"})
+OPEN_TOOL_TYPES = frozenset({"tool_use", "function_call", "custom_tool_call", "toolCall"})
+CLOSE_TOOL_TYPES = frozenset(
+    {"tool_result", "function_call_output", "custom_tool_call_output", "toolResult"}
+)
 SUBAGENT_WAIT_TOOLS = frozenset({"Agent", "wait", "spawn_agent"})
 USER_WAIT_TOOLS = frozenset({"AskUserQuestion", "request_user_input"})
 PATH_KEYS = ("file_path", "path", "notebook_path", "file", "filename")
@@ -337,7 +339,9 @@ class StallTracker:
         data = event.data
         kind = string(data.get("type"))
         if kind in OPEN_TOOL_TYPES:
-            call_id = nonempty_string(data.get("id") if kind == "tool_use" else data.get("call_id"))
+            call_id = nonempty_string(
+                data.get("id") if kind in {"tool_use", "toolCall"} else data.get("call_id")
+            )
             if call_id is None:
                 return
             tool_name = nonempty_string(data.get("name")) or kind
@@ -369,9 +373,13 @@ class StallTracker:
                         self._unmatched_prompts.pop(waiting_thread, None)
             return
         if kind in CLOSE_TOOL_TYPES:
-            call_id = nonempty_string(
-                data.get("tool_use_id") if kind == "tool_result" else data.get("call_id")
-            )
+            if kind == "tool_result":
+                raw_id = data.get("tool_use_id")
+            elif kind == "toolResult":
+                raw_id = data.get("toolCallId")
+            else:
+                raw_id = data.get("call_id")
+            call_id = nonempty_string(raw_id)
             if call_id is None:
                 return
             key = (thread_id, call_id)

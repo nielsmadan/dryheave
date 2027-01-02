@@ -19,7 +19,7 @@ Work in an initialized workspace. Add `--json` for structured output.
    effort pays off, Claude Code against Codex, or whether an MCP server helps. Turn the answer into
    variants. A good comparison changes one thing between variants and holds the rest fixed.
 2. Write each variant as `NAME=[AGENT:]MODEL[@EFFORT][,-mcp:SERVER]`:
-   - `AGENT` is `claude` (the default) or `codex`; `MODEL` is a full model ID; `@EFFORT` is the
+   - `AGENT` is `claude` (the default), `codex` or `pi`; `MODEL` is a full model ID; `@EFFORT` is the
      effort level the model takes (Claude Haiku before 5.5 takes none).
    - `,-mcp:SERVER` removes one MCP server from that variant's config (Claude only).
    - Every variant starts from the same snapshot of that agent's live config, so instructions,
@@ -81,7 +81,7 @@ Work in an initialized workspace. Add `--json` for structured output.
 repetitions: twelve attempts. Save, commit, `--check-only`.
 
 "Claude Code or Codex?": `claude=claude:claude-sonnet-5-5@low` and
-`codex=codex:gpt-5.6-terra@low`. Say that this compares agent, model and config together, not one
+`codex=codex:gpt-5.6-terra@low` (or `local=pi:provider/model@low` for Pi). Say that this compares agent, model and config together, not one
 of them alone.
 
 "Does my docs MCP server help?": `with=claude-sonnet-5-5@low` and

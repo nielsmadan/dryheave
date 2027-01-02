@@ -219,11 +219,10 @@ def _probe(
     terminal: TuiTestTerminal, agent: AgentKind, ready: Observation, commands: tuple[str, ...]
 ) -> Observation:
     typed = (PROBE, *dict.fromkeys(text for command in commands for text in _typings(command)))
-    hint = (
-        "check that Claude's command menu offers it."
-        if agent == AgentKind.CLAUDE
-        else "check that the input box shows it unchanged."
-    )
+    if agent == AgentKind.CLAUDE:
+        hint = "check that Claude's command menu offers it."
+    else:
+        hint = "check that the input box shows it unchanged."
     for text in typed:
         terminal.paste(text)
         if not _settles(terminal, partial(submittable, agent, text=text)):

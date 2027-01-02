@@ -409,7 +409,8 @@ check" when the folder no longer matches; otherwise the frozen case records the
 check as `red_green_id`. Inside a workspace, `case check`, `case red-green` and
 `case freeze` also take the folder name under `cases/`.
 
-After freezing, run a baseline for the case with `baseline CASE --agent claude|codex` (CASE is the
+After freezing, run a baseline for the case with `baseline CASE --agent claude|codex|pi`
+(add `--model MODEL[@EFFORT]` for Pi; CASE is the
 `cases/NAME` folder name, not an object ID; `--new-run` starts over instead of resuming an
 unfinished baseline), review it with `transcript` and
 `view`, iterate, then write a bench with `bench create NAME --case CASE --variant NAME=MODEL

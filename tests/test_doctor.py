@@ -77,9 +77,17 @@ def test_available_tools_and_short_runtime_are_reported_without_agent_launch(mon
 
 def test_doctor_reports_both_agents_installed_with_visible_credentials(monkeypatch, tmp_path):
     (tmp_path / "auth.json").write_text("")
+    (tmp_path / "models.json").write_text("{}")
     monkeypatch.setattr("dryheave.doctor.shutil.which", lambda name: "/tools/" + name)
-    environment = {"CLAUDE_CODE_OAUTH_TOKEN": "reference-only", "CODEX_HOME": str(tmp_path)}
-    assert [agent_status(agent, environment) for agent in (AgentKind.CLAUDE, AgentKind.CODEX)] == [
+    environment = {
+        "CLAUDE_CODE_OAUTH_TOKEN": "reference-only",
+        "CODEX_HOME": str(tmp_path),
+        "PI_CODING_AGENT_DIR": str(tmp_path),
+    }
+    assert [
+        agent_status(agent, environment)
+        for agent in (AgentKind.CLAUDE, AgentKind.CODEX, AgentKind.PI)
+    ] == [
         {
             "agent": agent,
             "installed": True,
@@ -87,7 +95,7 @@ def test_doctor_reports_both_agents_installed_with_visible_credentials(monkeypat
             "credential": "visible",
             "action": "No action needed.",
         }
-        for agent in ("claude", "codex")
+        for agent in ("claude", "codex", "pi")
     ]
 
 
@@ -95,8 +103,11 @@ def test_doctor_says_when_an_agent_is_missing_or_its_credential_is_not_visible(
     monkeypatch, tmp_path
 ):
     monkeypatch.setattr("dryheave.doctor.shutil.which", lambda _name: None)
-    agents = runtime_doctor(environment={"CODEX_HOME": str(tmp_path)})["agents"]
+    agents = runtime_doctor(environment={"HOME": str(tmp_path), "CODEX_HOME": str(tmp_path)})[
+        "agents"
+    ]
     assert [(item["installed"], item["credential"]) for item in agents] == [
+        (False, "not-visible"),
         (False, "not-visible"),
         (False, "not-visible"),
     ]
@@ -110,8 +121,25 @@ def test_doctor_says_when_an_agent_is_missing_or_its_credential_is_not_visible(
         f"file {tmp_path / 'auth.json'} does not exist; log in with Codex or set "
         "CODEX_AUTH_FILE to the auth.json path Codex variants should use."
     )
+    assert agents[2]["action"] == (
+        f"Install pi or add it to PATH. Models.json is not present under {tmp_path / '.pi/agent'} "
+        "(credential not visible to this process); auth.json is not copied into isolated Pi runs "
+        "and provider environment variables are not enumerated."
+    )
 
 
-def test_credentials_are_checked_only_for_claude_and_codex():
-    with pytest.raises(InputError, match="No credential check for pi"):
-        credential_problem(AgentKind.PI, {})
+def test_credentials_are_checked_only_for_supported_agents(tmp_path):
+    (tmp_path / "auth.json").write_text("{}")
+    assert credential_problem(AgentKind.PI, {"PI_CODING_AGENT_DIR": str(tmp_path)}) == (
+        f"models.json is not present under {tmp_path} (credential not visible to this process); "
+        "auth.json is not copied into isolated Pi runs and provider environment variables "
+        "are not enumerated"
+    )
+    assert (
+        credential_problem(AgentKind.PI, {"PI_CODING_AGENT_DIR": "~unknown-user/.pi"}) is not None
+    )
+    (tmp_path / "models.json").write_text("{}")
+    assert credential_problem(AgentKind.PI, {"PI_CODING_AGENT_DIR": str(tmp_path)}) is None
+    for unsupported in (AgentKind.DROID, AgentKind.OPENCODE):
+        with pytest.raises(InputError, match=f"No credential check for {unsupported.value}"):
+            credential_problem(unsupported, {})

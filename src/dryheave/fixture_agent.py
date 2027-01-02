@@ -17,8 +17,22 @@ class FixtureTerminal(FakeTerminal):
         super().__init__([])
         self.turns = turns
         self.source = source
+        self.agent = agent
         self.marker = "\u203a" if agent == AgentKind.CODEX else "\u276f"
-        self.current = Screen(text=self.marker, exited=None)
+        self.current = self._screen("", "")
+
+    def _screen(self, body: str, content: str, cwd: str = "/fixture") -> Screen:
+        if self.agent != AgentKind.PI:
+            prefix = (body + "\n") if body else ""
+            return Screen(
+                text=prefix + self.marker + ((" " + content) if content else ""), exited=None
+            )
+        rule = "\u2500" * 60
+        prefix = (body + "\n") if body else ""
+        return Screen(
+            text=f"{prefix}{rule}\n{content}\n{rule}\n{cwd} (main)\n0.0%/33k (auto)  fixture-model",
+            exited=None,
+        )
 
     def start(self, plan: LaunchPlan, environment: Mapping[str, str]) -> LaunchObservation:
         observed = super().start(plan, environment)
@@ -28,7 +42,8 @@ class FixtureTerminal(FakeTerminal):
 
     def paste(self, text: str) -> None:
         super().paste(text)
-        self.current = Screen(text=self.marker + " " + text, exited=None)
+        cwd = self.plan.cwd if self.plan is not None else "/fixture"
+        self.current = self._screen("", text, cwd)
 
     def enter(self) -> None:
         if self.plan is None:
@@ -67,9 +82,20 @@ class FixtureTerminal(FakeTerminal):
             ]
         )
         if turn.state == "approval":
-            screen = "Would you like to run the following command?\n\n\u203a 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\nPress enter to confirm or esc to cancel"
+            screen = (
+                "Trust project folder?\n"
+                + self.plan.cwd
+                + "\n\u2192 Trust\n  Do not trust\n\u2191\u2193 navigate  enter select  escape/ctrl+c cancel"
+                if self.agent == AgentKind.PI
+                else "Would you like to run the following command?\n\n\u203a 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\nPress enter to confirm or esc to cancel"
+            )
+            self.current = Screen(text=screen, exited=None)
         elif turn.state == "unsupported":
-            screen = "Unknown service: select an option\n\u203a 1. Proceed\n  2. Cancel\n\nPress enter to confirm or esc to cancel"
+            screen = (
+                "Select an option\n\u2192 Proceed\n  Cancel\n\u2191\u2193 navigate  enter select  escape/ctrl+c cancel"
+                if self.agent == AgentKind.PI
+                else "Unknown service: select an option\n\u203a 1. Proceed\n  2. Cancel\n\nPress enter to confirm or esc to cancel"
+            )
+            self.current = Screen(text=screen, exited=None)
         else:
-            screen = turn.assistant + "\n" + self.marker
-        self.current = Screen(text=screen, exited=None)
+            self.current = self._screen(turn.assistant, "", self.plan.cwd)
